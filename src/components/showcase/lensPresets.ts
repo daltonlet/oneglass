@@ -1,0 +1,157 @@
+import type { LensParams } from "@/lib/aave-glass";
+
+/** Module 2267 base `x` */
+export const SWITCH_LENS_BASE: LensParams = {
+  lensW: 90,
+  lensH: 60,
+  borderRadius: 30,
+  mapSize: 256,
+  depth: 2,
+  chromaAmount: 1,
+  scaleX: 0.25,
+  scaleY: 0.25,
+  sdfBoundary: true,
+  edgeFalloff: true,
+  domeDepth: 6,
+  splayAmount: 0.4,
+  blurAmount: 0,
+  brightness: 0.06,
+  specularStrength: 1,
+  specularRotation: 45,
+  specularDark: false,
+  tint: 0,
+  glowStrength: 0,
+  glowSpread: 0.5,
+  glowExponent: 1.5,
+  edgeStrength: 0,
+  edgeWidth: 2,
+  edgeExponent: 1.5,
+  edgeShadow: "0 2px 6px rgba(0, 0, 0, 0.16)",
+  edgeInsetShadow: "0 -4px 10px rgba(0, 0, 0, 0.12)",
+};
+
+export const SWITCH_THEME: Record<string, Partial<LensParams>> = {
+  dark: { brightness: 0.12, glowStrength: 0.4, edgeStrength: 0.5 },
+  light: {
+    brightness: -0.02,
+    specularRotation: 30,
+    specularStrength: 1.5,
+    glowStrength: 0.4,
+    glowSpread: 0.5,
+    glowExponent: 2,
+    edgeStrength: 1,
+    edgeWidth: 1.5,
+    edgeExponent: 1,
+  },
+};
+
+/** Module 94743 base `M` */
+export const SLIDER_LENS_BASE: LensParams = {
+  lensW: 90,
+  lensH: 60,
+  borderRadius: 30,
+  mapSize: 256,
+  depth: 2,
+  chromaAmount: 0.65,
+  scaleX: 0.06,
+  scaleY: 0.06,
+  sdfBoundary: true,
+  edgeFalloff: true,
+  domeDepth: 5,
+  splayAmount: 0.5,
+  blurAmount: 0,
+  brightness: 0.06,
+  specularStrength: 1.5,
+  specularRotation: 45,
+  specularDark: false,
+  tint: 0,
+  glowStrength: 0.4,
+  glowSpread: 0.5,
+  glowExponent: 1.5,
+  edgeStrength: 0,
+  edgeWidth: 3,
+  edgeExponent: 1.5,
+  edgeShadow: "0 2px 6px rgba(0, 0, 0, 0.16)",
+  edgeInsetShadow: "0 -4px 10px rgba(0, 0, 0, 0.12)",
+  restEdgeShadow: "0 1.333px 5.333px var(--shadow-strong)",
+};
+
+export const SLIDER_THEME: Record<string, Partial<LensParams>> = {
+  dark: {
+    scaleX: 0.133,
+    scaleY: 0.135,
+    brightness: 0.12,
+    specularRotation: 45,
+    glowExponent: 1.5,
+    edgeStrength: 0.5,
+    edgeWidth: 1,
+    edgeExponent: 1.5,
+  },
+  light: {
+    scaleX: 0.1,
+    scaleY: 0.1,
+    brightness: -0.02,
+    specularRotation: 30,
+    glowExponent: 2,
+    edgeStrength: 1,
+    edgeWidth: 1,
+    edgeExponent: 1,
+  },
+  safari: { scaleY: 0.25 },
+};
+
+/** Module 2606 defaults */
+export const TOGGLE_LENS_BASE: LensParams = {
+  lensW: 50,
+  lensH: 20,
+  borderRadius: 16,
+  mapSize: 256,
+  depth: 2.5,
+  chromaAmount: 0.1,
+  scaleX: 0.045,
+  scaleY: 0.025,
+  sdfBoundary: true,
+  edgeFalloff: true,
+  domeDepth: 0,
+  splayAmount: 1,
+  blurAmount: 0,
+  brightness: 0.06,
+  specularStrength: 1,
+  specularRotation: 45,
+  tint: 0,
+  glowStrength: 0.5,
+  glowSpread: 0.3,
+  glowExponent: 1.5,
+  edgeStrength: 0.6,
+  edgeWidth: 1,
+  edgeExponent: 1.5,
+};
+
+export const TOGGLE_THEME: Record<string, Partial<LensParams>> = {
+  dark: {
+    brightness: 0.06,
+    specularRotation: 45,
+    glowStrength: 0.5,
+    glowSpread: 0.3,
+    glowExponent: 1.5,
+    edgeStrength: 0.6,
+    edgeWidth: 1,
+    edgeExponent: 1.5,
+  },
+  light: {
+    brightness: -0.04,
+    specularRotation: 28,
+    glowStrength: 0,
+    glowSpread: 0.5,
+    glowExponent: 3,
+    edgeStrength: 0.15,
+    edgeWidth: 1.5,
+    edgeExponent: 1,
+  },
+  safari: { scaleY: 0.075 },
+};
+
+export const TOGGLE_LENS: LensParams = {
+  ...TOGGLE_LENS_BASE,
+  ...TOGGLE_THEME.light,
+};

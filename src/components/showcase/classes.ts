@@ -1,0 +1,45 @@
+/** Hashed class names from reference/56ff40b2ec692602.css & 6b2154569d3a80d0.css */
+export const cls = {
+  container: "styles-module-scss-module__3yrmUG__container",
+  demo: {
+    container: "styles-module-scss-module__wHpXFq__container",
+    content: "styles-module-scss-module__wHpXFq__content",
+  },
+  stage: "styles-module-scss-module__ltd1Qq__stage",
+  switch: {
+    wrapper: "styles-module-scss-module__o679fG__wrapper",
+    input: "styles-module-scss-module__o679fG__input",
+    root: "styles-module-scss-module__o679fG__root",
+    thumbHitArea: "styles-module-scss-module__o679fG__thumbHitArea",
+  },
+  slider: {
+    wrapper: "styles-module-scss-module__YDAIcG__wrapper",
+    input: "styles-module-scss-module__YDAIcG__input",
+    root: "styles-module-scss-module__YDAIcG__root",
+    track: "styles-module-scss-module__YDAIcG__track",
+    thumbHitArea: "styles-module-scss-module__YDAIcG__thumbHitArea",
+  },
+  toggle: {
+    toggleGroup: "styles-module-scss-module__m5Iyeq__toggleGroup",
+    toggleItem: "styles-module-scss-module__m5Iyeq__toggleItem",
+    toggleGroupOverlay: "styles-module-scss-module__m5Iyeq__toggleGroupOverlay",
+    toggleItemOverlay: "styles-module-scss-module__m5Iyeq__toggleItemOverlay",
+    icon: "styles-module-scss-module__m5Iyeq__icon",
+    itemLabel: "styles-module-scss-module__m5Iyeq__itemLabel",
+  },
+  videoContainer: "styles-module-scss-module__a2NGfG__container",
+  video: {
+    player: "styles-module-scss-module__cMuLUa__player",
+    placeholder: "styles-module-scss-module__cMuLUa__placeholder",
+    video: "styles-module-scss-module__cMuLUa__video",
+    glCanvas: "styles-module-scss-module__cMuLUa__glCanvas",
+    controls: "styles-module-scss-module__cMuLUa__controls",
+    button: "styles-module-scss-module__cMuLUa__button",
+    buttonLarge: "styles-module-scss-module__cMuLUa__buttonLarge",
+    buttonSmall: "styles-module-scss-module__cMuLUa__buttonSmall",
+    playPauseIcon: "styles-module-scss-module__cMuLUa__playPauseIcon",
+    barControls: "styles-module-scss-module__cMuLUa__barControls",
+    barTrack: "styles-module-scss-module__cMuLUa__barTrack",
+    barProgress: "styles-module-scss-module__cMuLUa__barProgress",
+  },
+} as const;

@@ -1,0 +1,11 @@
+.container {
+  contain: layout;
+  width: 100%;
+  position: relative;
+  overflow: visible;
+
+  svg {
+    max-width: none;
+    height: 100%;
+  }
+}
