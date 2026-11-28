@@ -179,6 +179,40 @@ Rida's 120 Hz figures were measured on scrolling elements, his controllers. A pa
 
 **Prediction (Lead ms) on iOS** raised the glass to 92–94% against 81–84% reads. It looked about the same as prediction off, with more jank, so it stays off.
 
+On an iPhone 17 Pro Max:
+
+| | Demo | Probe |
+| --- | --- | --- |
+| `touchmove` rate | 117/s | 121/s |
+| Drag frames with a new finger position | 73% | 94% |
+| Drag frames with a fresh scroll read | 53% | 81% |
+| Momentum frames with a fresh scroll read | 69–75% | 69–75% |
+
+Most scrolling time is momentum. That led to two estimates in [scroll-assist.ts](../src/lib/liquid-glass/scroll-assist.ts):
+
+- **Touch** (`touchAssist`, default on; `?touch=off`). iOS moves the page one-to-one with a single finger, so between reads the offset is a constant minus the finger's y.
+  - **Calibration:** the constant follows real reads at 25% a read, which keeps the estimate on the reads' timeline while it moves every frame.
+  - **When it engages:** only after two reads confirm the page follows the finger, which excludes touch slop and horizontal controls such as the tab bar. Never at the top or bottom edge, where the page rubber-bands.
+- **Momentum** (`momentumAssist`, default on; `?momentum=off`). After a confirmed touch release, once a frame passes without a fresh read, the backdrop moves on one frame's travel at the speed of the latest reads. It holds there until the next read, so errors can't accumulate. It stops on a new touch, at the edges, or once reads stop. A first version followed UIScrollView's deceleration curve (speed × 0.998 per ms) from the finger's speed at release; see the device results below.
+
+Rules for both:
+- The glass shows whichever is further along the motion, the estimate or the real read, so it never falls behind a read.
+- Estimates more than 48 px from the read are dropped.
+- When an estimate ends it eases out.
+- The meter's Details report each estimate's samples and its smoothed distance from the next fresh read, in pixels, to judge accuracy on a device.
+
+The first version followed only the estimate during a drag. With touch events rarer than reads (CDP-driven Chromium, about 40 a second), the glass then moved less often: 50% against 57% off. A fresh read with no new touch event left the glass in place. Taking the further-along of the two fixed it: 53% against 54%. In the same test the momentum estimate raised the glass from 54% to 61%, about 4.6 px from Chromium's reads; Chromium's fling curve isn't iOS's. The simulator was too loaded to judge either (page frames 63–68% with both estimates off), so both await a device run.
+
+Device runs on an iPhone 17 Pro Max, one Copy report each:
+
+| | Glass on time | Scroll reads | Estimate error |
+| --- | --- | --- | --- |
+| Touch off | 82% | 79% | – |
+| Touch on | 85% | 74% | 0.3 px |
+| Touch + momentum (curve version) | 85% | 70% | touch 6.2 px, momentum 16.5 px |
+
+The touch estimate is effectively exact and lifts the glass well above the reads, so it stays on by default. The curve-based momentum estimate drifted visibly, so it was replaced by the one-frame, read-speed version. In synthetic Chromium flings that version's error is 0.5 px, against 4.6 px for the curve. It only helps if Safari skips positions rather than delivering them late; Rida describes the skipping. On the device it measured 0.3 px from the reads, with the touch estimate at 0.7 px. The glass was 84–85% on time against 72% reads, about 2 points better than touch alone. Momentum is on by default.
+
 **Tried and removed: extrapolating through stale frames.** Once a frame passed without a fresh read, the experiment moved the backdrop one frame's travel on at the measured velocity.
 
 | Engine | Scroll | Glass moved, fill off | Glass moved, fill on |

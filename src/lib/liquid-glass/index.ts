@@ -61,6 +61,13 @@ interface Stats {
   outputScale: number;
   /** Times a fixed lens dropped to `transitionScale` for a toolbar transition. */
   reducedScales: number;
+  /** Smoothed distance from the touch estimate to each fresh scroll read, in CSS pixels. */
+  touchError: number;
+  /** The same for the momentum estimate. */
+  momentumError: number;
+  /** Samples answered from each estimate. */
+  touchFrames: number;
+  momentumFrames: number;
 }
 export interface Lens {
   update(material: GlassMaterial): void;
@@ -135,6 +142,16 @@ export interface GlassEngineOptions {
    * reads (WebKit rounds `scrollY` to CSS pixels), within half a pixel of the read (default true).
    */
   subpixelScroll?: boolean;
+  /**
+   * While one finger drags the page, move fixed lenses' backdrops with the finger between stale
+   * scroll reads; iOS moves the page one-to-one with it (default true). See `scrollAssist`.
+   */
+  touchAssist?: boolean;
+  /**
+   * After a touch release, carry fixed lenses' backdrops one frame on at the latest read speed
+   * when a scroll read is stale (default true). See `scrollAssist`.
+   */
+  momentumAssist?: boolean;
 }
 export function createGlassEngine({
   worker = true,
@@ -146,6 +163,8 @@ export function createGlassEngine({
   transitionScale = false,
   displayBoost = true,
   subpixelScroll = true,
+  touchAssist = true,
+  momentumAssist = true,
 }: GlassEngineOptions = {}) {
   let nextId = 0,
     raf = 0,
@@ -166,6 +185,10 @@ export function createGlassEngine({
     drawMs: 0,
     outputScale: 0,
     reducedScales: 0,
+    touchError: 0,
+    momentumError: 0,
+    touchFrames: 0,
+    momentumFrames: 0,
   };
   function wake() {
     if (disposed || document.hidden || !frames.size) return;
@@ -198,6 +221,8 @@ export function createGlassEngine({
     transitionScale: transitionScale as number | false,
     measureFrames: false,
     subpixel: subpixelScroll,
+    touch: touchAssist,
+    momentum: momentumAssist,
   };
   let shared: Backend | undefined;
   // Every viewport-fixed document lens has its own surface and resident tiles.

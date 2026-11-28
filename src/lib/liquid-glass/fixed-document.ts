@@ -9,6 +9,7 @@ import {
 } from './document-surface';
 import { readScene, raster, type DisplayList } from './scene-reader';
 import { scrollSampler } from './scroll-sampler';
+import { scrollAssist } from './scroll-assist';
 import type { FrameReport } from './frame-meter';
 import { normalize, opticalReach, type GlassMaterial } from './material';
 import type { LayerState, Rect, SceneRoot, SourceElement } from './types';
@@ -25,6 +26,10 @@ interface Counters {
   drawMs: number;
   outputScale: number;
   reducedScales: number;
+  touchError: number;
+  momentumError: number;
+  touchFrames: number;
+  momentumFrames: number;
 }
 export interface FixedDocumentOptions {
   worker: boolean;
@@ -38,6 +43,10 @@ export interface FixedDocumentOptions {
   measureFrames: boolean;
   /** Recover sub-pixel motion from whole-pixel scroll reads during slow scrolling. */
   subpixel: boolean;
+  /** Track a single finger between stale scroll reads during drags; see `scrollAssist`. */
+  touch: boolean;
+  /** Follow iOS's deceleration curve between stale reads after a release; see `scrollAssist`. */
+  momentum: boolean;
   /**
    * Canvas pixels per CSS pixel while the viewport or the host is moving (iOS toolbar
    * transitions), or false to keep the full scale throughout.
@@ -232,6 +241,7 @@ export function fixedDocumentLens(
     overflow,
   );
   const sampler = scrollSampler(sample);
+  const assist = scrollAssist(options, stats, events.signal);
 
   function setShown(next: boolean) {
     if (shown === next) return;
@@ -440,10 +450,21 @@ export function fixedDocumentLens(
     // WebKit reports scrollY in whole CSS pixels, so a scroll slower than about a pixel a frame
     // repeats reads while the page moves on in device pixels. Recover the position between
     // reads; it stays within half a pixel of the read, so it can't contradict it.
+    // Between stale reads, a finger or the momentum curve says where the page is (see
+    // `scrollAssist`); otherwise a slow scroll's sub-pixel position comes from its read history.
+    const assisted = assist.estimate(y, moved, now, maxScrollY, velocity, sampler.clock().interval);
     const slow = velocity && Math.abs(velocity) * sampler.clock().interval < 1.5;
-    const recovered = options.subpixel && wholePixelReads && slow ? subpixelOffset(steps, now, y) : 0;
-    if (recovered) subpixel = recovered;
-    else if ((subpixel *= 0.5) && Math.abs(subpixel) < 0.05) subpixel = 0;
+    if (Number.isFinite(assisted) && Math.abs(assisted - y) <= 48) {
+      // Take whichever is further along the motion: the estimate, or the read itself. A frame with
+      // a fresh read but no new touch event must still move, and the estimate never pulls the
+      // glass behind a real read.
+      const ahead = assisted - y;
+      subpixel = direction > 0 ? Math.max(ahead, 0) : Math.min(ahead, 0);
+    } else {
+      const recovered = options.subpixel && wholePixelReads && slow ? subpixelOffset(steps, now, y) : 0;
+      if (recovered) subpixel = recovered;
+      else if ((subpixel *= 0.5) && Math.abs(subpixel) < 0.05) subpixel = 0;
+    }
     // Snap the presented offset to output pixels so resting text stays sharp.
     const unit = 1 / outputScale();
     const ahead = Math.max(-y, Math.min(maxScrollY - y, lead + subpixel));

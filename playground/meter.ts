@@ -414,6 +414,7 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
     lines.push(
       `finger down: reads fresh ${percent(share(phases.drag))} · new touchmove position on ${touch.frames ? percent(touch.fresh / touch.frames) : '–'} of frames · ${touch.ms ? Math.round(touch.moves / (touch.ms / 1000)) : 0} touchmoves/s`,
       `momentum: reads fresh ${percent(share(phases.momentum))}`,
+      `estimates: touch ${stats.touchFrames} samples, ${stats.touchError.toFixed(1)} px from reads · momentum ${stats.momentumFrames} samples, ${stats.momentumError.toFixed(1)} px from reads`,
     );
     lines.push(
       `display boost active on ${boosted[1] ? percent(boosted[0] / boosted[1]) : '–'} of scrolling frames since reset`,
