@@ -41,6 +41,8 @@ export function chromeElastic(maxScroll: () => number, signal: AbortSignal) {
     // inactive until a new gesture begins, the rest of that gesture's events are ignored: a long
     // momentum tail otherwise restarted the stretch after the bounce, a second and third bounce.
     spent = false,
+    // The direction of the stretch that set `spent`.
+    spentDirection = 0,
     // Animation
     startAt = 0,
     startStretch = 0,
@@ -55,6 +57,7 @@ export function chromeElastic(maxScroll: () => number, signal: AbortSignal) {
     }
     state = 'animated';
     spent = true;
+    spentDirection = Math.sign(stretch);
     startAt = now;
     startStretch = stretch;
     startVelocity = velocity;
@@ -85,9 +88,21 @@ export function chromeElastic(maxScroll: () => number, signal: AbortSignal) {
       const seconds = gap / 1000;
       velocity = seconds > 0 && seconds < VELOCITY_TIMEOUT ? delta / seconds : 0;
 
-      // A pause means a new gesture: fingers are back on the trackpad.
+      const y = root.scrollTop,
+        max = maxScroll();
+      const pinned = (delta < 0 && y <= 0.5) || (delta > 0 && y >= max - 0.5);
+      // After a bounce, ignore the rest of that gesture: its momentum tail. A new gesture ends
+      // that, and fingers back on the trackpad don't always leave a pause: a fling's momentum can
+      // still be trickling in when the next scroll starts. Momentum only shrinks, never reverses,
+      // and can't move a page pinned at its edge, so any of those means a new gesture too.
       if (spent) {
-        if (gap <= GESTURE_GAP * 2) return; // The rest of the gesture that bounced.
+        const previous = deltas.length > 1 ? deltas[deltas.length - 2] : 0;
+        const fresh =
+          gap > GESTURE_GAP * 2 ||
+          Math.sign(delta) !== spentDirection ||
+          Math.abs(delta) > Math.abs(previous) * 1.5 + 1 ||
+          !pinned;
+        if (!fresh) return;
         spent = false;
       }
       // A new gesture takes over a running animation from where it is, as Blink does.
@@ -96,9 +111,6 @@ export function chromeElastic(maxScroll: () => number, signal: AbortSignal) {
         state = 'active';
         pending = 0;
       }
-      const y = root.scrollTop,
-        max = maxScroll();
-      const pinned = (delta < 0 && y <= 0.5) || (delta > 0 && y >= max - 0.5);
       // Scrolling back from a stretch eases it before the page moves.
       const easing = stretch && Math.sign(delta) !== Math.sign(stretch);
       if (!pinned && !easing) return;

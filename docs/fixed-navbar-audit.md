@@ -275,6 +275,13 @@ Synthetic wheel streams in Chromium:
 
 On a real trackpad the first bounce matched Chrome's, but the glass then bounced twice more, smaller, about a second later. The cause was the fling's momentum tail: it kept sending shrinking deltas past the edge after the bounce ended, and the model counted them as a new stretch. Blink ignores scroll updates once it animates, and stays inactive until a new gesture begins. The model now does the same, ignoring the rest of a gesture after its bounce until a pause marks a new one. A synthetic fling with a 2.3 s tail went from three bounces (peaks −87, −9 and −2 px) to one.
 
+At first a new gesture was recognised only by a 120 ms pause in wheel events. A Mac fling's momentum can still be trickling in when the next scroll starts, so later overscrolls were ignored until a click stopped the momentum. A new gesture is now also recognised when:
+- the delta reverses direction;
+- the delta grows by more than half;
+- the page scrolls away from the edge.
+
+None of those can happen in a momentum tail. Continuous synthetic streams now bounce each time: a fling straight into a fling, and a fling, a scroll down and up, then a pull.
+
 **Still open: iOS's top bounce.** The page sees nothing there. Rida models it from the gesture with UIScrollView's rubber band, fitted to WebKit to about 0.26 px:
 - stretch `(1 − 1/(x·0.55/h + 1))·h` for finger travel x past the edge and viewport height h;
 - a critically damped spring back with a 0.4 s response.
