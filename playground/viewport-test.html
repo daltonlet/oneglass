@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>Viewport test</title>
+    <style>
+      body { margin: 0; font: 16px system-ui; background: #f2f2f7; }
+      main { height: 4000px; background: repeating-linear-gradient(180deg, #ff5f45 0 40px, #38b6ff 40px 80px); }
+      .probe { position: fixed; left: 21px; right: 21px; height: var(--h, 66px); bottom: var(--b, 24px); border-radius: 33px; background: rgb(255 255 255 / 0.8); display: grid; place-items: center; }
+      .readout { position: fixed; top: 60px; left: 16px; right: 16px; padding: 10px; background: #fff; border-radius: 12px; font: 13px ui-monospace, monospace; white-space: pre; }
+    </style>
+  </head>
+  <body>
+    <main></main>
+    <div class="probe" id="probe">probe</div>
+    <div class="readout" id="out"></div>
+    <script>
+      const q = new URLSearchParams(location.search), probe = document.getElementById('probe');
+      if (q.has('b')) probe.style.setProperty('--b', q.get('b') + 'px');
+      if (q.has('m')) probe.style.left = probe.style.right = q.get('m') + 'px';
+      if (q.has('h')) probe.style.setProperty('--h', q.get('h') + 'px');
+      if (q.get('probe') === 'off') probe.remove();
+      if (q.has('shadow')) probe.style.boxShadow = `0 ${q.get('shadow')}px 30px -12px rgb(0 0 0 / 0.25)`;
+      if (q.has('scroller')) {
+        const sc = document.createElement('div');
+        sc.style.cssText = 'position:absolute;inset:0;overflow-x:scroll;overflow-y:hidden;scroll-snap-type:x mandatory;border-radius:inherit';
+        sc.innerHTML = '<div style="width:3000px;height:100%"></div>';
+        probe.append(sc);
+      }
+      if (q.has('canvas')) {
+        const c = document.createElement('canvas');
+        c.style.cssText = `position:absolute;inset:-${q.get('canvas')}px;width:calc(100% + ${2 * q.get('canvas')}px);height:calc(100% + ${2 * q.get('canvas')}px);pointer-events:none`;
+        probe.append(c);
+      }
+      if (q.has('blur')) probe.style.backdropFilter = probe.style.webkitBackdropFilter = 'blur(20px)';
+      const out = document.getElementById('out');
+      const show = () => (out.textContent = `bottom ${q.get('b') ?? 24} h ${q.get('h') ?? 66}\ninnerHeight ${innerHeight}\nvv.height ${visualViewport.height.toFixed(1)} offsetTop ${visualViewport.offsetTop.toFixed(1)}\nscreen ${screen.height}`);
+      show();
+      addEventListener('resize', show); visualViewport.addEventListener('resize', show); addEventListener('scroll', show, { passive: true });
+    </script>
+  </body>
+</html>

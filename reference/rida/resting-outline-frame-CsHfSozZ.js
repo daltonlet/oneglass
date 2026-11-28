@@ -1,0 +1,1 @@
+import{t as e}from"./geometry-UxFLVdK8.js";var t=(t,n)=>{let r=e(t.bar);return{barShown:r,searchShown:e(t.searchRect),pill:{x:r.x+(t.thumbCenter(n*t.extent)-t.barCenterX),y:r.y,width:t.face,height:t.platterHeight},pillAlpha:1,lens:{x:0,y:0,width:0,height:0},lensAlpha:0}};export{t};

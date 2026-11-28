@@ -1,0 +1,1 @@
+import{Ct as e,wt as t}from"./qr-image-CGIoLLUl.js";var n=e=>e.split(`,`).map(e=>e.trim()).filter(e=>e.length>0),r=async(r,i,a,o)=>{let s=t(i,a),c=e(i,a);return await Promise.allSettled(n(i.fontFamily).map(e=>r.load(`${s} ${e}`,o))),c};export{r as t};

@@ -1,0 +1,1 @@
+import"./first-present-ByZBIN_2.js";var e=(e,t)=>{let n=new MessageChannel,r=(e,t=[])=>n.port1.postMessage(e,t),i=e.register({element:t,modes:[`content`],connect:e=>r({kind:`connect`,sink:e},[e.port]),disconnect:e=>r({kind:`disconnect`,key:e})});return{port:n.port2,dispose:()=>{i.dispose(),n.port1.close()}}};export{e as t};

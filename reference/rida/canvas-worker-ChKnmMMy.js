@@ -1,0 +1,1 @@
+import{t as e}from"./wake-while-visible-IsJ2iTnf.js";var t=(t,n,r)=>{let i=n.transferControlToOffscreen();t.postMessage(r(i),[i]);let a=e(t);return{post:(e,n=[])=>t.postMessage(e,n),dispose:()=>{a(),t.terminate()}}};export{t};

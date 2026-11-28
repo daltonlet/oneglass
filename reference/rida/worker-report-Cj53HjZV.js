@@ -1,0 +1,1 @@
+import"./viewport-config-s4ktKV8E.js";import{n as e}from"./wake-while-visible-IsJ2iTnf.js";var t=(t,n)=>{e(t,n)};export{t};

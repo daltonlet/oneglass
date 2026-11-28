@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Glass studies · TypeScript</title>
+    <link rel="stylesheet" href="/lab.css" />
+    <link rel="stylesheet" href="/src/lib/liquid-glass/controls.css" />
+  </head>
+  <body class="lab">
+    <main class="workbench">
+      <header class="mast">
+        <div class="wordmark">Glass studies</div>
+        <span class="engine-label"><a href="/">Fixed navbar ↗</a></span>
+      </header>
+      <section class="intro">
+        <h1>Refraction study</h1>
+        <p>Drag the lens across the print. Switch to alignment view to inspect the reconstructed backdrop.</p>
+      </section>
+      <div class="toolbar" data-glass-exclude>
+        <button id="inspect" aria-pressed="false">Alignment view</button
+        ><button id="reset">Center lens</button><output id="status" aria-live="off"></output>
+      </div>
+      <div class="plate" id="print">
+        <div class="print">
+          <div class="printline">FIELD NOTES &nbsp; / &nbsp; OPTICS</div>
+          <h2>Light in<br />transit.</h2>
+          <p>A fixed point changes the way we read a moving surface.</p>
+          <div class="stripe"></div>
+          <div class="target"></div>
+          <canvas
+            id="live-print"
+            width="240"
+            height="32"
+            aria-label="Moving ruled print"
+            style="position: absolute; bottom: 12px; right: 12px; width: 28%; height: 24px"
+          ></canvas>
+        </div>
+        <div id="free-lens" class="sample-lens" tabindex="0" aria-label="Movable lens, use arrow keys"></div>
+      </div>
+      <div class="controls-row">
+        <div class="tool-group">
+          Live print
+          <button
+            id="switch"
+            class="lg-switch"
+            type="button"
+            role="switch"
+            aria-label="Animate print"
+            aria-checked="false"
+          >
+            <span data-glass-exclude class="lg-switch-thumb"
+              ><span id="switch-glass" class="lg-thumb-surface"></span
+            ></span>
+          </button>
+        </div>
+        <div class="tool-group">
+          Refraction
+          <span class="lg-slider"
+            ><span class="lg-slider-track"></span
+            ><span data-glass-exclude class="lg-slider-thumb"
+              ><span id="slider-glass" class="lg-thumb-surface"></span></span
+            ><input type="range" id="range" aria-label="Refraction" min="0" max="36" value="11"
+          /></span>
+        </div>
+        <div class="lg-nav">
+          <button id="sections" aria-controls="links" aria-expanded="false">
+            <span id="nav-glass" class="lg-nav-glass"></span><span data-glass-exclude>Sections</span
+            ><i data-glass-exclude class="lg-progress" aria-hidden="true"></i>
+          </button>
+          <nav id="links" aria-label="Sections" hidden>
+            <span id="menu-glass" class="lg-nav-glass"></span><a data-glass-exclude href="#print">Print</a
+            ><a data-glass-exclude href="#panel">Scroll panel</a
+            ><a data-glass-exclude href="#document">Document</a>
+          </nav>
+        </div>
+      </div>
+      <section class="panel-row" id="panel">
+        <div>
+          <h2>Independent scroll</h2>
+          <p>Scroll inside the panel. The lens samples this surface in its own coordinate space.</p>
+        </div>
+        <div class="panel-frame">
+          <div id="scroller" class="scroll-port"><div class="rows"></div></div>
+          <div id="panel-lens" class="panel-lens"></div>
+        </div>
+      </section>
+      <section class="long-copy" id="document">
+        <h2>Document scroll</h2>
+        <p>Scroll the page to move the print behind the fixed lens.</p>
+        <div class="rows"></div>
+      </section>
+      <div id="fixed-lens" class="fixed-lens" aria-hidden="true"></div>
+    </main>
+    <script type="module" src="/playground/vanilla.ts"></script>
+  </body>
+</html>

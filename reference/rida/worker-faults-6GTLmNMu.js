@@ -1,0 +1,1 @@
+import{a as e,i as t,n}from"./viewport-config-s4ktKV8E.js";var{names:r}=t,i=(t,i)=>{t.addEventListener(`error`,t=>n.mark(e(i,r.workerError),0,`${t.message} at ${t.filename}:${t.lineno}`)),t.addEventListener(`messageerror`,()=>n.mark(e(i,r.workerError),0,`message could not be read`))};export{i as t};

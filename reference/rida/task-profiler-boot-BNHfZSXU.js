@@ -1,0 +1,1 @@
+import{i as e}from"./viewport-config-s4ktKV8E.js";var{tasks:t}=e,{query:n,off:r}=e.tasks;

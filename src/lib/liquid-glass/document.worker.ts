@@ -1,0 +1,32 @@
+import { documentSurface, type DirectMessage, type DirectReply } from './document-surface';
+let target: ReturnType<typeof documentSurface> | undefined;
+const reply = (data: DirectReply) => self.postMessage(data);
+self.onmessage = ({ data }: MessageEvent<DirectMessage>) => {
+  try {
+    if (data.kind === 'open') {
+      target = documentSurface(data.canvas);
+      data.canvas.addEventListener('webglcontextlost', () => reply({ kind: 'failed' }));
+      reply({ kind: 'ready', maxTextureSize: target.maxTextureSize });
+    } else if (!target) reply({ kind: 'failed' });
+    else if (data.kind === 'strip') target.configure(data.strip);
+    else if (data.kind === 'glyphs') {
+      try {
+        const redraw = target.glyphs(data.image);
+        if (redraw?.drawn) reply({ kind: 'drawn', result: redraw, ack: false });
+      } finally {
+        data.image.close();
+      }
+    }
+    else if (data.kind === 'tile') {
+      try {
+        const { stored, redraw } = target.tile(data.generation, data.index, data.image);
+        reply({ kind: 'tile', generation: data.generation, index: data.index, stored });
+        if (redraw?.drawn) reply({ kind: 'drawn', result: redraw, ack: false });
+      } finally {
+        data.image.close();
+      }
+    } else reply({ kind: 'drawn', result: target.draw(data.view), ack: true });
+  } catch {
+    reply({ kind: 'failed' });
+  }
+};

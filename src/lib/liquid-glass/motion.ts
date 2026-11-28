@@ -1,0 +1,347 @@
+/**
+ * Motion primitives for glass controls, after the spring model in Rida's demo: a spring is
+ * described by its damping ratio and its response (the period of the undamped oscillation, in
+ * seconds) and is integrated in closed form, so a retarget keeps its velocity and any frame
+ * time gives the same path.
+ */
+export interface SpringSpec {
+  dampingRatio: number;
+  /** Seconds. */
+  response: number;
+  /** Stop at the target instead of overshooting it. */
+  clamp?: boolean;
+}
+
+export class Spring {
+  velocity = 0;
+  target: number;
+  constructor(
+    public value: number,
+    public spec: SpringSpec,
+    /** Settled when both are below these. */
+    private rest = { displacement: 1e-4, speed: 1e-3 },
+  ) {
+    this.target = value;
+  }
+  get active() {
+    return (
+      Math.abs(this.value - this.target) > this.rest.displacement || Math.abs(this.velocity) > this.rest.speed
+    );
+  }
+  to(target: number, spec?: SpringSpec) {
+    this.target = target;
+    if (spec) this.spec = spec;
+  }
+  snap(value: number) {
+    this.value = this.target = value;
+    this.velocity = 0;
+  }
+  /** Advance by `dt` seconds. Returns whether the spring is still moving. */
+  step(dt: number) {
+    if (!this.active) {
+      this.value = this.target;
+      this.velocity = 0;
+      return false;
+    }
+    const { dampingRatio: z, response, clamp } = this.spec;
+    const w = (2 * Math.PI) / Math.max(response, 1e-3);
+    const d = this.value - this.target,
+      v = this.velocity;
+    let nd: number, nv: number;
+    if (z < 1) {
+      const wd = w * Math.sqrt(1 - z * z),
+        e = Math.exp(-z * w * dt);
+      const b = (v + z * w * d) / wd,
+        c = Math.cos(wd * dt),
+        s = Math.sin(wd * dt);
+      nd = e * (d * c + b * s);
+      nv = e * ((b * wd - z * w * d) * c - (d * wd + z * w * b) * s);
+    } else if (z === 1) {
+      const e = Math.exp(-w * dt),
+        b = v + w * d;
+      nd = (d + b * dt) * e;
+      nv = (b - w * (d + b * dt)) * e;
+    } else {
+      const root = Math.sqrt(z * z - 1);
+      const r1 = -w * (z - root),
+        r2 = -w * (z + root);
+      const c2 = (v - r1 * d) / (r2 - r1),
+        c1 = d - c2;
+      const e1 = Math.exp(r1 * dt),
+        e2 = Math.exp(r2 * dt);
+      nd = c1 * e1 + c2 * e2;
+      nv = c1 * r1 * e1 + c2 * r2 * e2;
+    }
+    if (clamp && d !== 0 && Math.sign(nd) !== Math.sign(d)) {
+      nd = 0;
+      nv = 0;
+    }
+    this.value = this.target + nd;
+    this.velocity = nv;
+    return this.active;
+  }
+}
+
+/** Drive a step function from animation frames while it reports activity. */
+export function animator(step: (dt: number, now: number) => boolean) {
+  let frame = 0,
+    last = 0;
+  const tick = (now: number) => {
+    const dt = Math.min(Math.max((now - last) / 1000, 1 / 240), 1 / 30);
+    last = now;
+    frame = step(dt, now) ? requestAnimationFrame(tick) : 0;
+  };
+  return {
+    wake() {
+      if (frame) return;
+      last = performance.now();
+      frame = requestAnimationFrame(tick);
+    },
+    get running() {
+      return frame !== 0;
+    },
+    dispose() {
+      cancelAnimationFrame(frame);
+      frame = 0;
+    },
+  };
+}
+
+export const reducedMotion = () =>
+  typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+export interface LiftSpec {
+  rise: SpringSpec;
+  fall: SpringSpec;
+  /** A release before the lift reaches this waits for it, so a quick tap still shows the lens. */
+  peakAt: number;
+  /** Keep the lift for at least this long after a press, in milliseconds. */
+  dwell: number;
+}
+/** Rida's tab-bar lift: rise ζ1 r0.25, fall ζ1 r0.2 (clamped). */
+export const tabLift: LiftSpec = {
+  rise: { dampingRatio: 1, response: 0.25 },
+  fall: { dampingRatio: 1, response: 0.2, clamp: true },
+  peakAt: 0.99,
+  dwell: 0,
+};
+/** Rida's switch lift: a bouncy rise (ζ0.5 r0.19), a clamped fall (ζ1 r0.35), and a 170 ms dwell. */
+export const switchLift: LiftSpec = {
+  rise: { dampingRatio: 0.5, response: 0.19 },
+  fall: { dampingRatio: 1, response: 0.35, clamp: true },
+  peakAt: 0.99,
+  dwell: 170,
+};
+
+/** Press-and-hold lift: resting, rising, peaked, waiting for the peak, falling. */
+export function liftMachine(spec: LiftSpec) {
+  const spring = new Spring(0, spec.rise);
+  let phase: 'resting' | 'rising' | 'peaked' | 'waiting' | 'falling' = 'resting',
+    pressedAt = 0;
+  const fall = () => {
+    phase = 'falling';
+    spring.to(0, spec.fall);
+  };
+  return {
+    get value() {
+      return spring.value;
+    },
+    get phase() {
+      return phase;
+    },
+    get active() {
+      return phase === 'rising' || phase === 'waiting' || spring.active;
+    },
+    press() {
+      pressedAt = performance.now();
+      phase = 'rising';
+      spring.to(1, spec.rise);
+    },
+    release() {
+      if (phase === 'resting' || phase === 'falling') return;
+      const early = spring.value < spec.peakAt || performance.now() - pressedAt < spec.dwell;
+      if (early) phase = 'waiting';
+      else fall();
+    },
+    snap(value: number) {
+      spring.snap(value);
+      phase = value > 0 ? 'peaked' : 'resting';
+    },
+    step(dt: number) {
+      spring.step(dt);
+      const peaked = spring.value >= spec.peakAt;
+      if (phase === 'rising' && peaked) phase = 'peaked';
+      else if (phase === 'waiting' && peaked && performance.now() - pressedAt >= spec.dwell) fall();
+      else if (phase === 'falling' && !spring.active) phase = 'resting';
+      return this.active;
+    },
+  };
+}
+
+export interface DeformSpec {
+  /** Speed, in CSS pixels per second, that produces the full stretch. */
+  fastAt: number;
+  /** Stretch at full speed: scaleX = 1 + shape, scaleY = 1 / (1 + shape). */
+  fastest: number;
+  /** Extra squash on deceleration. */
+  jolt: number;
+  narrowest: number;
+  widest: number;
+  spring: SpringSpec;
+  /** Time constant of the speed estimate, in seconds. */
+  smoothing: number;
+}
+/** Rida's lens deform. */
+export const lensDeform: DeformSpec = {
+  fastAt: 1600,
+  fastest: 0.275,
+  jolt: 9.125,
+  narrowest: -0.25,
+  widest: 0.375,
+  spring: { dampingRatio: 0.45, response: 0.28 },
+  smoothing: 0.03,
+};
+
+/**
+ * Velocity squash and stretch. Feed positions with `track`; read an area-preserving scale.
+ * Moving fast stretches along the motion, and stopping kicks it briefly into a squash.
+ */
+export function deform(spec: DeformSpec = lensDeform) {
+  let pace = 0,
+    previousPace = 0,
+    shape = 0,
+    rate = 0,
+    lastX = NaN,
+    lastAt = 0,
+    moved = 0;
+  return {
+    track(x: number, now = performance.now()) {
+      if (Number.isFinite(lastX) && now > lastAt) moved += Math.abs(x - lastX);
+      lastX = x;
+      lastAt = now;
+    },
+    reset() {
+      pace = previousPace = shape = rate = moved = 0;
+      lastX = NaN;
+    },
+    get scale() {
+      return { x: 1 + shape, y: 1 / (1 + shape) };
+    },
+    get shape() {
+      return shape;
+    },
+    get active() {
+      return Math.abs(shape) > 5e-4 || Math.abs(rate) > 5e-3 || pace > 5e-4 || moved > 0;
+    },
+    step(dt: number) {
+      const speed = moved / dt / spec.fastAt;
+      moved = 0;
+      previousPace = pace;
+      pace += (speed - pace) * (1 - Math.exp(-dt / spec.smoothing));
+      const target = Math.min(1, pace) * spec.fastest;
+      const w = (2 * Math.PI) / spec.spring.response;
+      rate +=
+        (w * w * (target - shape) - 2 * spec.spring.dampingRatio * w * rate) * dt +
+        spec.jolt * Math.min(0, pace - previousPace);
+      shape = Math.max(spec.narrowest, Math.min(spec.widest, shape + rate * dt));
+      if (!this.active) shape = rate = pace = 0;
+      return this.active;
+    },
+  };
+}
+
+/**
+ * Rubber band: past an edge, travel `d` maps to a displacement that approaches `limit`.
+ * `resistance` sets how quickly. Rida's tab bar uses limit 5, resistance 0.12.
+ */
+export function rubberBand(d: number, limit: number, resistance = 0.12) {
+  const a = Math.abs(d);
+  return Math.sign(d) * (1 - 1 / ((a * resistance) / limit + 1)) * limit;
+}
+/** The switch's overshoot past either end: `reach · (1 − e^(−|d| / softness))`. */
+export function softLimit(d: number, reach = 10.5, softness = 45) {
+  return Math.sign(d) * reach * (1 - Math.exp(-Math.abs(d) / softness));
+}
+
+/**
+ * Rida's refresh boost: WebKit lets a ProMotion display run above 60 Hz while a compositor
+ * animation is active. A one-pixel, nearly transparent element with an infinite transform
+ * animation keeps it there while a control animates. Reference-counted across callers.
+ */
+let boosts = 0,
+  booster: HTMLElement | undefined;
+export function refreshBoost() {
+  let held = false;
+  return {
+    on() {
+      if (held || typeof document === 'undefined') return;
+      held = true;
+      if (boosts++ === 0) {
+        if (!document.getElementById('lg-boost-style')) {
+          const style = document.createElement('style');
+          style.id = 'lg-boost-style';
+          style.textContent =
+            '@keyframes lg-boost{to{transform:translateX(1px)}}' +
+            '.lg-boost{position:fixed;left:0;top:0;width:1px;height:1px;opacity:.01;pointer-events:none;' +
+            'will-change:transform;animation:lg-boost .5s linear infinite alternate}';
+          document.head.append(style);
+        }
+        booster = Object.assign(document.createElement('div'), { className: 'lg-boost' });
+        booster.setAttribute('aria-hidden', 'true');
+        booster.setAttribute('data-glass-exclude', '');
+        document.body.append(booster);
+      }
+    },
+    off() {
+      if (!held) return;
+      held = false;
+      if (--boosts === 0) {
+        booster?.remove();
+        booster = undefined;
+      }
+    },
+  };
+}
+
+/**
+ * Scroll keepalive, after Rida's note on iOS Safari: while the toolbars resize the viewport,
+ * WebKit delivers the page's scroll offset to the main thread only about ten times a second.
+ * A scroll-driven animation on a property the compositor can't run (a background colour
+ * between two transparent values) makes WebKit service the root scroll timeline on the main
+ * thread every frame, which keeps `scrollY` fresh. It paints nothing. Reference-counted;
+ * returns a release function, which is a no-op where scroll timelines are unsupported.
+ */
+let keepalives = 0,
+  keeper: HTMLElement | undefined;
+export function scrollKeepalive() {
+  if (
+    typeof document === 'undefined' ||
+    typeof CSS === 'undefined' ||
+    !CSS.supports('animation-timeline', 'scroll(root)')
+  )
+    return () => {};
+  if (keepalives++ === 0) {
+    if (!document.getElementById('lg-keepalive-style')) {
+      const style = document.createElement('style');
+      style.id = 'lg-keepalive-style';
+      style.textContent =
+        '@keyframes lg-keepalive{from{background-color:rgb(0 0 0/0)}to{background-color:rgb(255 255 255/0)}}' +
+        '.lg-keepalive{position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;' +
+        'animation:lg-keepalive linear both;animation-timeline:scroll(root block)}';
+      document.head.append(style);
+    }
+    keeper = Object.assign(document.createElement('div'), { className: 'lg-keepalive' });
+    keeper.setAttribute('aria-hidden', 'true');
+    keeper.setAttribute('data-glass-exclude', '');
+    document.body.append(keeper);
+  }
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    if (--keepalives === 0) {
+      keeper?.remove();
+      keeper = undefined;
+    }
+  };
+}

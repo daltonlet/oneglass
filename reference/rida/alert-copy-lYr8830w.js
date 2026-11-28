@@ -1,0 +1,1 @@
+var e=`post-contents-alert-detail`,t=`data-alert-entry`,n=[`refresh`,`scaled`],r=e=>`[${t}="${e}"]`,i=(e,t)=>e.replaceAll(/\{(\w+)\}/g,(e,n)=>t[n]??e);export{i as a,r as i,t as n,n as r,e as t};

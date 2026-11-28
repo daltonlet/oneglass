@@ -1,0 +1,1 @@
+var e=(e,t)=>{let n=e.querySelector(t);if(!n)throw Error(`A first frame needs ${t} inside its island`);return n},t=(e,t)=>e.querySelector(t),n=(e,t)=>[...e.querySelectorAll(t)];export{n,t as r,e as t};

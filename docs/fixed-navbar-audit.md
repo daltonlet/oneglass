@@ -1,0 +1,89 @@
+# Fixed navbar over the document
+
+The main fixture is a fixed glass pill inset 12 CSS pixels from the top and sides of the viewport, with `document.body` as its source. Both fixtures attach the lens to the header. **Alignment view** removes displacement, blur, and tint while still drawing the reconstructed pixels. [TypeScript fixture](../playground/navbar.ts) · [React fixture](../src/app/compositor/navbar.tsx) · [Shared content](../playground/publication.mjs)
+
+## Why the earlier renderer lagged, jittered, and flickered
+
+| Symptom | Cause | File |
+| --- | --- | --- |
+| Periodic hitches while scrolling | Each refill of the padded texture band read the scene and measured every word across a span three bands tall. It painted roughly 2,000 CSS pixels and uploaded up to 16 MB in one `texImage2D`, all on the critical path. | `fixed-document.ts` (before) |
+| Glass froze, then jumped | If the lens left the band before its refill arrived, the worker skipped draws and the old frame stayed on screen. | `document-surface.ts` (before) |
+| Jitter in the lead | Prediction recomputed its lead from scratch on each sample: `speed × 16 ms`, capped at 1.5 observed steps and gated on two agreeing deltas. Any irregular sampling interval showed up as a lead that jumped by tens of pixels between frames. | `fixed-document.ts` (before) |
+| Flicker | The surface toggled `visibility` on resets, page transitions, and jumps. Each toggle exposed the header's own translucent background for a frame. | `fixed-document.ts`, `index.ts` |
+
+Rida's article describes a texture resident under each lens, scroll offsets read in a timed loop, and an `OffscreenCanvas` that a worker presents without waiting for the page's rendering pass. His glass on a document is a small floating button, and the supplied bundle uses the same loop: read `scrollTop`, then draw from a worker (`mount-post-contents`, `scroll-bus`). Neither the article nor the bundle aligns a canvas with compositor-thread scrolling within a frame. A full-width bar makes any residual offset easier to see than a button does. [Rida's article](https://rida.dev/blog/bypassing-ios-safari-60-fps-limit) · [Supplied scroll sampler](../reference/rida/scroll-bus-DMTNaO2T.js) · [Supplied document glass](../reference/rida/mount-post-contents-HHc_Avsq.js)
+
+## Current pipeline
+
+1. **Resident tile ring.** The worker holds the document under the lens's horizontal span as 128 CSS pixel tiles. Tile *k* lives in slot *k* mod *N* of one texture, and the shader samples absolute document coordinates with repeat addressing, so wrapping costs nothing. The default 48 MB budget holds about 2,100 CSS pixels at 2× density for a 1,180 pixel pill. [Surface](../src/lib/liquid-glass/document-surface.ts)
+2. **One tile at a time.** The main thread paints tiles into an `OffscreenCanvas` and transfers each one with `transferToImageBitmap`. It works in 6 ms slices with at most six uploads in flight. Tiles under the lens come first, then tiles ahead of travel (more of them as speed rises), then tiles behind. Scrolling itself sends only a view message. [Controller](../src/lib/liquid-glass/fixed-document.ts)
+3. **Lazy layout.** A content change reads element boxes and styles once. Text is measured the first time a tile that intersects its block is painted, and a node on one line takes one measurement instead of one per word. Bursts of mutations are coalesced, and the stale tiles stay on screen until their replacements arrive. [Scene reader](../src/lib/liquid-glass/scene-reader.ts)
+4. **Prediction (opt-in).** The lead is a least-squares velocity over the last 64 ms, multiplied by `scrollLatency`. It is smoothed between samples, reset on reversal, eased out at rest, clamped to the document bounds, and snapped to output pixels. The default `scrollLatency` is 0, so the glass presents the sampled offset as is. Until a later fix, a reversal check cleared the velocity history whenever the velocity was zero, which kept the lead at zero; the build that looked right on a Mac therefore ran without prediction. `engine.tune({scrollLatency})` changes the lead at run time.
+5. **Presentation.** A frame that cannot be drawn keeps the previous frame during continuous motion. Only a discontinuity (an anchor jump, `behavior: 'instant'`, or a restoration) withdraws it, and the controller withdraws it synchronously before the new tiles exist. The host carries `data-glass="pending"` or `data-glass="live"`, so CSS can show a `backdrop-filter` fallback until the first frame. The drawing buffer is preserved, so WebKit never re-presents a cleared placeholder.
+6. **Optics.** The rim is a circular bevel that bends rays outward, so content beyond the edge appears compressed into the rim before it reaches the glass. Dispersion splits the channels along the rim normal, and a directional highlight lights the rim. `bevel` sets the rim width. [Shader](../src/lib/liquid-glass/optics.ts)
+7. **Frost.** `blur` is a Gaussian standard deviation in CSS pixels. Following Rida's frost passes (`frostSource`, `frostBlur`, and the kernel builder in his `glass.worker`), each frame resamples the backdrop around the lens into a grid with 2 × 2 supersampling. The grid is coarser for wide blurs, at about 2.5 texels per sigma. Separable horizontal and vertical passes follow. Each pass pairs neighbouring taps into one bilinear fetch, up to 32 taps a side. Averaging happens in linear light (gamma 2.2), so bright colour blooms instead of turning grey. The lens samples the blurred grid, including the dispersion offsets. [Supplied glass worker](../reference/rida/glass.worker-n1Xv3PKW.js)
+
+## Measurements
+
+Installed Safari 26.6.2 on macOS, with a 1,280 × 880 viewport at 2× density, driven through `safaridriver`. Counts are changes during each trace.
+
+| Trace | Hidden frames | Starved frames | Scene reads | Tiles painted | Paint cost per tile | Worst page frame |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 144 callbacks of 12 px steps with a reversal (`tests/navbar_scroll.js`) | 0 | — | 0 | 13 | — | 17 ms at p95 |
+| Four native smooth scrolls of 1,500 px | 0 | 0 | 0 | 45 | 0.1–0.3 ms | 19–31 ms |
+| Four native smooth scrolls of 4,500 px (about 300 px per frame) | 0 | 0 | 0 | 140 | 0.2 ms | 23–26 ms |
+
+Alignment view compares the reconstructed ruled plate to the native page in the same screenshot. The mean channel difference was 0.1 in Safari and 0 in Playwright's WebKit, Chromium, and Firefox. The same holds after a real page reload at the plate in Safari, WebKit, and Chromium.
+
+**Moving registration in Safari.** Measuring on the real display was inconclusive. The probe decoded every frame of a `screencapture -v` recording of the Safari window during programmatic smooth scrolling. In those recordings the glass matched the root scroll-timeline control to within about a pixel (median 0.0 px, 90th percentile about 1 px). Both lagged the native page by about one frame. The same glass/control agreement appeared with a lead of up to 120 px, which a working lead should break, and WebDriver-driven smooth scrolling also left Safari reporting a `scrollY` that differed from what was displayed. These runs are therefore not evidence about trackpad scrolling. Native trackpad input, a camera, or a cooperating test harness is needed.
+
+**WebDriver screenshots are worse still.** The motion probe also reads a still image moved only by the root scroll timeline, which the compositor drives and which is therefore synchronised by construction. In Safari's WebDriver screenshots that control was off by a median 35 px, and the glass by 38.8 px. The screenshot does not capture one coherent compositor frame, so neither number describes what is displayed. This also applies to the 13.8 px figure in the earlier version of this document. In Playwright, which renders screenshots differently, the glass measured a 0.6 px median in WebKit and 9.9 px in headless Chromium. Real calibration needs a camera or a screen recording of the actual display.
+
+## Calibrating on a device
+
+The fixture shows a **Glass** panel. Fling with a trackpad or finger over the ruled plate or the spectrum bars and watch whether the bars under the pill slide against the page around it. The default lead is 0 ms. If the glass trails, raise **Lead ms** a few milliseconds at a time; if it overshoots or swims on reversal, lower it. Pass the value as `createGlassEngine({scrollLatency})`, or add `?latency=` to the fixture URL. Clear **Prediction** to see raw readings. `?tuner=off` hides the panel.
+
+## iOS Safari toolbar
+
+iOS 26 Safari normally draws the page beneath its floating toolbar. In the iPhone 17 Pro Max simulator (iOS 26.5), a `position: fixed` element whose bottom edge comes within about 3 CSS pixels of the layout viewport's bottom changes that. It doesn't matter whether the element is a div or a canvas, or how wide it is. Safari then stops drawing the page under the toolbar, fills that strip with the page background, and resizes the viewport as the toolbar shows and hides.
+
+The tab bar triggered this. Its glass canvas extends beyond the bar so the lens can rise above it, and that reached past the bottom edge. The test probes were: 4 px clear did not trigger, 2 px clear did, and box shadows, `backdrop-filter`, and scroll containers had no effect. The renderer now clamps a fixed lens's canvas overflow on each side to stay at least 8 px inside the viewport. It also re-measures fixed lenses whenever the viewport's size, offset, or scale changes, which keeps a bottom-anchored bar aligned while the toolbar collapses and expands. [Probe page](../playground/viewport-test.html) (`?b=` bottom offset, `?h=` height, `?m=` side margins, `?canvas=` overflow, `?shadow=`, `?blur=`, `?scroller=`). The tab bar demo accepts `?debug` to show the surface edges against the viewport.
+
+### Direction changes
+
+On a phone, steady scrolling in one direction was smooth, but every reversal dropped frames for a moment. That's because every reversal shows or hides the toolbar. Three changes are in place, plus an optional fourth.
+
+- **No canvas resize per frame.** During a toolbar transition the bottom bar slides 10–14 px toward the screen edge over several frames, often with `innerHeight` unchanged. The 8 px edge clamp shrank the canvas inset on each of those frames (16 → 5 → 3 → 2 in the simulator), and every change reallocated the worker's WebGL canvas and layer framebuffers. An inset now shrinks once, 12 px past what is needed, and grows back only after the page and the viewport have been still for 300 ms. In the simulator, a down-up-down-up swipe sequence now causes one shrink and one regrow, where two swipes used to cause seven resizes.
+- **Scroll keepalive** (`scrollKeepalive`, default on). Rida reports that WebKit sends scroll offsets to the main thread only about ten times a second while the toolbars resize. A 1 px fixed element runs a scroll-driven animation (`animation-timeline: scroll(root)`) on `background-color`, between two fully transparent colours. Because the compositor can't animate that property, WebKit has to service the timeline on the main thread every frame. The simulator shows no difference, but on an iPhone 17 Pro Max during toolbar transitions:
+
+  | | Keepalive on | Keepalive off |
+  | --- | --- | --- |
+  | Frames that reused a stale `scrollY` | 23% (404/1775) | 72% (2369/3293) |
+  | Dropped page frames | 3.3% (59/1800) | 6.3% (238/3775) |
+
+  Steady scrolling dropped about 1% either way. The keepalive costs one invisible element and is skipped where scroll timelines are unsupported.
+- **Steadier prefetch.** The side that prefetch favours switches only after a full tile (128 px) of travel in the new direction. The ahead share drops from 65% to 55% of the spare ring, so a reversal finds more tiles already resident. While the page scrolls, prefetch tiles get at most 2 ms per slice and wait 8 ms between slices. Tiles under the lens keep the full 6 ms slice.
+- **Lower resolution during transitions** (`transitionScale`, off by default). While the viewport resizes or a fixed lens slides on screen, the lens's canvas can draw at a lower scale, for example 2 canvas pixels per CSS pixel instead of 3. That's 44% of the pixels on a 3× phone. Each change reallocates the canvas, so the scale drops once when a transition starts and returns once the viewport has been still for 400 ms and the page for 150 ms. Tile resolution is separate and unaffected. It ships off: on an iPhone 17 Pro Max the runs with and without it differed by about as much as steady scrolling differed between runs.
+
+  | Dropped page frames | 2× on | Off |
+  | --- | --- | --- |
+  | Toolbar transitions | 3.5% | 13.9% |
+  | Steady scrolling | 2.2% | 6.8% |
+
+  The run before the option existed already showed 3.3% toolbar drops.
+
+The tab bar demo's `?debug` overlay measures these on a device:
+- the canvas resize count and the last few insets;
+- frames where `scrollY` repeated in the middle of a scroll ("stale scrollY");
+- dropped page frames.
+
+Each figure is split into toolbar transitions, detected from the bar's own movement, and steady scrolling. `?keepalive=off` turns the keepalive off for an A/B comparison. `?transitionscale=2` turns on the lower transition scale, and the overlay then counts how often a lens dropped its scale. The simulator's absolute frame drops mean nothing: it drops about half its frames with no toolbar movement at all.
+
+## Remaining limits
+
+- **The offset is predicted, not eliminated.** The page moves on the compositor thread and the glass is drawn from a sampled offset. The right lead depends on the display (60 Hz or ProMotion), Low Power Mode, and the browser. A hybrid would remove the offset from most of the bar: native `backdrop-filter` for the flat centre, which the compositor keeps in step, with WebGL only for the bevel. It would trade some optical consistency for that.
+- **Fidelity of the reconstruction.** The scene reader handles text, solid and gradient backgrounds (linear, radial, and repeating, with corner keywords and angles), ruled patterns, per-corner elliptical radii (including percentages, so `border-radius: 50%` is a circle), rounded borders, opacity, images, and registered canvas and video sources. It omits pseudo-elements, box shadows, transforms, filters, `conic-gradient`, background images from URLs, SVG images (they can taint the canvas in WebKit), and text decorations other than underline and line-through. A fixed element other than the lens is left out of the document texture. A sticky element is painted at its in-flow position.
+- **Contrast.** The tint is constant. Over dark content, dark navigation text loses contrast. An adaptive tint would sample the luminance under the lens.
+- **Accessibility preferences.** The engine does not yet read `prefers-reduced-transparency`. Pages should keep their CSS fallback for it.
+- **Memory.** The default texture budget is 48 MB. Lower `textureBudget` on memory-constrained devices; the controller reduces texture scale before it reduces coverage below the lens plus four tiles.
+- **Untested here.** Physical iPhone momentum, address-bar resizing, operating-system tab eviction, and the displayed frame rate on ProMotion displays.

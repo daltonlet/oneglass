@@ -1,0 +1,1 @@
+var e={x:0,y:0},t=()=>{let t=new Set,n=e,r=e;return{draw:e=>{n=e;for(let n of t)n.draw(e)},lastPoint:()=>n,origin:()=>r,anchor:t=>{r=t,n=e},attach:e=>{t.add(e)},detach:e=>{t.delete(e)}}};export{t};

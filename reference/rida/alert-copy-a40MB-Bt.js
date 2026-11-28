@@ -1,0 +1,1 @@
+alert-copy-lYr8830w.js

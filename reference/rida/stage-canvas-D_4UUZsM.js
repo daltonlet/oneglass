@@ -1,0 +1,1 @@
+var e=e=>{let t=document.createElement(`canvas`);return t.className=`demo-nav-canvas`,e.append(t),t};export{e as t};

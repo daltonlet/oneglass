@@ -1,0 +1,1 @@
+import{O as e,Tt as t,gt as n,k as r}from"./qr-image-CGIoLLUl.js";import{n as i}from"./geometry-UxFLVdK8.js";var a=e=>e.clientWidth/t().layout,o=o=>{let s=a(o),c=n(s,e(),r());return{stageWidth:s,config:c,geometry:i(c,s,t())}};export{a as n,o as t};

@@ -1,0 +1,1 @@
+import{t as e}from"./client-CqnsLG5x.js";import{n as t}from"./demo-presence-Y-dHXK4E.js";import{t as n}from"./registry-QURj-wDd.js";var r=e(),i=(e,i)=>(t(e),(0,r.hydrateRoot)(e,n(i)));export{i as hydrateIsland};

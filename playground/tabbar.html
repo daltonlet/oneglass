@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>Glass studies · Tab bar</title>
+    <link rel="stylesheet" href="/src/lib/liquid-glass/controls.css" />
+    <link rel="stylesheet" href="/playground/navbar.css" />
+    <link rel="stylesheet" href="/playground/tabbar.css" />
+  </head>
+  <body class="tab-demo">
+    <header class="tab-top" id="topbar"><h1 id="section-title">Home</h1></header>
+    <div class="tab-demo-header">
+      <p>Press and hold a tab, then drag. The lens refracts the bar, platter, and icons. On a phone, a drag scrolls a native controller, so the lens moves at the display's rate.</p>
+    </div>
+    <main class="feed" id="feed" aria-live="polite"></main>
+    <nav class="tab-bar" id="tabbar"></nav>
+    <script type="module" src="/playground/tabbar.ts"></script>
+  </body>
+</html>

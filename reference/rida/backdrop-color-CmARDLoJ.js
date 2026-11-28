@@ -1,0 +1,1 @@
+import{n as e}from"./css-rgba-CLMTHj0u.js";var t=t=>{for(let n=t;n;n=n.parentElement){let t=getComputedStyle(n).backgroundColor;if(!e(t))return t}return getComputedStyle(document.body).backgroundColor};export{t};

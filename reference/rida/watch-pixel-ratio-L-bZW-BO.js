@@ -1,0 +1,1 @@
+var e=e=>{let t=matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`),n=()=>{t.removeEventListener(`change`,n),t=matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`),t.addEventListener(`change`,n),e()};return t.addEventListener(`change`,n),()=>t.removeEventListener(`change`,n)};export{e as t};
