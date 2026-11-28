@@ -246,6 +246,29 @@ Both meters now count a frame as skipped only if the page had at least a device 
 
 In the steady case the glass sometimes moved a frame early and then waited: uneven cadence. Deciding that a read is stale needs to know when the browser will deliver the next position, which the page can't see. Rida doesn't extrapolate either.
 
+## Rubber-band overscroll
+
+What each browser shows the page during a bounce, from the [bounce probe](../playground/bounce-probe.html):
+
+| Browser | Top edge | Bottom edge |
+| --- | --- | --- |
+| iOS 26.5 Safari (simulator) | Invisible: `scrollY`, the visual viewport and element positions all stay put | `scrollY` runs past the end (886 → 1019 → 886); `visualViewport.offsetTop` equals the overshoot |
+| macOS Safari 26.6 | `scrollY` goes negative (to −189) | `scrollY` runs past the end (661 against a maximum of 583) |
+| Chrome 157 on macOS | No rubber band | No rubber band |
+
+**The bug.** The engine kept its scroll lead inside the document by clamping it to `[−scrollY, maxScroll − scrollY]`. With `scrollY` outside that range, the clamp produced exactly the lead that cancelled the overscroll:
+- At −189 the lead became +189, so the glass held still while the page bounced.
+- 100 px past the end the lead became −100, so the glass moved against the page: the tab bar's bounce "in the opposite direction" on iOS.
+- As the bounce settled, the lead eased back, which showed as a flicker at the end.
+
+The clamp now applies only towards the document's range, and never undoes an overscroll the browser reports. Checked in Chromium by overriding `scrollY` to −189 and to 100 px past the end: the lead was +189 and −100 before the fix, and 0 after. The scene now paints the page's background 512 px past both ends (it was 256 px), so a deep bounce shows the background rather than an empty texture.
+
+**Still open: iOS's top bounce.** The page sees nothing there. Rida models it from the gesture with UIScrollView's rubber band, fitted to WebKit to about 0.26 px:
+- stretch `(1 − 1/(x·0.55/h + 1))·h` for finger travel x past the edge and viewport height h;
+- a critically damped spring back with a 0.4 s response.
+
+Not built yet.
+
 ## Measuring glass frames
 
 The tuner's fps used to divide `presented` by time. That number counted draws, not frames:

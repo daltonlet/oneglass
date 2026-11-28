@@ -442,7 +442,11 @@ export function fixedDocumentLens(
     if (!velocity && history.length > 1) history.splice(0, history.length - 1);
     let target = options.prediction ? velocity * options.latency : 0;
     target = Math.max(-MAX_LEAD, Math.min(MAX_LEAD, target));
-    target = Math.max(-y, Math.min(maxScrollY - y, target));
+    // Keep the lead inside the document, but never undo an overscroll the browser reports: Mac
+    // Safari's rubber band takes scrollY below 0 and past the end, and iOS's past the end. Clamping
+    // to the range there held the glass still (or moved it backwards) while the page bounced.
+    const [low, high] = [Math.min(0, -y), Math.max(0, maxScrollY - y)];
+    target = Math.max(low, Math.min(high, target));
     const previousLead = lead,
       previousSubpixel = subpixel;
     lead += (target - lead) * (target ? 0.6 : 0.45);
@@ -467,7 +471,7 @@ export function fixedDocumentLens(
     }
     // Snap the presented offset to output pixels so resting text stays sharp.
     const unit = 1 / outputScale();
-    const ahead = Math.max(-y, Math.min(maxScrollY - y, lead + subpixel));
+    const ahead = Math.max(low, Math.min(high, lead + subpixel));
     const shownLead = Math.round((y + ahead) / unit) * unit - y;
     stats.lead = shownLead;
     const settling = lead !== previousLead || subpixel !== previousSubpixel;
@@ -561,7 +565,9 @@ export function fixedDocumentLens(
     }
     const scroller = document.scrollingElement ?? document.documentElement;
     const height = Math.max(scroller.scrollHeight, innerHeight);
-    const area = { x: s.x, y: -s.tile * 2, width: s.width, height: height + s.tile * 4 };
+    // Past both ends far enough for a rubber band to show the page's background, not an empty texture.
+    const margin = s.tile * 4;
+    const area = { x: s.x, y: -margin, width: s.width, height: height + margin * 2 };
     if (provideList) {
       const provided = provideList(area);
       list = provided.list;
