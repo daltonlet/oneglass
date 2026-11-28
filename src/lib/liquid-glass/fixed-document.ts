@@ -10,6 +10,7 @@ import {
 import { readScene, raster, type DisplayList } from './scene-reader';
 import { scrollSampler } from './scroll-sampler';
 import { scrollAssist } from './scroll-assist';
+import { chromeElastic } from './scroll-elastic';
 import type { FrameReport } from './frame-meter';
 import { normalize, opticalReach, type GlassMaterial } from './material';
 import type { LayerState, Rect, SceneRoot, SourceElement } from './types';
@@ -242,6 +243,12 @@ export function fixedDocumentLens(
   );
   const sampler = scrollSampler(sample);
   const assist = scrollAssist(options, stats, events.signal);
+  // Chrome on macOS rubber-bands in the compositor, out of the page's sight; rerun its model.
+  const elastic = chromeElastic(() => {
+    const root = document.scrollingElement ?? document.documentElement;
+    return Math.max(0, root.scrollHeight - root.clientHeight);
+  }, events.signal);
+  let stretch = 0;
 
   function setShown(next: boolean) {
     if (shown === next) return;
@@ -448,7 +455,9 @@ export function fixedDocumentLens(
     const [low, high] = [Math.min(0, -y), Math.max(0, maxScrollY - y)];
     target = Math.max(low, Math.min(high, target));
     const previousLead = lead,
-      previousSubpixel = subpixel;
+      previousSubpixel = subpixel,
+      previousStretch = stretch;
+    stretch = elastic?.offset(now) ?? 0;
     lead += (target - lead) * (target ? 0.6 : 0.45);
     if (Math.abs(lead) < 0.2 && !target) lead = 0;
     // WebKit reports scrollY in whole CSS pixels, so a scroll slower than about a pixel a frame
@@ -472,9 +481,10 @@ export function fixedDocumentLens(
     // Snap the presented offset to output pixels so resting text stays sharp.
     const unit = 1 / outputScale();
     const ahead = Math.max(low, Math.min(high, lead + subpixel));
-    const shownLead = Math.round((y + ahead) / unit) * unit - y;
+    // The rubber band is added after the range clamp: it is the page's own overscroll.
+    const shownLead = Math.round((y + ahead + stretch) / unit) * unit - y;
     stats.lead = shownLead;
-    const settling = lead !== previousLead || subpixel !== previousSubpixel;
+    const settling = lead !== previousLead || subpixel !== previousSubpixel || stretch !== previousStretch;
     if (view && !moved && x === scrollX && shownLead === view.lead && !layersChanged) return settling;
     layersChanged = false;
     scrollX = x;

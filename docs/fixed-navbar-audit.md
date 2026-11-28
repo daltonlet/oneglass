@@ -254,7 +254,7 @@ What each browser shows the page during a bounce, from the [bounce probe](../pla
 | --- | --- | --- |
 | iOS 26.5 Safari (simulator) | Invisible: `scrollY`, the visual viewport and element positions all stay put | `scrollY` runs past the end (886 → 1019 → 886); `visualViewport.offsetTop` equals the overshoot |
 | macOS Safari 26.6 | `scrollY` goes negative (to −189) | `scrollY` runs past the end (661 against a maximum of 583) |
-| Chrome 157 on macOS | No rubber band | No rubber band |
+| Chrome 157 on macOS | Invisible: `scrollY` stays at 0 while the content stretches | Invisible: `scrollY` stays at the maximum |
 
 **The bug.** The engine kept its scroll lead inside the document by clamping it to `[−scrollY, maxScroll − scrollY]`. With `scrollY` outside that range, the clamp produced exactly the lead that cancelled the overscroll:
 - At −189 the lead became +189, so the glass held still while the page bounced.
@@ -262,6 +262,18 @@ What each browser shows the page during a bounce, from the [bounce probe](../pla
 - As the bounce settled, the lead eased back, which showed as a flicker at the end.
 
 The clamp now applies only towards the document's range, and never undoes an overscroll the browser reports. Checked in Chromium by overriding `scrollY` to −189 and to 100 px past the end: the lead was +189 and −100 before the fix, and 0 after. The scene now paints the page's background 512 px past both ends (it was 256 px), so a deep bounce shows the background rather than an empty texture.
+
+**Chrome's rubber band, rerun from wheel events** ([scroll-elastic.ts](../src/lib/liquid-glass/scroll-elastic.ts)). Chrome stretches the content in the compositor; fixed elements stay put and the page sees nothing. The page does still get the trackpad's wheel events, so the engine reruns Blink's model, from `third_party/blink/renderer/platform/widget/input/elastic_overscroll_controller{,_exponential}.cc`, which every platform but Windows uses:
+- **Stretch:** scroll delta the page can't use at an edge accumulates as a force once it reaches 10 px; stretch = force ÷ 20.
+- **Return:** when the gesture ends, or a momentum scroll reaches the edge while stretched, the stretch animates as (s₀ + v·t·0.31)·e^(−20t/1.6), with v the latest scroll velocity in px/s and t in seconds, until it is under 1 px.
+
+Wheel events don't carry the gesture phase, so momentum is inferred from four same-direction deltas that never grow, and a 60 ms pause ends a gesture. The stretch is added to the presented offset after the lead clamp. It runs only in Chromium on macOS, and not when the root or body sets `overscroll-behavior-y: none`.
+
+Synthetic wheel streams in Chromium:
+- A pull of about 260 px past the top stretches to −13 px, carries briefly to −18 px at the release speed, then decays to 0.
+- A fling into the top peaks at about −51 px, then decays.
+
+Not yet compared against a real trackpad bounce.
 
 **Still open: iOS's top bounce.** The page sees nothing there. Rida models it from the gesture with UIScrollView's rubber band, fitted to WebKit to about 0.26 px:
 - stretch `(1 − 1/(x·0.55/h + 1))·h` for finger travel x past the edge and viewport height h;
