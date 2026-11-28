@@ -190,18 +190,24 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
       }
       if (moved) {
         // A short run of frames without a new scrollY inside a scroll was a stale read.
-        if (held.length && held.length <= 12) {
-          for (const at of held) {
+        // A short run of frames without a new scrollY counts as stale only as far as the page had
+        // a device pixel to move in each: in the slow tail of a fling the page itself holds still
+        // between device pixels (Chrome reports those, in 0.5 px steps at 2×).
+        const pixels = Math.floor(Math.abs(y - lastY) * devicePixelRatio + 1e-6);
+        const missed = held.length <= 12 ? Math.max(0, Math.min(held.length + 1, pixels) - 1) : 0;
+        if (missed) {
+          for (const at of held.slice(-missed)) {
             const w = toolbar(at) ? 'toolbar' : 'steady';
             (scroll[w][1]++, total.scroll[w][1]++);
           }
           // Under 1.5 px per frame, scrollY rounded to whole CSS pixels repeats even though the
           // page moved: a sub-pixel repeat. Faster than that, the read itself was held back.
           const perFrame = Math.abs(y - lastY) / (held.length + 1);
-          if (perFrame < 1.5) staleKinds.subPixel += held.length;
-          else staleKinds.throttled += held.length;
-          phases.drag[1] += heldDown;
-          phases.momentum[1] += held.length - heldDown;
+          if (perFrame < 1.5) staleKinds.subPixel += missed;
+          else staleKinds.throttled += missed;
+          const down = Math.round((heldDown * missed) / held.length);
+          phases.drag[1] += down;
+          phases.momentum[1] += missed - down;
         }
         (scroll[where][0]++, total.scroll[where][0]++);
         phases[fingers ? 'drag' : 'momentum'][0]++;

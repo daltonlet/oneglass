@@ -230,6 +230,12 @@ The current code is never worse. The estimates add nothing in Chromium (max offs
 
 The regression came from sub-pixel recovery running on Chromium's exact fractional positions before `05c16ba` added the fractional-read guard.
 
+**Deceleration in Chrome was a meter artifact.** On a Mac trackpad, Chrome read 115–120 fps until a fling was left to coast, when it dropped to 70–90. A simulated coast in the user's Chrome (speed shrinking 5% per frame) reproduced it, scoring 82% / 97 fps. The positions explain why: `998.5, 998.5, 998.5, 998.5, 998.5, 999, 999, …`. Chrome moves the page in device-pixel steps (0.5 px at 2×), so in the slow tail it holds still for several frames. The meter counted those frames as skips, for both scroll reads and glass.
+
+Both meters now count a frame as skipped only if the page had at least a device pixel (for the glass, an output pixel) to move in it. The same coast now reads 100% / 120 fps. Real misses still register:
+- WebKit's whole-pixel reads still show 51% with sub-pixel recovery off, and 99% with it on.
+- Induced 30 ms main-thread stalls still show 12–46 skipped refreshes, depending on the engine.
+
 **Tried and removed: extrapolating through stale frames.** Once a frame passed without a fresh read, the experiment moved the backdrop one frame's travel on at the measured velocity.
 
 | Engine | Scroll | Glass moved, fill off | Glass moved, fill on |

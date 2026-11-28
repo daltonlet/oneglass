@@ -140,12 +140,16 @@ const tick = (now: number) => {
         counts.fresh++;
         if (down) counts.dragFresh++;
         else counts.momentumFresh++;
-        if (held && held <= 12) {
-          counts.stale += held;
-          counts.dragStale += heldDown;
-          counts.momentumStale += held - heldDown;
-          if (Math.abs(value - frameValue) / (held + 1) < 1.5) counts.subPixel += held;
-          else counts.throttled += held;
+        // Stale only as far as the page had a device pixel to move in each held frame.
+        const pixels = Math.floor(Math.abs(value - frameValue) * devicePixelRatio + 1e-6);
+        const missed = held && held <= 12 ? Math.max(0, Math.min(held + 1, pixels) - 1) : 0;
+        if (missed) {
+          const down = Math.round((heldDown * missed) / held);
+          counts.stale += missed;
+          counts.dragStale += down;
+          counts.momentumStale += missed - down;
+          if (Math.abs(value - frameValue) / (held + 1) < 1.5) counts.subPixel += missed;
+          else counts.throttled += missed;
         }
         held = heldDown = 0;
         if (value % 1) counts.fractional = true;

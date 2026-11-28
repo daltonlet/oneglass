@@ -116,7 +116,7 @@ export function documentSurface(
       material: view.material,
       layers: view.layers,
     });
-    meter.drew(view.clock, lens.y);
+    meter.drew(view.clock, lens.y, view.outputScale);
     shownY = lens.y;
     last = { sequence: view.sequence, view, drawn: true, dirty: false };
     return { sequence: view.sequence, drawn: true, shownY, ms: performance.now() - started };

@@ -9,7 +9,9 @@ export interface FrameReport {
   frames: number;
   /**
    * Refreshes without a move between two that had one, less than 100 ms apart, that is,
-   * during scrolling. Each one showed the glass where it was while the page moved on.
+   * during scrolling, but only as many as the travel between the two moves allows: a refresh
+   * can only show a new position if the glass had at least an output pixel to go. In the slow
+   * tail of a fling the page itself holds still for several frames between device pixels.
    */
   gaps: number;
   /** The display interval the counts are based on, in milliseconds. */
@@ -39,6 +41,8 @@ export function frameMeter(report: (counts: FrameReport) => void) {
   let on = false,
     lastSlot = NaN,
     lastOffset = NaN,
+    // The offset at the last counted refresh.
+    slotOffset = NaN,
     timer: ReturnType<typeof setTimeout> | undefined;
   const flush = () => {
     timer = undefined;
@@ -48,8 +52,8 @@ export function frameMeter(report: (counts: FrameReport) => void) {
     measure(next: boolean) {
       on = next;
     },
-    /** Call after each draw, with the view's clock and the document offset it showed. */
-    drew(clock: FrameClock | undefined, offset: number) {
+    /** Call after each draw, with the view's clock, the document offset it showed, and the output scale. */
+    drew(clock: FrameClock | undefined, offset: number, scale = 1) {
       if (!on) return;
       counts.draws++;
       const moved = offset !== lastOffset;
@@ -62,8 +66,12 @@ export function frameMeter(report: (counts: FrameReport) => void) {
         const slots = Number.isFinite(lastSlot) ? Math.round((slot - lastSlot) / step) : 1;
         if (slots >= 1) {
           counts.frames++;
-          if (slot - lastSlot < 100) counts.gaps += slots - 1;
+          if (slot - lastSlot < 100) {
+            const pixels = Math.floor(Math.abs(offset - slotOffset) * scale + 1e-6);
+            counts.gaps += Math.max(0, Math.min(slots, pixels) - 1);
+          }
           lastSlot = slot;
+          slotOffset = offset;
         }
       }
       timer ??= setTimeout(flush, 250);
