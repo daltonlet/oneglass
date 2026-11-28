@@ -282,6 +282,13 @@ At first a new gesture was recognised only by a 120 ms pause in wheel events. A 
 
 None of those can happen in a momentum tail. Continuous synthetic streams now bounce each time: a fling straight into a fling, and a fling, a scroll down and up, then a pull.
 
+The first version of those rules caused occasional late bounces. Real tails jitter (1, 2, 1, 3 px) and include zero deltas, and either could pass for a new gesture. The rules now:
+- skip zero deltas;
+- need 2 px against the bounce to count as a reversal;
+- need a delta of more than twice the largest of the last three, plus 4 px, to count as growth.
+
+On a seeded jittery tail with zeros, the previous rules left the glass about 3 px out of place for most of a second after the bounce; now it stays at rest. Back-to-back gestures still bounce each time.
+
 **Still open: iOS's top bounce.** The page sees nothing there. Rida models it from the gesture with UIScrollView's rubber band, fitted to WebKit to about 0.26 px:
 - stretch `(1 − 1/(x·0.55/h + 1))·h` for finger travel x past the edge and viewport height h;
 - a critically damped spring back with a 0.4 s response.

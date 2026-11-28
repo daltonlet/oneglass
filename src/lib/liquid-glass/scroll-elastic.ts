@@ -75,7 +75,8 @@ export function chromeElastic(maxScroll: () => number, signal: AbortSignal) {
   window.addEventListener(
     'wheel',
     (event) => {
-      if (event.ctrlKey || event.deltaMode !== 0) return;
+      // Zero vertical deltas (horizontal or empty events in a tail) carry nothing to model.
+      if (event.ctrlKey || event.deltaMode !== 0 || !event.deltaY) return;
       const root = document.scrollingElement ?? document.documentElement;
       if (none(document.documentElement) || none(document.body)) return;
       const now = event.timeStamp,
@@ -95,12 +96,15 @@ export function chromeElastic(maxScroll: () => number, signal: AbortSignal) {
       // that, and fingers back on the trackpad don't always leave a pause: a fling's momentum can
       // still be trickling in when the next scroll starts. Momentum only shrinks, never reverses,
       // and can't move a page pinned at its edge, so any of those means a new gesture too.
+      // Tails jitter (1, 2, 1, 3 px) and include zero deltas, so a reversal needs 2 px against the
+      // bounce, and growth must beat twice the largest of the last few deltas by 4 px.
       if (spent) {
-        const previous = deltas.length > 1 ? deltas[deltas.length - 2] : 0;
+        const recent = deltas.slice(-4, -1).map(Math.abs);
+        const largest = recent.length ? Math.max(...recent) : 0;
         const fresh =
           gap > GESTURE_GAP * 2 ||
-          Math.sign(delta) !== spentDirection ||
-          Math.abs(delta) > Math.abs(previous) * 1.5 + 1 ||
+          (Math.abs(delta) >= 2 && Math.sign(delta) === -spentDirection) ||
+          Math.abs(delta) > largest * 2 + 4 ||
           !pinned;
         if (!fresh) return;
         spent = false;
