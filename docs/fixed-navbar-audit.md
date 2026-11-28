@@ -273,7 +273,7 @@ Synthetic wheel streams in Chromium:
 - A pull of about 260 px past the top stretches to −13 px, carries briefly to −18 px at the release speed, then decays to 0.
 - A fling into the top peaks at about −51 px, then decays.
 
-Not yet compared against a real trackpad bounce.
+On a real trackpad the first bounce matched Chrome's, but the glass then bounced twice more, smaller, about a second later. The cause was the fling's momentum tail: it kept sending shrinking deltas past the edge after the bounce ended, and the model counted them as a new stretch. Blink ignores scroll updates once it animates, and stays inactive until a new gesture begins. The model now does the same, ignoring the rest of a gesture after its bounce until a pause marks a new one. A synthetic fling with a 2.3 s tail went from three bounces (peaks −87, −9 and −2 px) to one.
 
 **Still open: iOS's top bounce.** The page sees nothing there. Rida models it from the gesture with UIScrollView's rubber band, fitted to WebKit to about 0.26 px:
 - stretch `(1 − 1/(x·0.55/h + 1))·h` for finger travel x past the edge and viewport height h;

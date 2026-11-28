@@ -37,6 +37,10 @@ export function chromeElastic(maxScroll: () => number, signal: AbortSignal) {
     velocity = 0,
     lastAt = 0,
     endTimer = 0,
+    // Set when a bounce starts. Like Blink, which ignores scroll updates once it animates and stays
+    // inactive until a new gesture begins, the rest of that gesture's events are ignored: a long
+    // momentum tail otherwise restarted the stretch after the bounce, a second and third bounce.
+    spent = false,
     // Animation
     startAt = 0,
     startStretch = 0,
@@ -50,6 +54,7 @@ export function chromeElastic(maxScroll: () => number, signal: AbortSignal) {
       return;
     }
     state = 'animated';
+    spent = true;
     startAt = now;
     startStretch = stretch;
     startVelocity = velocity;
@@ -80,9 +85,13 @@ export function chromeElastic(maxScroll: () => number, signal: AbortSignal) {
       const seconds = gap / 1000;
       velocity = seconds > 0 && seconds < VELOCITY_TIMEOUT ? delta / seconds : 0;
 
-      // A new gesture takes over an animation from where it is, as Blink does.
+      // A pause means a new gesture: fingers are back on the trackpad.
+      if (spent) {
+        if (gap <= GESTURE_GAP * 2) return; // The rest of the gesture that bounced.
+        spent = false;
+      }
+      // A new gesture takes over a running animation from where it is, as Blink does.
       if (state === 'animated') {
-        if (gap <= GESTURE_GAP * 2) return; // The rest of the momentum that started it.
         force = stretch * STIFFNESS;
         state = 'active';
         pending = 0;
