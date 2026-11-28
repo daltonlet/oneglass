@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>Scroll read probe</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font: 16px/1.45 ui-sans-serif, system-ui, sans-serif;
+      }
+      body {
+        margin: 0;
+        background: #f2f3f7;
+        color: #16181d;
+      }
+      /* ?mode=element: the page scrolls inside this element instead of the document. */
+      #scroller {
+        position: fixed;
+        inset: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+      }
+      .probe-block {
+        margin: 12px 16px;
+        padding: 18px 20px;
+        border-radius: 18px;
+        background: #fff;
+        box-shadow: 0 1px 0 #0000000d;
+      }
+      .probe-block b {
+        display: block;
+        height: 140px;
+        margin-top: 10px;
+        border-radius: 12px;
+      }
+      .probe-panel {
+        position: fixed;
+        z-index: 10;
+        top: max(12px, env(safe-area-inset-top));
+        left: 12px;
+        right: 12px;
+        max-width: 420px;
+        padding: 10px 12px;
+        border-radius: 14px;
+        background: #0b0f19e8;
+        color: #f4f6fb;
+        font: 12px/1.4 ui-monospace, monospace;
+        white-space: pre-wrap;
+      }
+      .probe-panel button {
+        font: 12px ui-sans-serif, system-ui, sans-serif;
+        color: inherit;
+        background: #ffffff24;
+        border: 0;
+        border-radius: 999px;
+        padding: 4px 12px;
+        margin: 0 6px 8px 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="probe-panel" id="panel"></div>
+    <script type="module" src="/playground/scroll-probe.ts"></script>
+  </body>
+</html>

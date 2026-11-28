@@ -53,7 +53,7 @@ The tab bar triggered this. Its glass canvas extends beyond the bar so the lens 
 
 On a phone, steady scrolling in one direction was smooth, but every reversal dropped frames for a moment. That's because every reversal shows or hides the toolbar. Three changes are in place, plus an optional fourth.
 
-- **No canvas resize per frame.** During a toolbar transition the bottom bar slides 10–14 px toward the screen edge over several frames, often with `innerHeight` unchanged. The 8 px edge clamp shrank the canvas inset on each of those frames (16 → 5 → 3 → 2 in the simulator), and every change reallocated the worker's WebGL canvas and layer framebuffers. An inset now shrinks once, 12 px past what is needed, and grows back only after the page and the viewport have been still for 300 ms. In the simulator, a down-up-down-up swipe sequence now causes one shrink and one regrow, where two swipes used to cause seven resizes.
+- **No canvas resize per frame.** During a toolbar transition the bottom bar slides 10–14 px toward the screen edge over several frames, often with `innerHeight` unchanged. The 8 px edge clamp shrank the canvas inset on each of those frames (16 → 5 → 3 → 2 in the simulator), and every change reallocated the worker's WebGL canvas and layer framebuffers. An inset now shrinks once, 12 px past what is needed, and grows back only when a layered lens starts to lift above the bar, that is, when the overflow is about to be used. An earlier version regrew after the page had been still for 300 ms. That cost two reallocations per toolbar transition: an iPhone session logged 58 surface resizes. In the simulator, three swipes with toolbar transitions and then a tab press now cause one shrink and one regrow.
 - **Scroll keepalive** (`scrollKeepalive`, default on). Rida reports that WebKit sends scroll offsets to the main thread only about ten times a second while the toolbars resize. A 1 px fixed element runs a scroll-driven animation (`animation-timeline: scroll(root)`) on `background-color`, between two fully transparent colours. Because the compositor can't animate that property, WebKit has to service the timeline on the main thread every frame. The simulator shows no difference, but on an iPhone 17 Pro Max during toolbar transitions:
 
   | | Keepalive on | Keepalive off |
@@ -123,6 +123,61 @@ The meter's Details line splits stale reads by cause:
 - **throttled:** faster than that, so the read itself was held back.
 
 It also reports whether `scrollY` was ever fractional. In the iOS 26.5 simulator, `scrollY` was whole pixels only, and all 25 stale reads in a swipe sequence were throttled. That points at the display boost, not the device-pixel viewport. A device run decides it.
+
+Device runs:
+
+| | iPhone 17 Pro Max | Desktop Safari |
+| --- | --- | --- |
+| Glass on time | 66–68% | 88% |
+| Scroll reads on time | 67% | 88% |
+| Page frames on time | 91% | 100% |
+| Stale reads, sub-pixel | 221 | 503 |
+| Stale reads, throttled | 207 | 49 |
+
+The glass matched the scroll reads exactly on both, so every miss was a read that didn't change. Chromium, which reports fractional `scrollY`, was near perfect.
+
+**Sub-pixel recovery** (`subpixelScroll`, default on; `?subpixel=off` in the demo):
+- Each change of a whole-pixel `scrollY` marks the true position crossing a pixel boundary.
+- During slow scrolling (under 1.5 px a frame, one direction), the engine fits a line through the last 200 ms of changes, set half a pixel back along the motion.
+- It presents the backdrop at that position, clamped to ±0.5 px of the current read, so it can't contradict Safari or overshoot a stop.
+- It eases out when motion stops, so resting alignment is exact; the navbar suite's resting comparisons still match.
+
+Scripted slow scrolls on the tab bar, at 2×:
+
+| Scroll | WebKit off | WebKit on | Chromium off | Chromium on |
+| --- | --- | --- | --- | --- |
+| 1 px every 2 frames | 51% | 88% | 51% | 94% |
+| 1 px every 3 frames | 35% | 65% | 34% | 66% |
+
+At 1 px every 3 frames, 65–66% is the ceiling: the canvas's 0.5 px grid allows a move on only two frames in three. A 3× phone has a finer grid.
+
+This addresses the rounding share. The throttled share on iOS still needs the display boost to work. The meter's Details now report the share of scrolling frames in which the boost was active, to check whether it engages on a device.
+
+**Display boost audit.** On an iPhone 17 Pro Max the meter showed the boost active on 100% of scrolling frames, and the display already at 116–121 Hz. Scroll reads were still 67% on time:
+
+| Stale reads | Count |
+| --- | --- |
+| Sub-pixel (rounding) | 186 |
+| Throttled | 557 |
+
+Rida's boost raises ProMotion from about 90 Hz to 120 Hz when nothing else scrolls, as in his controller demos. A page scroll already holds the display at 120 Hz, so the boost has nothing to add there. It stays on, since it costs little and helps when a glass control animates with no page scroll, but it isn't the fix for page scrolling.
+
+**Reading twice per frame.** Rida's reader runs at `samplesPerFrame: 2` with `leadMs: 1`: two reads per display frame, each a millisecond before its half-frame slot, at least half a slot apart because iOS rounds `performance.now()` to the millisecond. Ours read twice per frame only at 60 Hz, and once per frame at 120 Hz, so a position Safari delivered just after the read waited a whole frame. The sampler now uses his schedule at every rate. Not yet measured on a device.
+
+**Sub-pixel recovery switches itself off** for a lens after its first fractional `scrollY` read. Chromium reports sub-pixel positions itself, and there the estimate could only add error.
+
+**Document or element scrolling** (the [scroll probe](../playground/scroll-probe.html), the same reader with no glass; `?mode=element` scrolls a full-screen element). On an iPhone 17 Pro Max:
+
+| | Fresh reads | Distinct positions/s | Stale reads: rounding | Stale reads: throttled |
+| --- | --- | --- | --- | --- |
+| Document | 66% | 77 | 220 | 1277 |
+| Element | 83% | 103 | 252 | 962 |
+
+Rida's 120 Hz figures were measured on scrolling elements, his controllers. A page that scrolls inside a full-screen element would get about a third more positions, but Safari's toolbar would no longer collapse; deferred for a later pass. The demo itself reached 80% fresh reads once Safari's page zoom was back at 100%. At 80% zoom it laid out 518 px on a 414 pt screen and read only 72–74%.
+
+**Finger down or momentum.** The probe and the meter split stale reads by whether a finger is down. They also report how often a passive `touchmove` brings a new finger position during native scrolling: while a finger is down iOS moves the page with it, so touch input could stand in for stale reads during drags. In the simulator, reads were fresh on 100% of drag frames (109 touchmoves a second) and on 61% of momentum frames. That points at momentum, where no touch input exists. Needs a device run.
+
+**Prediction (Lead ms) on iOS** raised the glass to 92–94% against 81–84% reads. It looked about the same as prediction off, with more jank, so it stays off.
 
 **Tried and removed: extrapolating through stale frames.** Once a frame passed without a fresh read, the experiment moved the backdrop one frame's travel on at the measured velocity.
 

@@ -130,6 +130,11 @@ export interface GlassEngineOptions {
    * (default true). See `touchDisplayBoost` in motion.ts.
    */
   displayBoost?: boolean;
+  /**
+   * During slow scrolling, recover fixed lenses' backdrop position between whole-pixel scroll
+   * reads (WebKit rounds `scrollY` to CSS pixels), within half a pixel of the read (default true).
+   */
+  subpixelScroll?: boolean;
 }
 export function createGlassEngine({
   worker = true,
@@ -140,6 +145,7 @@ export function createGlassEngine({
   scrollKeepalive = true,
   transitionScale = false,
   displayBoost = true,
+  subpixelScroll = true,
 }: GlassEngineOptions = {}) {
   let nextId = 0,
     raf = 0,
@@ -191,6 +197,7 @@ export function createGlassEngine({
     maxOutputScale,
     transitionScale: transitionScale as number | false,
     measureFrames: false,
+    subpixel: subpixelScroll,
   };
   let shared: Backend | undefined;
   // Every viewport-fixed document lens has its own surface and resident tiles.

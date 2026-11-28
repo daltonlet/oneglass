@@ -46,7 +46,8 @@ const STYLE = `
 .lgm-dot[data-grade]{background:var(--grade,#8a93a6)}
 .lgm-verdict{font-weight:650;font-size:13px;flex:1;min-width:0;pointer-events:auto;cursor:pointer}
 .lgm.lgm-collapsed>:not(.lgm-head){display:none}
-.lgm-reset{font:inherit;font-size:11px;color:inherit;background:#ffffff1f;border:0;border-radius:999px;padding:3px 10px;pointer-events:auto;cursor:pointer}
+.lgm-copybox{width:100%;box-sizing:border-box;height:9em;font:10px/1.4 ui-monospace,monospace;pointer-events:auto;border-radius:8px}
+.lgm-copy,.lgm-reset{font:inherit;font-size:11px;color:inherit;background:#ffffff1f;border:0;border-radius:999px;padding:3px 10px;pointer-events:auto;cursor:pointer}
 .lgm-cause{color:#c9cfdb;margin-top:-4px}
 .lgm-cause:empty{display:none}
 .lgm table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
@@ -63,6 +64,23 @@ const STYLE = `
 .lgm pre{margin:4px 0 0;font:10.5px/1.45 ui-monospace,monospace;white-space:pre-wrap}
 `;
 
+/** Copy without the async clipboard API, which plain-http pages (a phone on the LAN) lack. */
+export function copyLegacy(text: string) {
+  const area = Object.assign(document.createElement('textarea'), { value: text, readOnly: true });
+  area.style.cssText = 'position:fixed;left:0;top:0;opacity:0;font-size:16px;';
+  document.body.append(area);
+  area.focus();
+  area.setSelectionRange(0, text.length);
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  area.remove();
+  return ok;
+}
+
 export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
   if (!document.getElementById('lgm-style')) {
     const style = Object.assign(document.createElement('style'), { id: 'lgm-style', textContent: STYLE });
@@ -71,7 +89,7 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
   const root = document.createElement('div');
   root.className = 'lgm';
   root.innerHTML = `
-    <div class="lgm-head"><span class="lgm-dot"></span><span class="lgm-verdict"></span><button type="button" class="lgm-reset">Reset</button></div>
+    <div class="lgm-head"><span class="lgm-dot"></span><span class="lgm-verdict"></span><button type="button" class="lgm-copy">Copy</button><button type="button" class="lgm-reset">Reset</button></div>
     <div class="lgm-cause"></div>
     <table><thead><tr><th>On time</th><th>Last scroll</th><th>Since reset</th></tr></thead><tbody></tbody></table>
     <div class="lgm-env"></div>
@@ -104,7 +122,30 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
     held: number[] = [],
     frame = 0,
     fractional = false,
-    staleKinds = { subPixel: 0, throttled: 0 };
+    staleKinds = { subPixel: 0, throttled: 0 },
+    boosted: Pair = [0, 0],
+    // Touch input during scrolling: while a finger is down iOS moves the page with it, so a new
+    // touchmove position could stand in for a stale scroll read.
+    fingers = 0,
+    fingerY = NaN,
+    fingerFresh = false,
+    heldDown = 0,
+    touch = { frames: 0, ms: 0, fresh: 0, moves: 0 },
+    phases = { drag: pair(), momentum: pair() };
+  const touchEvents = new AbortController(),
+    passive = { passive: true, signal: touchEvents.signal };
+  const fingerCount = (event: TouchEvent) => (fingers = event.touches.length);
+  for (const type of ['touchstart', 'touchend', 'touchcancel'] as const)
+    window.addEventListener(type, fingerCount, passive);
+  window.addEventListener(
+    'touchmove',
+    (event) => {
+      touch.moves++;
+      const y = event.touches[0]?.clientY;
+      if (y !== undefined && y !== fingerY) ((fingerY = y), (fingerFresh = true));
+    },
+    passive,
+  );
   const recent: number[] = [];
   const toolbar = (at: number) => at - edgeAt < 600;
   const tick = (now: number) => {
@@ -138,6 +179,14 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
         (frames[where][0]++, total.frames[where][0]++);
         frames[where][1] += missed;
         total.frames[where][1] += missed;
+        // Whether the touch display boost was running, to check it engages on a device.
+        boosted[1]++;
+        if (document.querySelector('.lg-boost')) boosted[0]++;
+        if (fingers) {
+          touch.frames++;
+          touch.ms += dt;
+          if (fingerFresh) touch.fresh++;
+        }
       }
       if (moved) {
         // A short run of frames without a new scrollY inside a scroll was a stale read.
@@ -151,12 +200,19 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
           const perFrame = Math.abs(y - lastY) / (held.length + 1);
           if (perFrame < 1.5) staleKinds.subPixel += held.length;
           else staleKinds.throttled += held.length;
+          phases.drag[1] += heldDown;
+          phases.momentum[1] += held.length - heldDown;
         }
         (scroll[where][0]++, total.scroll[where][0]++);
+        phases[fingers ? 'drag' : 'momentum'][0]++;
         held = [];
-      } else if (now - movedAt < 150) held.push(now);
-      else held = [];
+        heldDown = 0;
+      } else if (now - movedAt < 150) {
+        held.push(now);
+        if (fingers) heldDown++;
+      } else ((held = []), (heldDown = 0));
     }
+    fingerFresh = false;
     if (moved) {
       if (y % 1) fractional = true;
       movedAt = now;
@@ -168,6 +224,76 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
   };
   frame = requestAnimationFrame(tick);
 
+  // Copy: the panel as plain text, with the device, for pasting into a report.
+  const copyButton = $<HTMLButtonElement>('.lgm-copy');
+  copyButton.addEventListener('click', () => {
+    render();
+    const text = report();
+    const done = (ok: boolean) => {
+      copyButton.textContent = ok ? 'Copied' : 'Select below';
+      setTimeout(() => (copyButton.textContent = 'Copy'), 1500);
+      if (ok) return root.querySelector('.lgm-copybox')?.remove();
+      // No clipboard access: leave the text selectable in the panel.
+      let box = root.querySelector<HTMLTextAreaElement>('.lgm-copybox');
+      if (!box) {
+        box = Object.assign(document.createElement('textarea'), { className: 'lgm-copybox', readOnly: true });
+        root.querySelector('.lgm-head')!.after(box);
+      }
+      box.value = text;
+      box.focus();
+      box.select();
+    };
+    if (window.isSecureContext && navigator.clipboard)
+      navigator.clipboard.writeText(text).then(
+        () => done(true),
+        () => done(copyLegacy(text)),
+      );
+    else done(copyLegacy(text));
+  });
+  function report() {
+    const cells = (row: Element) =>
+      [...row.children].map((cell) =>
+        [...cell.childNodes]
+          .map((node) => node.textContent?.trim())
+          .filter(Boolean)
+          .join(' '),
+      );
+    const table = [...root.querySelectorAll('tr')].map((row) => {
+      const text = cells(row);
+      if (row.classList.contains('lgm-sub')) text[0] = `  ${text[0]}`;
+      return text;
+    });
+    const width = Math.max(...table.map((row) => row[0]?.length ?? 0)) + 2;
+    const vv = window.visualViewport;
+    return [
+      `Glass meter · ${new Date().toISOString()}`,
+      `page ${location.pathname}${location.search}`,
+      `agent ${navigator.userAgent}`,
+      `screen ${screen.width}×${screen.height} @${devicePixelRatio}x · viewport ${innerWidth}×${innerHeight}` +
+        (vv ? ` · visual ${Math.round(vv.width)}×${vv.height.toFixed(1)}` : '') +
+        ` · touch points ${navigator.maxTouchPoints}` +
+        ` · reduced motion ${matchMedia('(prefers-reduced-motion: reduce)').matches ? 'on' : 'off'}`,
+      '',
+      verdict.textContent,
+      cause.textContent,
+      '',
+      ...table.map(
+        (row) =>
+          row[0].padEnd(width) +
+          row
+            .slice(1)
+            .map((cell) => cell.padEnd(16))
+            .join(''),
+      ),
+      '',
+      env.textContent,
+      details.textContent,
+    ]
+      .filter((line) => line !== null && line !== undefined)
+      .join('\n')
+      .replace(/\n{3,}/g, '\n\n');
+  }
+
   // Tapping the verdict folds the panel to one line.
   verdict.addEventListener('click', () => root.classList.toggle('lgm-collapsed'));
   verdict.title = 'Tap to fold';
@@ -176,6 +302,9 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
     frames = tally();
     total = { scroll: tally(), frames: tally() };
     staleKinds = { subPixel: 0, throttled: 0 };
+    boosted = [0, 0];
+    touch = { frames: 0, ms: 0, fresh: 0, moves: 0 };
+    phases = { drag: pair(), momentum: pair() };
     scrollBase = resetBase = lensCounts();
     scrolled = false;
     render();
@@ -282,6 +411,13 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
     lines.push(
       `stale reads since reset: ${staleKinds.subPixel} sub-pixel (rounding) · ${staleKinds.throttled} throttled · scrollY ${fractional ? 'fractional' : 'whole pixels only'}`,
     );
+    lines.push(
+      `finger down: reads fresh ${percent(share(phases.drag))} · new touchmove position on ${touch.frames ? percent(touch.fresh / touch.frames) : '–'} of frames · ${touch.ms ? Math.round(touch.moves / (touch.ms / 1000)) : 0} touchmoves/s`,
+      `momentum: reads fresh ${percent(share(phases.momentum))}`,
+    );
+    lines.push(
+      `display boost active on ${boosted[1] ? percent(boosted[0] / boosted[1]) : '–'} of scrolling frames since reset`,
+    );
     lines.push(...(options.extra?.() ?? []));
     details.textContent = lines.join('\n');
 
@@ -300,6 +436,7 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
     dispose() {
       clearInterval(timer);
       cancelAnimationFrame(frame);
+      touchEvents.abort();
       observer?.disconnect();
       engine.measureFrames(false);
       root.remove();

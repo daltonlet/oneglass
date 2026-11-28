@@ -9,6 +9,8 @@ export const engine = createGlassEngine({
   scrollKeepalive: query.get('keepalive') !== 'off',
   // ?boost=off, to compare the glass against the page without the touch display boost.
   displayBoost: query.get('boost') !== 'off',
+  // ?subpixel=off, to compare slow scrolling without sub-pixel recovery.
+  subpixelScroll: query.get('subpixel') !== 'off',
   // ?transitionscale=2 draws the fixed lenses at 2× while iOS toolbars animate. Off by default:
   // on an iPhone 17 Pro Max the difference was within run-to-run noise.
   transitionScale: Number(query.get('transitionscale')) || false,
@@ -126,10 +128,12 @@ if (query.has('debug')) {
   const meter = createMeter(engine, {
     edge: tabbar,
     layout: { host: tabbar, surface: tabbar.querySelector('[data-glass-surface]') },
-    extra: () =>
-      query.get('transitionscale')
+    extra: () => [
+      `sub-pixel recovery ${query.get('subpixel') === 'off' ? 'off' : 'on'}`,
+      ...(query.get('transitionscale')
         ? [`reduced to ${query.get('transitionscale')}× ${engine.stats().reducedScales} times`]
-        : [],
+        : []),
+    ],
   });
   overlay.append(meter.element);
 }

@@ -36,6 +36,8 @@ export interface FixedDocumentOptions {
   textureBudget: number;
   /** Count display frames that carry new glass; see `frameMeter`. */
   measureFrames: boolean;
+  /** Recover sub-pixel motion from whole-pixel scroll reads during slow scrolling. */
+  subpixel: boolean;
   /**
    * Canvas pixels per CSS pixel while the viewport or the host is moving (iOS toolbar
    * transitions), or false to keep the full scale throughout.
@@ -65,6 +67,33 @@ export function isViewportFixed(host: HTMLElement) {
       return false;
   }
   return true;
+}
+
+/**
+ * Where a slow scroll is now, between whole-pixel reads. Each change of a rounded `scrollY`
+ * marks the true position crossing a pixel boundary, so a line through recent changes, set half
+ * a pixel back along the motion, runs continuously through each step. Returns the offset from
+ * the current read, within ±0.5 px, or 0 without a consistent recent motion.
+ */
+function subpixelOffset(steps: { t: number; y: number }[], now: number, y: number) {
+  let n = 0,
+    st = 0,
+    sy = 0;
+  for (const s of steps) if (now - s.t <= 200) (n++, (st += s.t), (sy += s.y));
+  if (n < 3) return 0;
+  const mt = st / n,
+    my = sy / n;
+  let num = 0,
+    den = 0;
+  for (const s of steps)
+    if (now - s.t <= 200) {
+      num += (s.t - mt) * (s.y - my);
+      den += (s.t - mt) ** 2;
+    }
+  if (!(den > 0)) return 0;
+  const b = num / den,
+    estimate = my + b * (now - mt) - 0.5 * Math.sign(b);
+  return Math.max(-0.5, Math.min(0.5, estimate - y));
 }
 
 /** Least-squares slope of recent readings, in CSS pixels per millisecond. */
@@ -107,9 +136,8 @@ export function fixedDocumentLens(
   // Layered content, and the glyph source kept for a renderer that is replaced.
   // The canvas extends `overflow` beyond the host, clamped to stay inside the viewport.
   let insets: [number, number, number, number] = [0, 0, 0, 0],
-    // A larger inset waits for the viewport to settle, so a toolbar transition doesn't
-    // reallocate the canvas back and forth.
-    growTimer = 0;
+    // Whether a layered lens is lifted; a lift restores insets shrunk near the viewport edge.
+    lifted = false;
   let layers: Omit<LayerState, 'inset'> | undefined,
     layersChanged = false,
     glyphSource: HTMLCanvasElement | OffscreenCanvas | undefined;
@@ -133,6 +161,10 @@ export function fixedDocumentLens(
     scrollY = NaN,
     velocity = 0,
     lead = 0,
+    // Sub-pixel position recovered from whole-pixel reads; see `subpixelOffset`.
+    subpixel = 0,
+    // Cleared by the first fractional read: that browser reports sub-pixel scroll positions itself.
+    wholePixelReads = true,
     direction = 1,
     // The side prefetch favours. It follows `direction` only after a tile of travel, so the
     // short reversals that bounce iOS toolbars don't repaint the ring from the other side.
@@ -143,6 +175,8 @@ export function fixedDocumentLens(
     // Set by a jump (navigation, restoration, instant scroll), as opposed to continuous motion.
     discontinuity = false;
   const history: { t: number; y: number }[] = [];
+  // Every change of the read, for the sub-pixel estimate; cleared with `history` on reversals.
+  const steps: { t: number; y: number }[] = [];
   let view: DocumentView | undefined;
   // Texture supply
   let strip: Strip | undefined,
@@ -336,29 +370,19 @@ export function fixedDocumentLens(
         // Every change reallocates the canvas. During an iOS toolbar transition the bar slides
         // toward the edge a few pixels per frame and the viewport size doesn't change, so
         // following it exactly would resize the canvas on every frame. Shrink past what is
-        // needed, with headroom for the rest of the slide, and grow back once the page and
-        // the viewport have been still.
+        // needed, with headroom for the rest of the slide. Grow back only when the overflow is
+        // about to be used: when a layered lens starts to lift above the bar (see `layers`).
+        // Regrowing after every scroll cost two reallocations per toolbar transition.
         if (next.some((v, i) => v < insets[i])) {
           insets = insets.map((v, i) => (next[i] < v ? Math.max(0, next[i] - 12) : v)) as typeof insets;
           output.setInsets(insets);
         }
-        clearTimeout(growTimer);
         if (growInsets) {
           growInsets = false;
           if (next.some((v, i) => v !== insets[i])) {
             insets = next;
             output.setInsets(insets);
           }
-        }
-        if (next.some((v, i) => v > insets[i])) {
-          const grow = () => {
-            if (!alive) return;
-            if (performance.now() - lastChange < 300) return void (growTimer = window.setTimeout(grow, 150));
-            geometryDirty = true;
-            growInsets = true;
-            sampler.wake();
-          };
-          growTimer = window.setTimeout(grow, 300);
         }
       }
       const b = output.viewport.getBoundingClientRect();
@@ -390,14 +414,17 @@ export function fixedDocumentLens(
         const jump = Math.abs(delta) > clip.height * 0.5;
         if (jump) discontinuity = true;
         // Only a known velocity can reverse; clearing from rest would keep the estimate at zero.
-        if (jump || (velocity && Math.sign(delta) !== Math.sign(velocity))) history.length = 0;
+        if (jump || (velocity && Math.sign(delta) !== Math.sign(velocity))) history.length = steps.length = 0;
         const sign = Math.sign(delta) || direction;
         if (sign !== direction) turnedAt = scrollY;
         direction = sign;
         if (jump) prefetch = direction;
         else if (prefetch !== direction && Math.abs(y - turnedAt) >= TILE) prefetch = direction;
       }
+      if (y % 1) wholePixelReads = false;
       history.push({ t: now, y });
+      steps.push({ t: now, y });
+      while (steps.length > 12 || (steps.length && now - steps[0].t > 200)) steps.shift();
       while (history.length > 8 || (history.length > 2 && now - history[0].t > 80)) history.shift();
       lastChange = now;
     }
@@ -406,14 +433,23 @@ export function fixedDocumentLens(
     let target = options.prediction ? velocity * options.latency : 0;
     target = Math.max(-MAX_LEAD, Math.min(MAX_LEAD, target));
     target = Math.max(-y, Math.min(maxScrollY - y, target));
-    const previousLead = lead;
+    const previousLead = lead,
+      previousSubpixel = subpixel;
     lead += (target - lead) * (target ? 0.6 : 0.45);
     if (Math.abs(lead) < 0.2 && !target) lead = 0;
+    // WebKit reports scrollY in whole CSS pixels, so a scroll slower than about a pixel a frame
+    // repeats reads while the page moves on in device pixels. Recover the position between
+    // reads; it stays within half a pixel of the read, so it can't contradict it.
+    const slow = velocity && Math.abs(velocity) * sampler.clock().interval < 1.5;
+    const recovered = options.subpixel && wholePixelReads && slow ? subpixelOffset(steps, now, y) : 0;
+    if (recovered) subpixel = recovered;
+    else if ((subpixel *= 0.5) && Math.abs(subpixel) < 0.05) subpixel = 0;
     // Snap the presented offset to output pixels so resting text stays sharp.
     const unit = 1 / outputScale();
-    const shownLead = Math.round((y + lead) / unit) * unit - y;
+    const ahead = Math.max(-y, Math.min(maxScrollY - y, lead + subpixel));
+    const shownLead = Math.round((y + ahead) / unit) * unit - y;
     stats.lead = shownLead;
-    const settling = lead !== previousLead;
+    const settling = lead !== previousLead || subpixel !== previousSubpixel;
     if (view && !moved && x === scrollX && shownLead === view.lead && !layersChanged) return settling;
     layersChanged = false;
     scrollX = x;
@@ -628,6 +664,13 @@ export function fixedDocumentLens(
       layers(next: Omit<LayerState, 'inset'> | null) {
         layers = next ?? undefined;
         layersChanged = true;
+        // A lens starting to lift is the moment the overflow is needed: restore it now.
+        const lifting = !!next?.lens && next.lens.presence > 0;
+        if (lifting && !lifted) {
+          geometryDirty = true;
+          growInsets = true;
+        }
+        lifted = lifting;
         sample();
       },
       /** Set the glyph texture: red holds outline glyphs and green filled ones. */
@@ -643,7 +686,6 @@ export function fixedDocumentLens(
         position.disconnect();
         sampler.dispose();
         clearTimeout(pumpTimer);
-        clearTimeout(growTimer);
         clearTimeout(restoreTimer);
         channel.port1.close();
         output.dispose();
