@@ -213,6 +213,23 @@ Device runs on an iPhone 17 Pro Max, one Copy report each:
 
 The touch estimate is effectively exact and lifts the glass well above the reads, so it stays on by default. The curve-based momentum estimate drifted visibly, so it was replaced by the one-frame, read-speed version. In synthetic Chromium flings that version's error is 0.5 px, against 4.6 px for the curve. It only helps if Safari skips positions rather than delivering them late; Rida describes the skipping. On the device it measured 0.3 px from the reads, with the touch estimate at 0.7 px. The glass was 84–85% on time against 72% reads, about 2 points better than touch alone. Momentum is on by default.
 
+**Chromium audit.** Chromium was near perfect at `8b0e7c6` and looked worse after sub-pixel recovery went in. The A/B below served `8b0e7c6` and `e1d5c1b` side by side and drove both with the DevTools protocol's native smooth-scroll gesture (`Input.synthesizeScrollGesture`), 3 runs per row:
+
+| Chromium | Speed | `8b0e7c6` glass | `e1d5c1b` glass | Max estimate offset |
+| --- | --- | --- | --- | --- |
+| Headless | 600 px/s | 82.5% | 86.6% | 0 px |
+| Headless | 1800 px/s | 86.1% | 86.4% | 0 px |
+| Headed (window throttled, ~80% page drops) | 600 px/s | 64.9% | 76.6% | 0 px |
+| Headed (window throttled, ~80% page drops) | 1800 px/s | 48.5% | 50.0% | 0 px |
+
+The current code is never worse. The estimates add nothing in Chromium (max offset 0 px), and headed Chromium reported fractional `scrollY`. Of the changes since `8b0e7c6`:
+- Two reads per frame: reaches desktop Chromium; more reads, never fewer.
+- Touch and momentum assist: need a touch, so never engage there.
+- Display boost: needs `GestureEvent`, which only iOS Safari has.
+- Inset policy: only acts near the viewport's edge.
+
+The regression came from sub-pixel recovery running on Chromium's exact fractional positions before `05c16ba` added the fractional-read guard.
+
 **Tried and removed: extrapolating through stale frames.** Once a frame passed without a fresh read, the experiment moved the backdrop one frame's travel on at the measured velocity.
 
 | Engine | Scroll | Glass moved, fill off | Glass moved, fill on |
