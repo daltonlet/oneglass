@@ -1,5 +1,6 @@
 import { presets, type GlassMaterial, type Lens, type GlassEngine } from '../src/lib/liquid-glass/index';
 import { parameters, type ParameterSpec } from '../src/lib/liquid-glass/material';
+import { createMeter, type MeterOptions } from './meter';
 
 const groups = ['Shape', 'Refraction', 'Frost', 'Tone', 'Light'] as const;
 
@@ -15,6 +16,8 @@ export function attachTuner(
   material: GlassMaterial,
   latency: number,
   preset?: string,
+  /** The frame meter's options, or false to leave it out (when the page shows its own). */
+  meter: MeterOptions | false = {},
 ) {
   const panel = document.createElement('details');
   panel.className = 'glass-tuner';
@@ -48,7 +51,10 @@ export function attachTuner(
     const full: GlassMaterial = { tintColor: '#ffffff' };
     for (const p of parameters) (full as Record<string, unknown>)[p.key] = p.default;
     // The radius belongs to the element, not the glass type.
-    Object.assign(full, preset.material, { inspection: state.inspection, radius: state.radius ?? full.radius });
+    Object.assign(full, preset.material, {
+      inspection: state.inspection,
+      radius: state.radius ?? full.radius,
+    });
     apply(full);
     for (const [key, set] of setters) set((full as Record<string, number | string>)[key]);
     description.textContent = preset.description;
@@ -173,7 +179,10 @@ export function attachTuner(
   // Actions and readout
   const actions = document.createElement('div');
   actions.className = 'tuner-actions';
-  const copy = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Copy material' });
+  const copy = Object.assign(document.createElement('button'), {
+    type: 'button',
+    textContent: 'Copy material',
+  });
   copy.onclick = async () => {
     const { inspection: _, ...shown } = state;
     try {
@@ -193,43 +202,18 @@ export function attachTuner(
     custom();
   };
   actions.append(copy, reset);
-  const readout = document.createElement('div');
-  readout.className = 'readout';
-  body.append(actions, readout);
+  body.append(actions);
   document.body.append(panel);
-
-  // Main-thread frame intervals, to tell page jank from glass cost.
-  const gaps: number[] = [];
-  let lastFrame = 0,
-    watching = true;
-  const watch = (t: number) => {
-    if (lastFrame) gaps.push(t - lastFrame);
-    if (gaps.length > 240) gaps.shift();
-    lastFrame = t;
-    if (watching) requestAnimationFrame(watch);
-  };
-  requestAnimationFrame(watch);
-  let last = engine.stats(),
-    lastAt = performance.now();
-  const timer = setInterval(() => {
-    const now = engine.stats(),
-      at = performance.now();
-    const fps = ((now.presented - last.presented) * 1000) / (at - lastAt);
-    const sorted = [...gaps].sort((a, b) => a - b);
-    const p95 = sorted[Math.floor(sorted.length * 0.95)] ?? 0,
-      worst = sorted[sorted.length - 1] ?? 0;
-    readout.textContent =
-      `${now.backend} · ${fps.toFixed(0)} glass frames/s\n` +
-      `draw ${now.drawMs.toFixed(2)} ms · ${now.outputScale}× of ${devicePixelRatio}×\n` +
-      `page frames p95 ${p95.toFixed(1)} ms · worst ${worst.toFixed(0)} ms\n` +
-      `tiles ${now.rasterizations} · ${now.rasterMs.toFixed(0)} ms · reads ${now.sceneReads} · starved ${now.starved}`;
-    summary.textContent = `Glass · ${fps.toFixed(0)} fps`;
-    last = now;
-    lastAt = at;
-  }, 500);
+  const frames = meter
+    ? createMeter(engine, { ...meter, summary: (text) => (summary.textContent = text) })
+    : undefined;
+  if (frames) {
+    // First in the panel: the verdict should be readable without scrolling past the sliders.
+    frames.element.classList.add('readout');
+    body.prepend(frames.element);
+  }
   return () => {
-    clearInterval(timer);
-    watching = false;
+    frames?.dispose();
     panel.remove();
   };
 }

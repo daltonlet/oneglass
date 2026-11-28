@@ -4,11 +4,12 @@ const reply = (data: DirectReply) => self.postMessage(data);
 self.onmessage = ({ data }: MessageEvent<DirectMessage>) => {
   try {
     if (data.kind === 'open') {
-      target = documentSurface(data.canvas);
+      target = documentSurface(data.canvas, (report) => reply({ kind: 'frames', report }));
       data.canvas.addEventListener('webglcontextlost', () => reply({ kind: 'failed' }));
       reply({ kind: 'ready', maxTextureSize: target.maxTextureSize });
     } else if (!target) reply({ kind: 'failed' });
     else if (data.kind === 'strip') target.configure(data.strip);
+    else if (data.kind === 'measure') target.measure(data.on);
     else if (data.kind === 'glyphs') {
       try {
         const redraw = target.glyphs(data.image);
@@ -16,8 +17,7 @@ self.onmessage = ({ data }: MessageEvent<DirectMessage>) => {
       } finally {
         data.image.close();
       }
-    }
-    else if (data.kind === 'tile') {
+    } else if (data.kind === 'tile') {
       try {
         const { stored, redraw } = target.tile(data.generation, data.index, data.image);
         reply({ kind: 'tile', generation: data.generation, index: data.index, stored });

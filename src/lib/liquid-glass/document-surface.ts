@@ -1,3 +1,4 @@
+import { frameMeter, type FrameClock, type FrameReport } from './frame-meter';
 import { makeOptics } from './optics';
 import { expand, type LayerState, type ResolvedMaterial, type Rect } from './types';
 
@@ -33,6 +34,8 @@ export interface DocumentView {
   outputScale: number;
   /** Pill, glyphs, and lens drawn over the glass, in canvas-local CSS pixels. */
   layers?: LayerState;
+  /** The page's display clock, sent while measuring frames. */
+  clock?: FrameClock;
 }
 export interface DrawResult {
   sequence: number;
@@ -49,13 +52,15 @@ export type DirectMessage =
   | { kind: 'strip'; strip: Strip }
   | { kind: 'tile'; generation: number; index: number; image: ImageBitmap }
   | { kind: 'glyphs'; image: ImageBitmap }
-  | { kind: 'view'; view: DocumentView };
+  | { kind: 'view'; view: DocumentView }
+  | { kind: 'measure'; on: boolean };
 export type DirectReply =
   | { kind: 'ready'; maxTextureSize: number }
   | { kind: 'failed' }
   /** `ack` marks the reply to a view message; tile completions redraw without one. */
   | { kind: 'drawn'; result: DrawResult; ack: boolean }
-  | { kind: 'tile'; generation: number; index: number; stored: boolean };
+  | { kind: 'tile'; generation: number; index: number; stored: boolean }
+  | { kind: 'frames'; report: FrameReport };
 
 export function sourceWindow(view: Pick<DocumentView, 'lens' | 'lead' | 'padding'>): Rect {
   return expand({ ...view.lens, y: view.lens.y + view.lead }, view.padding);
@@ -66,7 +71,12 @@ export function tileSpan(strip: Pick<Strip, 'tile'>, top: number, bottom: number
 }
 
 /** The same state machine drives the transferred placeholder and the main-thread fallback. */
-export function documentSurface(canvas: OffscreenCanvas | HTMLCanvasElement) {
+export function documentSurface(
+  canvas: OffscreenCanvas | HTMLCanvasElement,
+  /** Receives frame counts while measuring; see `frameMeter`. */
+  frames?: (report: FrameReport) => void,
+) {
+  const meter = frameMeter((report) => frames?.(report));
   // Keep the drawing buffer: WebKit may re-present a placeholder after the frame was committed.
   const optics = makeOptics(canvas, true);
   let strip: Strip | undefined;
@@ -87,7 +97,8 @@ export function documentSurface(canvas: OffscreenCanvas | HTMLCanvasElement) {
       return { sequence: view.sequence, drawn: false };
     const [first, lastTile] = tileSpan(strip, need.y, need.y + need.height);
     for (let k = first; k <= lastTile; k++)
-      if (slots[mod(k, strip.slots)] !== k) return { sequence: view.sequence, drawn: false, missing: [first, lastTile] };
+      if (slots[mod(k, strip.slots)] !== k)
+        return { sequence: view.sequence, drawn: false, missing: [first, lastTile] };
     if (view.sequence === last.sequence && !last.dirty)
       return { sequence: view.sequence, drawn: last.drawn, shownY };
     const lens = { ...view.lens, y: view.lens.y + view.lead };
@@ -105,6 +116,7 @@ export function documentSurface(canvas: OffscreenCanvas | HTMLCanvasElement) {
       material: view.material,
       layers: view.layers,
     });
+    meter.drew(view.clock, lens.y);
     shownY = lens.y;
     last = { sequence: view.sequence, view, drawn: true, dirty: false };
     return { sequence: view.sequence, drawn: true, shownY, ms: performance.now() - started };
@@ -141,6 +153,11 @@ export function documentSurface(canvas: OffscreenCanvas | HTMLCanvasElement) {
       last.dirty = true;
       return last.view ? draw(last.view) : undefined;
     },
-    dispose: optics.dispose,
+    /** Count draws per display refresh, or stop. */
+    measure: meter.measure,
+    dispose() {
+      meter.measure(false);
+      optics.dispose();
+    },
   };
 }

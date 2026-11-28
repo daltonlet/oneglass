@@ -13,6 +13,7 @@ import {
   type SourceElement,
 } from './types';
 export type { GlassMaterial, LayerState, SceneRoot, SourceElement } from './types';
+export type { FrameReport } from './frame-meter';
 export {
   mixMaterial,
   parameters,
@@ -33,12 +34,14 @@ export {
   switchLift,
   tabLift,
   scrollKeepalive,
+  touchDisplayBoost,
+  type DisplayBoostOptions,
   type DeformSpec,
   type LiftSpec,
   type SpringSpec,
 } from './motion';
 import { opticalReach } from './material';
-import { scrollKeepalive as holdScrollKeepalive } from './motion';
+import { scrollKeepalive as holdScrollKeepalive, touchDisplayBoost as holdDisplayBoost } from './motion';
 
 interface Stats {
   sceneReads: number;
@@ -121,6 +124,12 @@ export interface GlassEngineOptions {
    * drops once per transition and returns once the page is still.
    */
   transitionScale?: number | false;
+  /**
+   * While a viewport-fixed lens exists on iOS, keep ProMotion at full rate from each touch until
+   * a second after the page stops scrolling, so the glass gets a fresh scroll offset every frame
+   * (default true). See `touchDisplayBoost` in motion.ts.
+   */
+  displayBoost?: boolean;
 }
 export function createGlassEngine({
   worker = true,
@@ -130,6 +139,7 @@ export function createGlassEngine({
   maxOutputScale = 3,
   scrollKeepalive = true,
   transitionScale = false,
+  displayBoost = true,
 }: GlassEngineOptions = {}) {
   let nextId = 0,
     raf = 0,
@@ -180,18 +190,23 @@ export function createGlassEngine({
     textureBudget,
     maxOutputScale,
     transitionScale: transitionScale as number | false,
+    measureFrames: false,
   };
   let shared: Backend | undefined;
   // Every viewport-fixed document lens has its own surface and resident tiles.
   const fixedLenses = new Set<ReturnType<typeof fixedDocumentLens>>();
-  let releaseKeepalive: (() => void) | undefined;
+  let releaseKeepalive: (() => void) | undefined, releaseBoost: (() => void) | undefined;
   const fixedChanged = () => {
-    if (scrollKeepalive && fixedLenses.size && !releaseKeepalive) releaseKeepalive = holdScrollKeepalive();
-    else if (!fixedLenses.size && releaseKeepalive) {
-      releaseKeepalive();
-      releaseKeepalive = undefined;
-    }
+    if (fixedLenses.size) {
+      if (scrollKeepalive) releaseKeepalive ??= holdScrollKeepalive();
+      if (displayBoost) releaseBoost ??= holdDisplayBoost();
+    } else releaseFixedHelpers();
   };
+  function releaseFixedHelpers() {
+    releaseKeepalive?.();
+    releaseBoost?.();
+    releaseKeepalive = releaseBoost = undefined;
+  }
   function sharedBackend() {
     return (shared ??= new Backend(worker, () => {
       for (const scene of scenes) scene.invalidate();
@@ -560,7 +575,21 @@ export function createGlassEngine({
     stats: () => ({
       ...counters,
       backend: fixedLenses.values().next().value?.mode() ?? shared?.mode ?? 'pending',
+      /**
+       * Per fixed lens while `measureFrames(true)`: cumulative draws, display frames that carried
+       * new glass, and frames skipped during motion. `presented` above counts draws across all
+       * lenses, which can exceed the display rate several times over.
+       */
+      lenses: [...fixedLenses].flatMap((lens) => lens.frames() ?? []),
     }),
+    /**
+     * Count each fixed lens's fresh display frames on the thread that presents it. For tuning
+     * panels and device checks; it costs a frame callback per lens while drawing.
+     */
+    measureFrames(on: boolean) {
+      fixedOptions.measureFrames = on;
+      for (const lens of fixedLenses) lens.measure(on);
+    },
     /** Adjust scroll prediction at run time, for example from a device calibration. */
     tune(
       next: Pick<
@@ -587,8 +616,7 @@ export function createGlassEngine({
       cancelAnimationFrame(raf);
       for (const scene of scenes) scene.dispose();
       shared?.dispose();
-      releaseKeepalive?.();
-      releaseKeepalive = undefined;
+      releaseFixedHelpers();
     },
   };
 }

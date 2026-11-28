@@ -60,6 +60,8 @@ export function scrollSampler(sample: () => boolean) {
       channel.port2.postMessage(generation);
     },
     stop,
+    /** The display clock this sampler is locked to, on the shared `timeOrigin` timeline. */
+    clock: () => ({ phase: performance.timeOrigin + phase, interval }),
     dispose() {
       stop();
       channel.port1.close();

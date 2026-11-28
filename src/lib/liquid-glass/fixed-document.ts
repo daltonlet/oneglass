@@ -9,6 +9,7 @@ import {
 } from './document-surface';
 import { readScene, raster, type DisplayList } from './scene-reader';
 import { scrollSampler } from './scroll-sampler';
+import type { FrameReport } from './frame-meter';
 import { normalize, opticalReach, type GlassMaterial } from './material';
 import type { LayerState, Rect, SceneRoot, SourceElement } from './types';
 
@@ -33,6 +34,8 @@ export interface FixedDocumentOptions {
   latency: number;
   /** Ceiling for the resident document texture, in bytes. */
   textureBudget: number;
+  /** Count display frames that carry new glass; see `frameMeter`. */
+  measureFrames: boolean;
   /**
    * Canvas pixels per CSS pixel while the viewport or the host is moving (iOS toolbar
    * transitions), or false to keep the full scale throughout.
@@ -187,6 +190,9 @@ export function fixedDocumentLens(
       },
       unavailable() {
         setShown(false);
+      },
+      frames(report) {
+        frameCounts = report;
       },
     },
     overflow,
@@ -423,6 +429,7 @@ export function fixedDocumentLens(
       lead: shownLead,
       outputScale: outputScale(),
       layers: layers || overflow ? { ...layers, inset: insets } : undefined,
+      clock: options.measureFrames ? sampler.clock() : undefined,
     };
     if (!lens.width || !lens.height) {
       setShown(false);
@@ -593,9 +600,22 @@ export function fixedDocumentLens(
   window.addEventListener('keydown', sampler.wake, passive);
   window.visualViewport?.addEventListener('scroll', placement, passive);
   window.visualViewport?.addEventListener('resize', placement, passive);
+  let frameCounts: FrameReport | undefined;
+  output.measure(options.measureFrames);
   output.start(options.worker);
   return {
     mode: () => output.mode,
+    /** Start or stop counting this lens's display frames. */
+    measure(on: boolean) {
+      if (!on) frameCounts = undefined;
+      output.measure(on);
+    },
+    /** This lens's frame counts, or undefined when not measuring or not observable. */
+    frames: (): (FrameReport & { lens: string }) | undefined =>
+      frameCounts && {
+        ...frameCounts,
+        lens: host.id || host.getAttribute('aria-label') || host.className.split(' ')[0] || 'lens',
+      },
     invalidate,
     handle: {
       update(next: GlassMaterial) {

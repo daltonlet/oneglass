@@ -1,3 +1,4 @@
+import type { FrameReport } from './frame-meter';
 import {
   documentSurface,
   type DirectMessage,
@@ -19,6 +20,8 @@ export interface OutputEvents {
   stored(generation: number, index: number, stored: boolean): void;
   /** No renderer is available; the host keeps its CSS fallback. */
   unavailable(): void;
+  /** Draw and refresh counts while measuring. */
+  frames?(report: FrameReport): void;
 }
 
 /**
@@ -36,6 +39,7 @@ export class DocumentOutput {
   private sent = -1;
   private busy = false;
   private disposed = false;
+  private measuring = false;
   private timer = 0;
   private watchReply = () => {
     clearTimeout(this.timer);
@@ -92,7 +96,11 @@ export class DocumentOutput {
             clearTimeout(this.timer);
             this.mode = 'worker';
             this.canvas.dataset.presentation = 'worker-direct';
+            if (this.measuring) worker.postMessage({ kind: 'measure', on: true } satisfies DirectMessage);
             this.events.ready(data.maxTextureSize);
+          } else if (data.kind === 'frames') {
+            this.events.frames?.(data.report);
+            return;
           } else if (data.kind === 'tile') {
             this.inflight = Math.max(0, this.inflight - 1);
             this.events.stored(data.generation, data.index, data.stored);
@@ -130,7 +138,8 @@ export class DocumentOutput {
     this.canvas = c;
     const open = () => {
       try {
-        this.main = documentSurface(c);
+        this.main = documentSurface(c, (report) => this.events.frames?.(report));
+        this.main.measure(this.measuring);
         this.mode = 'main';
         c.dataset.presentation = 'main-direct';
         this.events.ready(this.main.maxTextureSize);
@@ -150,6 +159,13 @@ export class DocumentOutput {
       if (!this.disposed) open();
     });
     open();
+  }
+  /** Count display frames that carry new glass. Off by default; it costs a frame callback. */
+  measure(on: boolean) {
+    this.measuring = on;
+    if (this.worker && this.mode === 'worker')
+      this.worker.postMessage({ kind: 'measure', on } satisfies DirectMessage);
+    else this.main?.measure(on);
   }
   get live() {
     return this.mode === 'worker' || this.mode === 'main';

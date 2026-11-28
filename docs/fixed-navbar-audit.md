@@ -79,6 +79,99 @@ The tab bar demo's `?debug` overlay measures these on a device:
 
 Each figure is split into toolbar transitions, detected from the bar's own movement, and steady scrolling. `?keepalive=off` turns the keepalive off for an A/B comparison. `?transitionscale=2` turns on the lower transition scale, and the overlay then counts how often a lens dropped its scale. The simulator's absolute frame drops mean nothing: it drops about half its frames with no toolbar movement at all.
 
+## Glass slower than the page on iOS
+
+On an iPhone 17 Pro Max the page scrolled at 120 Hz, but the glass visibly moved at a lower rate. Content sliding under a bar looked smoother outside the glass than inside it.
+
+**Why.** The page's own scrolling runs on the compositor. The glass can move only when the main thread reads a new scroll offset. Rida measured about 80–90 distinct offsets a second on iOS, even with a phase-locked reader like ours. The device overlay agreed: 28–32% of 120 Hz frames during steady scrolling reused the previous `scrollY`, which is about 85 glass positions a second.
+
+**Rida's fix.** ProMotion keeps a Safari page at about 90 Hz or less unless a compositor animation runs. His pages call it a display boost, and it works like this:
+- On every `touchstart` (iOS only, detected by `GestureEvent`), attach a GPU-animated mark and start an animation-frame loop.
+- The loop drives a "pacer": a tiny hidden scroller that `scrollTo({behavior: 'smooth'})`s 200 px back and forth every 250 ms.
+- Both are released one second after the last finger lifts. This comes from `boot-post-contents` in `reference/rida`; the article credits that step with taking scroll reads from about 90 to 120 a second.
+
+Our refresh boost only ran while a control animated, never while the page scrolled.
+
+**Now.**
+- `touchDisplayBoost` in [motion.ts](../src/lib/liquid-glass/motion.ts) does the same. It also holds on while the page is still scrolling, since momentum can outlast one second.
+- The engine holds it while a fixed lens exists (`displayBoost`, default true).
+- The pacer is marked `data-glass-exclude`, so its scrolls don't trigger scene reads.
+- The tab bar demo accepts `?boost=off` for comparison.
+- On an iPhone 17 Pro Max it made no visible or measured difference yet. Desktop Safari's glass measured about 105 fps (amber on the meter); Chromium was near perfect.
+
+### Stale scroll reads
+
+Rida's workarounds for stale scroll reads, from the article and `reference/rida`:
+
+| Workaround | Purpose | Status here |
+| --- | --- | --- |
+| Phase-locked reads (`MessageChannel` + `setTimeout`, two per frame) with an empty animation-frame loop, which makes Safari flush the position each frame | Fresher reads | Have it |
+| Display boost | Raises reads from about 90 to 120 a second | Added; no improvement seen on an iPhone 17 Pro Max |
+| Scroll-timeline keepalive | Against the 10 Hz throttle during toolbar moves | Have it |
+| Device-pixel viewport | Precision: rounding no longer hides slow movement | Not done |
+| Scroll tripwire | Earliest wake-up, see below | Not done |
+
+How the device-pixel viewport works:
+- `scrollY` comes in whole CSS pixels, so on a 3× screen a scroll slower than one CSS pixel per frame repeats values while the page moves.
+- On iOS touch devices his site swaps the viewport meta tag and a `--unit` layout property so that one CSS pixel is one device pixel.
+- The site then sizes everything through `var(--px)`.
+
+The tripwire is a 4-device-pixel sentinel at the top of the viewport. Its `IntersectionObserver` fires as soon as scrolling starts, before a scroll event arrives.
+
+The meter's Details line splits stale reads by cause:
+- **sub-pixel:** the page moved less than 1.5 px a frame, so rounding explains the repeat;
+- **throttled:** faster than that, so the read itself was held back.
+
+It also reports whether `scrollY` was ever fractional. In the iOS 26.5 simulator, `scrollY` was whole pixels only, and all 25 stale reads in a swipe sequence were throttled. That points at the display boost, not the device-pixel viewport. A device run decides it.
+
+**Tried and removed: extrapolating through stale frames.** Once a frame passed without a fresh read, the experiment moved the backdrop one frame's travel on at the measured velocity.
+
+| Engine | Scroll | Glass moved, fill off | Glass moved, fill on |
+| --- | --- | --- | --- |
+| Chromium | Every other frame | 51% | 93% |
+| Chromium | Steady | 99% | 79% |
+| WebKit | Every other frame | 52% | 61% |
+
+In the steady case the glass sometimes moved a frame early and then waited: uneven cadence. Deciding that a read is stale needs to know when the browser will deliver the next position, which the page can't see. Rida doesn't extrapolate either.
+
+## Measuring glass frames
+
+The tuner's fps used to divide `presented` by time. That number counted draws, not frames:
+- **It summed every fixed lens.**
+- **It counted extra redraws,** from tile arrivals and lens movement.
+- **It counted several draws in one refresh,** although only the last can reach the screen.
+
+It read 300+ on an iPhone while the glass ran visibly below 120.
+
+`engine.measureFrames(true)` now counts per lens. The [frame meter](../src/lib/liquid-glass/frame-meter.ts) sorts the glass's movements into display refreshes. It uses the page's display clock: the scroll sampler's phase and interval from `requestAnimationFrame`, sent with each view on the shared `timeOrigin` timeline.
+- **Moved frames** are refreshes in which a draw showed the page at a new offset. Redraws at the same offset don't count. An earlier version counted any draw, which hid stale scroll reads.
+- **Skipped** counts refreshes without a move between two that had one, less than 100 ms apart. Each one showed the glass in place while the page moved on.
+- **Tuner fps** is the display rate × the share of refreshes in the last scroll where the glass moved, over the whole gesture.
+
+The [meter panel](../playground/meter.ts) sits at the top of the tuner, and in the tab bar demo's `?debug` overlay.
+- **Verdict first.** "Glass keeps up with the page", "skips some frames", or "falls behind", from the worst lens over the last scroll, with a coloured dot.
+- **A one-line cause,** naming the weakest input:
+  - stale scroll reads, and whether they're worst during toolbar moves;
+  - dropped page frames;
+  - late glass frames when both inputs were on time.
+- **A table of on-time shares.** Higher is better throughout: green from 95%, amber from 85%, red below. It covers each lens's glass, scroll reads and page frames, with toolbar transitions split out once they occur. Columns are the last scroll (the gesture plus its momentum) and since Reset.
+- **Below the table:** the environment (backend, display Hz, output scale, boost and keepalive state), with draw cost, tiles and layout folded under Details.
+- **Tapping the verdict** folds the panel to one line.
+
+Animation frame callbacks inside the worker would be a more direct clock. But iOS Safari fires them only sporadically: 2 for 35 draws in the simulator.
+
+Checks, using scripted scrolls on the tab bar:
+
+| Scroll | Chromium (120 Hz) | WebKit (60 Hz) |
+| --- | --- | --- |
+| Every frame | 3% skipped | 0% skipped |
+| 30 ms main-thread stall every tenth frame | 27% skipped | 13% skipped |
+| Moving on every other frame, like stale reads | 49% skipped | 48% skipped |
+
+Limits:
+- The meter can't see whether the compositor displayed a frame.
+- If the page's animation frames run below the display rate (Safari's "Prefer Page Rendering Updates near 60fps" setting), the meter measures against that rate.
+
 ## Remaining limits
 
 - **The offset is predicted, not eliminated.** The page moves on the compositor thread and the glass is drawn from a sampled offset. The right lead depends on the display (60 Hz or ProMotion), Low Power Mode, and the browser. A hybrid would remove the offset from most of the bar: native `backdrop-filter` for the flat centre, which the compositor keeps in step, with WebGL only for the bevel. It would trade some optical consistency for that.

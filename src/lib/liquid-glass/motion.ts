@@ -303,6 +303,109 @@ export function refreshBoost() {
   };
 }
 
+export interface DisplayBoostOptions {
+  /** Milliseconds between the pacer's smooth scrolls. */
+  periodMs?: number;
+  /** Pixels each smooth scroll travels. */
+  travel?: number;
+  /** Keep boosting this long after the last finger lifts, for momentum scrolling. */
+  releaseAfter?: number;
+}
+/**
+ * Rida's touch display boost. On iOS, ProMotion keeps a Safari page at about 90 Hz or less
+ * unless a compositor animation runs, and the main thread then sees only about 90 distinct
+ * scroll offsets a second while the page itself scrolls at 120. Glass drawn from those
+ * offsets visibly trails the page. From each touch until a second after the last finger
+ * lifts (and while the page is still scrolling), this runs the refresh-boost mark plus a
+ * hidden 2 px scroller that smooth-scrolls back and forth every 250 ms. That keeps the
+ * display, and the page's scroll reads, at the full rate. iOS only (`GestureEvent`); a
+ * no-op elsewhere. Returns a dispose function.
+ */
+export function touchDisplayBoost({
+  periodMs = 250,
+  travel = 200,
+  releaseAfter = 1000,
+}: DisplayBoostOptions = {}) {
+  if (typeof window === 'undefined' || !('GestureEvent' in window)) return () => {};
+  const pacer = document.createElement('div');
+  pacer.setAttribute('aria-hidden', 'true');
+  pacer.setAttribute('data-glass-exclude', '');
+  pacer.style.cssText =
+    'position:fixed;left:0;top:0;width:2px;height:2px;overflow:scroll;opacity:.01;' +
+    'pointer-events:none;scrollbar-width:none;contain:strict;';
+  const track = document.createElement('div');
+  track.style.height = `${travel * 2}px`;
+  pacer.append(track);
+  document.body.append(pacer);
+  const mark = refreshBoost();
+  const events = new AbortController();
+  let active = false,
+    fingers = 0,
+    frame = 0,
+    release = 0,
+    lastPace = -Infinity,
+    lastScroll = -Infinity,
+    forward = true;
+  const pace = (time: number) => {
+    if (time - lastPace >= periodMs) {
+      lastPace = time;
+      pacer.scrollTo({ top: forward ? travel : 0, behavior: 'smooth' });
+      forward = !forward;
+    }
+    frame = requestAnimationFrame(pace);
+  };
+  const stop = () => {
+    if (!active) return;
+    // Momentum can outlast the release delay: hold on while the page still scrolls.
+    if (fingers || performance.now() - lastScroll < 200) {
+      release = window.setTimeout(stop, 200);
+      return;
+    }
+    active = false;
+    cancelAnimationFrame(frame);
+    mark.off();
+    lastPace = -Infinity;
+  };
+  const options = { capture: true, passive: true, signal: events.signal };
+  window.addEventListener(
+    'touchstart',
+    (event) => {
+      fingers = event.touches.length;
+      clearTimeout(release);
+      if (active) return;
+      active = true;
+      mark.on();
+      frame = requestAnimationFrame(pace);
+    },
+    options,
+  );
+  const lift = (event: TouchEvent) => {
+    fingers = event.touches.length;
+    if (fingers || !active) return;
+    clearTimeout(release);
+    release = window.setTimeout(stop, releaseAfter);
+  };
+  window.addEventListener('touchend', lift, options);
+  window.addEventListener('touchcancel', lift, options);
+  // The page's own scrolling only: the pacer's scrolls must not hold the boost forever.
+  window.addEventListener(
+    'scroll',
+    (event) => {
+      if (event.target === document || event.target === document.scrollingElement)
+        lastScroll = performance.now();
+    },
+    options,
+  );
+  return () => {
+    events.abort();
+    clearTimeout(release);
+    fingers = 0;
+    lastScroll = -Infinity;
+    stop();
+    pacer.remove();
+  };
+}
+
 /**
  * Scroll keepalive, after Rida's note on iOS Safari: while the toolbars resize the viewport,
  * WebKit delivers the page's scroll offset to the main thread only about ten times a second.

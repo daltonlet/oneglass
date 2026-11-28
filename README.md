@@ -31,7 +31,19 @@ engine.tune({ scrollLatency: 20 });
 engine.dispose();
 ```
 
-`createGlassEngine` accepts `worker` (default `true`), `scrollPrediction` (default `true`), `scrollLatency` (milliseconds of predicted lead, default `0`), `textureBudget` (bytes for the fixed lens's resident tiles, default 48 MB), `maxOutputScale` (highest canvas pixels per CSS pixel for fixed lenses, default `3`), `scrollKeepalive` (default `true`: while a fixed lens exists, a scroll-driven CSS animation keeps iOS Safari delivering fresh scroll offsets during toolbar transitions), and `transitionScale` (default `false`; a number sets the canvas pixels per CSS pixel for fixed lenses while an iOS toolbar transition moves the viewport or the lens). `engine.stats()` reports scene reads, text measurements, tiles painted, main-thread paint milliseconds, frames presented, frames starved of tiles, and the current scroll lead.
+`createGlassEngine` accepts `worker` (default `true`), `scrollPrediction` (default `true`), `scrollLatency` (milliseconds of predicted lead, default `0`), `textureBudget` (bytes for the fixed lens's resident tiles, default 48 MB), `maxOutputScale` (highest canvas pixels per CSS pixel for fixed lenses, default `3`), `scrollKeepalive` (default `true`: while a fixed lens exists, a scroll-driven CSS animation keeps iOS Safari delivering fresh scroll offsets during toolbar transitions), `displayBoost` (default `true`: on iOS, from each touch until the page stops scrolling, keeps ProMotion at full rate so the glass gets a fresh scroll offset every frame), and `transitionScale` (default `false`; a number sets the canvas pixels per CSS pixel for fixed lenses while an iOS toolbar transition moves the viewport or the lens). `engine.stats()` reports:
+- scene reads and text measurements;
+- tiles painted, and main-thread paint milliseconds;
+- draws across all lenses (`presented`), which can exceed the display rate several times over;
+- frames starved of tiles;
+- the current scroll lead.
+
+After `engine.measureFrames(true)`, `stats().lenses` also gives each fixed lens's frame counts, which never exceed the display rate:
+- draws;
+- display refreshes in which the glass moved;
+- refreshes skipped during motion.
+
+The tuner and the tab bar demo's `?debug` overlay turn measuring on.
 
 ### Materials and presets
 

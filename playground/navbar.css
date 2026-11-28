@@ -489,9 +489,9 @@ html:has(.glass-publication) {
   cursor: pointer;
 }
 .glass-tuner .readout {
-  margin-top: 10px;
-  color: #a8c3cc;
-  white-space: pre;
+  margin: 10px 0 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgb(255 255 255 / 0.12);
 }
 
 @media (max-width: 620px) {
