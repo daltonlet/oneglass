@@ -14,6 +14,8 @@ parser.add_argument('--browsers', nargs='+', default=['chromium', 'webkit'])
 parser.add_argument('--configs', nargs='+', default=['n=48&mode=scroll', 'n=48&mode=mutate', 'n=48&mode=churn'])
 parser.add_argument('--seconds', type=float, default=5)
 parser.add_argument('--query', default='')
+parser.add_argument('--viewport', default='1280x860', help="WIDTHxHEIGHT; 440x796 with --scale 3 matches an iPhone 17 Pro Max")
+parser.add_argument('--scale', type=float, default=2)
 args = parser.parse_args()
 
 with sync_playwright() as playwright:
@@ -21,7 +23,8 @@ with sync_playwright() as playwright:
         browser = getattr(playwright, name).launch()
         try:
             for config in args.configs:
-                page = browser.new_page(viewport={'width': 1280, 'height': 860}, device_scale_factor=2)
+                width, height = (int(v) for v in args.viewport.split('x'))
+                page = browser.new_page(viewport={'width': width, 'height': height}, device_scale_factor=args.scale)
                 errors = []
                 page.on('pageerror', lambda e: errors.append(str(e)))
                 query = '&'.join(q for q in (config, f'seconds={args.seconds}', args.query) if q)

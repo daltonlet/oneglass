@@ -36,6 +36,7 @@ interface Counters {
   momentumFrames: number;
   uploads: number;
   uploadBytes: number;
+  readMs: number;
 }
 export interface FixedDocumentOptions {
   worker: boolean;
@@ -601,7 +602,9 @@ export function fixedDocumentLens(
       list = provided.list;
       if (provided.read) stats.sceneReads++;
     } else {
+      const started = performance.now();
       list = readScene(root, area, sources, { skipFixed: true });
+      stats.readMs += performance.now() - started;
       stats.sceneReads++;
     }
     listRevision = revision;

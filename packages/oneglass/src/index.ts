@@ -83,6 +83,10 @@ interface Stats {
   flowingMs: number;
   /** Frames flowing lenses presented; `presented` also counts fixed lenses' frames. */
   flowingPresented: number;
+  /** Main-thread milliseconds spent reading the DOM into display lists, for every lens. */
+  readMs: number;
+  /** Main-thread milliseconds flowing lenses spent painting their backdrop sheets (part of `flowingMs`). */
+  flowingRasterMs: number;
 }
 export interface Lens {
   /** Merge fields into the material: `lens.update({ blur: 6 })` keeps everything else. */
@@ -135,6 +139,19 @@ const ignored = (target: Node) =>
   (target instanceof Element ? target : target.parentElement)?.closest(
     '[data-glass-lens],[data-glass-exclude]',
   );
+/** Within one phase of a flowing frame, every lens shares one read of the viewport and scroll. */
+let frame = 0,
+  // True while a flowing frame's prepare or check phase runs; outside it, reads are fresh.
+  phasing = false,
+  viewportAt = -1,
+  viewportRect: Rect = { x: 0, y: 0, width: 0, height: 0 };
+const frameViewport = (): Rect => {
+  if (!phasing || viewportAt !== frame) {
+    viewportAt = frame;
+    viewportRect = viewport();
+  }
+  return viewportRect;
+};
 const viewport = (): Rect => ({
   x: window.visualViewport?.offsetLeft ?? 0,
   y: window.visualViewport?.offsetTop ?? 0,
@@ -259,6 +276,8 @@ export function createGlassEngine({
     uploadBytes: 0,
     flowingMs: 0,
     flowingPresented: 0,
+    readMs: 0,
+    flowingRasterMs: 0,
   };
   // Every attached lens, for `stats().attached`.
   const hosts = new Map<HTMLElement, 'fixed' | 'flowing'>();
@@ -293,11 +312,17 @@ export function createGlassEngine({
    * frame is the shared canvas, so it is presented before the next render reuses it.
    */
   async function drawFlowing() {
+    frame++;
     let started = performance.now();
     const jobs: FlowJob[] = [];
-    for (const flow of [...frames]) {
-      const job = flow.prepare();
-      if (job) jobs.push(job);
+    phasing = true;
+    try {
+      for (const flow of [...frames]) {
+        const job = flow.prepare();
+        if (job) jobs.push(job);
+      }
+    } finally {
+      phasing = false;
     }
     const settled: { job: FlowJob; frame: CanvasImageSource | undefined }[] = [];
     for (const job of jobs) {
@@ -308,7 +333,15 @@ export function createGlassEngine({
       if (frame && !(typeof ImageBitmap !== 'undefined' && frame instanceof ImageBitmap)) job.finish(frame, job.check());
       else settled.push({ job, frame });
     }
-    const current = settled.map(({ job, frame }) => !!frame && job.check());
+    // The checks read where each lens is now, after the renders; not the frame's first reads.
+    frame++;
+    phasing = true;
+    let current: boolean[];
+    try {
+      current = settled.map(({ job, frame }) => !!frame && job.check());
+    } finally {
+      phasing = false;
+    }
     settled.forEach(({ job, frame }, i) => job.finish(frame, current[i]));
     counters.flowingMs += performance.now() - started;
   }
@@ -370,6 +403,16 @@ export function createGlassEngine({
     >();
     let version = 0,
       dead = false;
+    let geometryAt = -1,
+      geometryValue: ReturnType<typeof geometry> | undefined;
+    /** The scene's scroll and port, read once per phase of a flowing frame. */
+    const frameGeometry = () => {
+      if (!phasing || geometryAt !== frame || !geometryValue) {
+        geometryAt = frame;
+        geometryValue = geometry(root);
+      }
+      return geometryValue;
+    };
     // Fixed lenses share one document display list per content version.
     let documentCache: { version: number; area: Rect; list: DisplayList } | undefined;
     function documentList(area: Rect) {
@@ -388,7 +431,9 @@ export function createGlassEngine({
             };
           })()
         : area;
+      const started = performance.now();
       const list = readScene(root, union, sources, { skipFixed: true, boxes });
+      counters.readMs += performance.now() - started;
       documentCache = { version, area: union, list };
       return { list, read: true };
     }
@@ -407,10 +452,14 @@ export function createGlassEngine({
         !(c.list.scrollSensitive && (c.x !== world.x || c.y !== world.y))
       )
         return c.list;
-      const view = expand(
-        { x: world.clip.x - world.x, y: world.clip.y - world.y, width: world.clip.width, height: world.clip.height },
-        256,
-      );
+      // A screen ahead each way: lenses coming into view as the page scrolls share the read.
+      const ahead = Math.max(256, world.clip.height);
+      const view = {
+        x: world.clip.x - world.x - 256,
+        y: world.clip.y - world.y - ahead,
+        width: world.clip.width + 512,
+        height: world.clip.height + ahead * 2,
+      };
       const x = Math.min(view.x, need.x),
         y = Math.min(view.y, need.y);
       const area = {
@@ -419,7 +468,9 @@ export function createGlassEngine({
         width: Math.max(view.x + view.width, need.x + need.width) - x,
         height: Math.max(view.y + view.height, need.y + need.height) - y,
       };
+      const started = performance.now();
       const list = readScene(root, area, sources, { boxes });
+      counters.readMs += performance.now() - started;
       counters.sceneReads++;
       flowingCache = { version, area, list, x: world.x, y: world.y };
       return list;
@@ -696,7 +747,10 @@ export function createGlassEngine({
           paintedNeed: Rect | undefined,
           marginStale = false,
           paintedX = NaN,
-          paintedY = NaN;
+          paintedY = NaN,
+          // Whether the lens may move relative to the page: a positioned or transformed host (moved
+          // by script or animation) from the start, an in-flow one once it has left its sheet.
+          roamed = !needsPosition || getComputedStyle(host).transform !== 'none';
         const restyle = () => {
           styleDirty = true;
           placed = undefined;
@@ -727,7 +781,7 @@ export function createGlassEngine({
         };
         const pageScene = isPageRoot(root);
         function measure() {
-          const world = geometry(root);
+          const world = frameGeometry();
           let lens: Rect, b: Rect;
           if (pageScene && !pinned && placed && placed.version === version) {
             lens = placed.lens;
@@ -767,6 +821,14 @@ export function createGlassEngine({
         function prepare(): FlowJob | undefined {
           if (!alive || dead || document.hidden) return;
           const { bounds, lens, clip, world } = measure();
+          if (!bounds.width || !bounds.height || clip.width <= 0 || clip.height <= 0) {
+            hide();
+            return;
+          }
+          // Off screen: nothing to draw, and the last frame stays for when it scrolls back in.
+          // (Before restyling: an off-screen lens never catches up with the content version, so
+          // checking its style first re-read it on every frame.)
+          if (!intersects(bounds, frameViewport())) return;
           // The host's style (radius, color scheme) is read again only when something could have
           // changed it: its own or an ancestor's attributes, or content changes over it (a theme
           // attribute on a container, say). Changes elsewhere on the page don't touch it.
@@ -774,12 +836,6 @@ export function createGlassEngine({
             styleDirty = false;
             if (look.restyle()) restyled();
           }
-          if (!bounds.width || !bounds.height || clip.width <= 0 || clip.height <= 0) {
-            hide();
-            return;
-          }
-          // Off screen: nothing to draw, and the last frame stays for when it scrolls back in.
-          if (!intersects(bounds, viewport())) return;
           const padding = opticalReach(material, lens);
           const need = expand(lens, padding);
           const nextScale = Math.min(
@@ -800,7 +856,11 @@ export function createGlassEngine({
           // A list with fixed or sticky content painted it where the scroll position had it.
           const scrolled = !!list?.scrollSensitive && (paintedX !== world.x || paintedY !== world.y);
           if (moved || changed || shifted || scrolled) {
-            if (moved) area = expand(need, 80);
+            // The sheet's margin saves repainting when the lens moves a little. An in-flow lens moves
+            // only with layout, which repaints anyway, so it starts with a small margin (a fifth of
+            // the area at 200 × 120) and gets the wide one once it has left its sheet.
+            if (area && !contains(area, need)) roamed = true;
+            if (moved) area = expand(need, roamed ? 80 : 16);
             scale = nextScale;
             dirtyPixels = true;
           }
@@ -814,8 +874,10 @@ export function createGlassEngine({
           if (!area || !list) return;
           if (dirtyPixels) {
             // Text is measured lazily while painting.
-            const measured = list.measurements;
+            const measured = list.measurements,
+              painting = performance.now();
             raster(sheet, area, scale, list);
+            counters.flowingRasterMs += performance.now() - painting;
             counters.uploads++;
             counters.uploadBytes += sheet.width * sheet.height * 4;
             counters.textMeasurements += list.measurements - measured;

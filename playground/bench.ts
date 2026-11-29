@@ -85,6 +85,8 @@ const pick = (s: Stats) => ({
   uploads: s.uploads,
   uploadBytes: s.uploadBytes,
   flowingMs: s.flowingMs,
+  flowingRasterMs: s.flowingRasterMs,
+  readMs: s.readMs,
   rasterMs: s.rasterMs,
   discarded: s.discarded,
 });
@@ -167,7 +169,7 @@ async function run(): Promise<string> {
       .join(', ')}`,
     '',
     `page frames ${intervals.length} · ${(intervals.length / elapsed).toFixed(1)} fps · interval p50 ${median.toFixed(1)} ms, p95 ${percentile(sorted, 0.95).toFixed(1)} ms, max ${(sorted.at(-1) ?? 0).toFixed(1)} ms · slow (>1.5×p50) ${((100 * slow) / Math.max(1, intervals.length)).toFixed(1)}%`,
-    `main thread: flowing glass ${perSecond(delta.flowingMs)} ms/s · fixed tiles ${perSecond(delta.rasterMs)} ms/s · long tasks ${observer ? `${longTasks.length}, ${longTasks.reduce((a, b) => a + b, 0).toFixed(0)} ms` : 'n/a'}`,
+    `main thread: flowing glass ${perSecond(delta.flowingMs)} ms/s (painting sheets ${perSecond(delta.flowingRasterMs)}) · scene reads ${perSecond(delta.readMs)} ms/s (all lenses) · fixed tiles ${perSecond(delta.rasterMs)} ms/s · long tasks ${observer ? `${longTasks.length}, ${longTasks.reduce((a, b) => a + b, 0).toFixed(0)} ms` : 'n/a'}`,
     `engine: flowing draws ${delta.flowingPresented} (${perSecond(delta.flowingPresented)}/s), all ${delta.presented} · ${delta.sceneReads} scene reads · ${delta.rasterizations} rasters · ${delta.uploads} uploads, ${(delta.uploadBytes / 1048576).toFixed(1)} MB · ${delta.discarded} discarded${mutations ? ` · ${mutations} mutations` : ''}`,
   ].join('\n');
   output.textContent = report;
