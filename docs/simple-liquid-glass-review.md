@@ -82,6 +82,15 @@ In rough order of value for the effort.
 - **Context-loss handling.** We already handle `webglcontextlost` and `webglcontextrestored` in both backends.
 - **Its look and motion**: presets, ripple and "elasticity" effects. Rida's demo stays the reference.
 
+## Outcome (2026-11-29)
+
+Measured with `playground/bench.html` (48 panels, 5 s, Chromium and WebKit headless):
+
+- **The benchmark (1) found the two largest costs, and neither was on this list.** Every on-screen flowing lens redrew on every scroll frame, because its redraw key held the viewport's position (about 2,700 draws in 5 s, now 18). And any DOM change made every lens re-read, re-raster and re-upload its backdrop. Both are fixed in OneGlass's own terms: scroll-independent keys, and region-confined damage tracking, under which a live counter repaints about 2.6 sheets per change instead of every lens.
+- **Zero-copy presentation (2): tried and reverted.** No measurable main-thread change. Chromium also can't read back a `bitmaprenderer` canvas showing a frame from a worker's WebGL context: it gives transparent pixels, which breaks pixel tests and page capture.
+- **Batched reads (3) and a shared display list (4): done.** Scene reads during heavy DOM churn fell about tenfold.
+- **Diagnostics (6): done.** `stats()` gained uploads, upload bytes, flowing main-thread time and a per-lens list.
+
 ## Suggested order
 
 1. The benchmark fixture (1), with the extra counters (6) so it has something to read.

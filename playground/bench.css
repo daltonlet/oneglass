@@ -1,0 +1,136 @@
+/* The benchmark page: a long field of rich content with a grid of glass panels over it. */
+body {
+  margin: 0;
+  background: #f3efe7;
+  color: #15171c;
+  font:
+    15px/1.45 system-ui,
+    -apple-system,
+    sans-serif;
+}
+.bench-bar {
+  position: fixed;
+  z-index: 5;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  padding: 0 22px;
+  border-radius: 999px;
+  font-weight: 650;
+}
+.bench-field {
+  position: relative;
+  padding: 88px 16px 40vh;
+}
+/* What the glass refracts: bands of gradients, stripes and type behind every row of panels. */
+.bench-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  overflow: hidden;
+}
+.bench-band:nth-child(3n) {
+  background: linear-gradient(100deg, #ff6a3d, #ffc53d 40%, #4d7cff);
+}
+.bench-band:nth-child(3n + 1) {
+  background: repeating-linear-gradient(90deg, #15171c 0 6px, #ffd38a 6px 15px);
+}
+.bench-band:nth-child(3n + 2) {
+  background:
+    radial-gradient(circle at 20% 40%, #ff4d6d, transparent 40%),
+    radial-gradient(circle at 75% 60%, #00c2a8, transparent 45%), #1b1640;
+}
+.bench-band p {
+  margin: 0;
+  padding: 14px 24px;
+  color: #fff;
+  font:
+    800 54px/1 Georgia,
+    serif;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+  mix-blend-mode: normal;
+}
+.bench-band:nth-child(3n + 1) p {
+  color: #15171c;
+  background: rgb(255 255 255 / 0.55);
+  display: inline-block;
+}
+.bench-clock {
+  position: absolute;
+  width: 7.5ch;
+  padding: 6px 12px !important;
+  border-radius: 12px;
+  background: #15171c;
+  color: #7dff9b !important;
+  font:
+    600 22px/1 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace !important;
+  text-align: center;
+}
+.bench-grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, 200px);
+  gap: 20px;
+  justify-content: center;
+}
+.bench-card {
+  width: 200px;
+  height: 120px;
+  border-radius: 24px;
+  display: grid;
+  place-items: center;
+  font-weight: 600;
+}
+.bench-card span {
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.7);
+}
+.bench-panel {
+  position: fixed;
+  z-index: 10;
+  right: 12px;
+  bottom: 12px;
+  width: min(360px, calc(100vw - 24px));
+  max-height: 60vh;
+  overflow: auto;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: rgb(20 22 28 / 0.92);
+  color: #f5f5f7;
+  font:
+    12px/1.45 ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+.bench-panel p {
+  margin: 0 0 8px;
+}
+.bench-panel pre {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+}
+.bench-actions {
+  display: flex;
+  gap: 8px;
+}
+.bench-actions button {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: #2997ff;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+.bench-actions button:disabled {
+  opacity: 0.4;
+}

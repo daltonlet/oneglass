@@ -26,6 +26,8 @@ export interface DisplayList {
 export interface ReadOptions {
   /** Omit `position: fixed` subtrees. A resident document texture cannot represent them. */
   skipFixed?: boolean;
+  /** Records the scene-space box of every element the read visits, for damage tracking. */
+  boxes?: Map<Element, Rect>;
 }
 
 export function isPageRoot(root: SceneRoot): root is Document | HTMLBodyElement | HTMLHtmlElement {
@@ -615,6 +617,7 @@ export function readScene(
     }
     const b = local(el.getBoundingClientRect()),
       visible = intersects(b, area);
+    options.boxes?.set(el, b);
     const clips =
       el !== root &&
       el !== document.documentElement &&

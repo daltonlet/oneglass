@@ -12,7 +12,7 @@ The user's inspiration for the library:
 
 ## Status (update when it changes)
 
-- Branch `engine-dx` (not yet a PR, 2026-11-29): the DX pass in the engine (radius from CSS, scheme-following presets, lens states and `fallback.css`, reduced transparency, `TabBar.update`, `Lens.set`), the rebuilt `/showcase`, and rewritten READMEs (the package README is the user-facing doc; the root README is a contributor guide).
+- Branch `engine-dx` (not yet a PR, 2026-11-29): the DX pass in the engine (radius from CSS, scheme-following presets, lens states and `fallback.css`, reduced transparency, `TabBar.update`, `Lens.set`), the rebuilt `/showcase`, rewritten READMEs (the package README is the user-facing doc; the root README is a contributor guide), gradient tiling, bundler checks, control form support, the simple-liquid-glass review, and the flowing-lens performance pass with its benchmark.
 - `main` as of 2026-11-29. Two PRs were merged there:
   - daltonlet/dalton-liquid-glass#1 (`scroll-containers`): element-scroller support, and the restructure into this workspace with the new React bindings.
   - daltonlet/dalton-liquid-glass#2 (`react-showcase`): `/showcase` and `/sandbox`, the rebuilt controls, typing and JSDoc, and engine fixes.
@@ -55,6 +55,7 @@ reference/               Rida's and Aave's original bundles, for comparison only
   - `tabbar_browser.py --url 'http://127.0.0.1:4183/playground/tabbar.html?tuner=off'`, and again with `&scroller`.
   - `navbar_browser.py --url http://127.0.0.1:4183/ --browsers webkit chromium`: pixel alignment of the fixed navbar.
   - `compositor_browser.py --vanilla http://127.0.0.1:4183 [--react http://127.0.0.1:4174]`: shared-backend lenses, the controls, and the navbar on both stacks.
+  - `bench_browser.py --url http://127.0.0.1:4183 [--configs 'n=48&mode=scroll' …] [--query 'worker=off']`: runs `playground/bench.html` and prints its reports. Headless frame rates say little; compare main-thread ms/s and the engine counters between builds.
   - Default browsers include Firefox, which isn't routinely run; pass `--browsers webkit chromium`.
 - **Production build:** `cd apps/site && NODE_ENV=production npx next build`. It shares `.next` with `next dev`, so stop the dev server first.
 
@@ -71,7 +72,11 @@ reference/               Rida's and Aave's original bundles, for comparison only
     - A ring of 128 CSS px tiles covers the lens's horizontal span of the document, painted ahead of travel.
     - A phase-locked sampler (`scroll-sampler.ts`) reads the scroll offset twice per display frame, 1 ms before each half-frame (Rida's schedule), and draws from resident tiles. Ordinary scrolling sends positions, not pixels.
     - The scroll lead is clamped so it never cancels overscroll.
-  - **Shared-backend lens** (`backend.ts`, `render.worker.ts`): every other lens (cards, buttons, control thumbs). It redraws when it or its backdrop changes, and only while on screen.
+  - **Shared-backend ("flowing") lens** (`backend.ts`, `render.worker.ts`): every other lens (cards, buttons, control thumbs). It redraws when it or its backdrop changes, and only while on screen.
+    - The engine draws all flowing lenses in phases per frame (`drawFlowing`): every lens `prepare`s (measure, restyle, read, raster, key), then each renders in turn, then all check they're still in place (reads), then all present (writes). On the main-thread renderer each frame is the shared canvas, so it presents straight after rendering.
+    - The redraw key holds the lens and its clip in scene space. A page lens's clip is the whole lens (the viewport hides nothing it needs hiding), so scrolling never redraws a page lens; an element scroller's lens is clipped to its port. An off-screen lens keeps its last frame and `last` key for when it scrolls back.
+    - Flowing lenses share one display list per content version (`flowingList`: the viewport plus 256 px, and the asking lens's area), read only by a lens that repaints. A frame is discarded only when the lens moved while it rendered; newer content redraws on the next frame.
+- **Damage tracking** (`damageRegion`, `damage`, `affected` in `index.ts`): the reader records every visited element's box (`ReadOptions.boxes`). A mutation batch is confined to a region when each change's nearest recorded non-inline box is unchanged in place and size and doesn't overflow; the region is that box with every recorded box inside it (old paint), plus the changed and added elements as they are now (new paint), capped at 300 elements. Anything else is a full `invalidate()`. Flowing lenses repaint only for damage under what they sample (`need`); damage in a sheet's margin is remembered (`marginStale`) and repaints if the lens moves within the sheet. Fixed lenses re-read their list and mark only the touched tiles stale. Lenses restyle only for damage over them (fixed lenses on any damage). A differential check (damage-path pixels vs a full repaint) is the way to test changes here.
 - **Scene reader** (`scene-reader.ts`): walks the DOM into a display list, which is rasterised into tiles.
   - It reads text at browser-measured positions, solid and linear/radial/repeating gradients, borders, per-corner radii, opacity, same-origin images, and *registered* canvas and video (`scene.registerSource`).
   - Gradient layers follow `background-size`, `background-position-x/-y` (computed length-percentages, `calc()` included) and `background-repeat` (`space`/`round` drawn as `repeat`): `layerTiling` and `eachTile` paint the layer once per tile, capped at 4096 tiles (past that, drawn once). The ruled-stripe fast path still handles stripes that tile from the box's origin.
@@ -145,6 +150,7 @@ reference/               Rida's and Aave's original bundles, for comparison only
   - Features off, for A/B: `?keepalive=off`, `?boost=off`, `?subpixel=off`, `?touch=off`, `?momentum=off`.
   - `?transitionscale=N`, `?preset=`, `?tuner=off`, `?worker=off`.
 - **Probes:** `scroll-probe.html` (`?mode=element`) measures how often the page sees a new scroll offset. `bounce-probe.html` records what the page sees during rubber-band overscroll. Both have Copy.
+- **Benchmark:** `bench.html` puts N flowing 200 × 120 panels (and a fixed bar) over bands of gradients, stripes and type, scrolls by script and reports page frame pacing, main-thread ms/s for flowing glass and fixed tiles, long tasks (Chromium) and the engine's counters, with Copy. Flags: `?n=48`, `?preset=`, `?mode=scroll|mutate|churn|idle` (`mutate` ticks one live counter under a panel, `churn` rewrites every band's headline), `?seconds=`, `?speed=`, `?fixed=off`, `?worker=off`, `?auto`. `window.__bench` has `run`, `ready`, `engine` and `scene`.
 
 ## Browser findings (details in docs/fixed-navbar-audit.md)
 
@@ -200,8 +206,9 @@ reference/               Rida's and Aave's original bundles, for comparison only
 
 ## To do
 
-- [ ] **Multi-lens benchmark.** A playground fixture of N flowing lenses scrolled by script, with a Copy report (display rate held, main-thread ms/s, `stats()` deltas, long tasks), plus `uploads`, `uploadBytes`, `frameMs` and a per-lens list in `stats()`. Measure every optimisation below on it. See the review, items 1 and 6.
-- [ ] **Flowing-lens performance.** Zero-copy presentation (`bitmaprenderer` + `transferFromImageBitmap` on the worker path); measure every lens before any lens writes, and memoise `geometry(root)` per frame; one shared display list per content version for flowing lenses, as fixed lenses have. See the review, items 2–4.
+- [x] **Multi-lens benchmark.** `playground/bench.html` and `tests/bench_browser.py`; `stats()` gained `uploads`, `uploadBytes`, `flowingMs`, `flowingPresented` and `attached`.
+- [x] **Flowing-lens performance.** Done 2026-11-29: scroll-independent keys, phased frames, a shared display list and damage tracking. With 48 panels, scrolling went from about 2,700 flowing draws in 5 s to 18; a live counter repaints about 2.6 sheets per change instead of every lens. Zero-copy presentation was tried and reverted (no measurable gain, and Chromium can't read such a canvas back). Not done: memoising `geometry(root)` per frame (small); narrowing the fixed lens's per-change document re-read to the damaged tiles.
+- [ ] **Device check of the performance pass.** Open `bench.html?n=48&mode=scroll`, then `&mode=mutate`, on the iPhone (playground with `HOST=0.0.0.0`), press Run, and Copy each report.
 - [ ] **Draggable lenses.** Dragging a lens that moves with the page lags badly: every move re-reads geometry and redraws through the shared backend. Removed from the showcase and sandbox until it is optimised; the engine fixtures in `/studies` and the vanilla playground still have one, and the compositor test drives it. Likely direction: move the lens on the compositor with a transform and resample from resident tiles, as fixed lenses do, and move the element with compositor (Web Animations) keyframes so it keeps pace with the glass (simple-liquid-glass's `ContentFollower`; review item 5).
 - [x] **Scene reader: `background-position` / `background-repeat`.** Done; the showcase's "Patterns" tile checks it.
 - [ ] **Scene reader: pseudo-elements, box shadows, transforms, filters, `conic-gradient`, URL background images.**

@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <title>Glass studies · Benchmark</title>
+    <link rel="stylesheet" href="/playground/bench.css" />
+    <script type="importmap">{ "imports": { "oneglass": "/packages/oneglass/src/index.ts" } }</script>
+  </head>
+  <body>
+    <header class="bench-bar" id="bench-bar">OneGlass benchmark</header>
+    <main class="bench-field" id="field"></main>
+    <aside class="bench-panel" id="panel" data-glass-exclude>
+      <p id="summary">Loading…</p>
+      <div class="bench-actions">
+        <button type="button" id="run">Run</button>
+        <button type="button" id="copy" disabled>Copy</button>
+      </div>
+      <pre id="report"></pre>
+    </aside>
+    <script type="module" src="/playground/bench.ts"></script>
+  </body>
+</html>

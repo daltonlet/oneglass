@@ -34,6 +34,8 @@ interface Counters {
   momentumError: number;
   touchFrames: number;
   momentumFrames: number;
+  uploads: number;
+  uploadBytes: number;
 }
 export interface FixedDocumentOptions {
   worker: boolean;
@@ -212,6 +214,8 @@ export function fixedDocumentLens(
     revision = 0,
     list: DisplayList | undefined,
     listRevision = -1,
+    // Content changed inside a known region: read the list again, repaint only the tiles it touched.
+    listDamaged = false,
     listAt = -Infinity;
   let owners: (number | undefined)[] = [];
   const current = new Map<number, number>();
@@ -581,7 +585,7 @@ export function fixedDocumentLens(
     return order;
   }
   function documentList(s: Strip) {
-    if (list && listRevision === revision) return list;
+    if (list && listRevision === revision && !listDamaged) return list;
     const now = performance.now();
     // Coalesce bursts of mutations; the resident tiles remain on screen meanwhile.
     if (list && now - listAt < 80) {
@@ -601,6 +605,7 @@ export function fixedDocumentLens(
       stats.sceneReads++;
     }
     listRevision = revision;
+    listDamaged = false;
     listAt = now;
     return list;
   }
@@ -644,7 +649,11 @@ export function fixedDocumentLens(
       current.set(index, revision);
       const gen = s.generation;
       const image = rasterTile(s, index, scene);
-      if (image) output.tile(gen, index, image);
+      if (image) {
+        stats.uploads++;
+        stats.uploadBytes += s.pixelWidth * s.tilePixels * 4;
+        output.tile(gen, index, image);
+      }
       else {
         // An HTML canvas needs an asynchronous copy before it can be transferred.
         output.inflight++;
@@ -664,6 +673,18 @@ export function fixedDocumentLens(
     }
   }
 
+  /** Content changed inside `rect` (scene space) and nowhere else. */
+  function damage(rect: Rect) {
+    listDamaged = true;
+    // A container's attribute (a theme) can change the host's color scheme; a page has a fixed
+    // lens or two, so re-reading their style on any damage costs little.
+    styleDirty = true;
+    if (strip && rect.x < strip.x + strip.width && rect.x + rect.width > strip.x) {
+      const [a, b] = tileSpan(strip, rect.y, rect.y + rect.height);
+      for (let k = a; k <= b; k++) if (current.has(k)) current.set(k, STALE);
+    }
+    schedulePump();
+  }
   function invalidate() {
     revision++;
     geometryDirty = true;
@@ -721,6 +742,7 @@ export function fixedDocumentLens(
         lens: host.id || host.getAttribute('aria-label') || host.className.split(' ')[0] || 'lens',
       },
     invalidate,
+    damage,
     handle: {
       update(next: GlassMaterial) {
         if (!look.update(next)) return;

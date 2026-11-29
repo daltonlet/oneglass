@@ -386,7 +386,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 | `momentumAssist` | `true` | Carry fixed glass on at the latest speed when a read is stale after release. |
 | `transitionScale` | `false` | A lower output scale for fixed lenses while an iOS toolbar transition moves the viewport. |
 
-- `engine.stats()`: renderer (`worker`, `main` or `unavailable`), frames presented, scene reads, tiles painted and more.
+- `engine.stats()`: renderer (`worker`, `main` or `unavailable`), frames presented, scene reads, tiles painted, `uploads` and `uploadBytes`, `flowingMs` (main-thread time of flowing lenses), and `attached`, a list of every lens with its kind (`fixed` or `flowing`) and state.
 - `engine.tune({ scrollLatency, scrollPrediction, maxOutputScale, transitionScale })`: adjust at run time.
 - `engine.measureFrames(true)`: per-fixed-lens frame counts in `stats().lenses`.
 
@@ -523,7 +523,9 @@ Turn on `inspection` to see exactly what a lens sampled.
 
 ## Performance
 
-- Flowing lenses draw only while on screen, and only when they or their backdrop change. Fixed lenses send only a scroll position per frame while scrolling.
+- Flowing lenses draw only while on screen, and only when they or their backdrop change; scrolling the page never redraws them. Fixed lenses send only a scroll position per frame while scrolling.
+- A DOM change repaints only the glass over it. When a change stays inside a box that keeps its size (a live counter, a clock, a re-rendered card), lenses and tiles elsewhere keep their pixels; a change that moves layout repaints everything, as it must.
+- Many flowing lenses share one read of the page per change, and do their layout reads together each frame, not between each other's writes.
 - Text is measured lazily, as tiles that contain it are first painted, so very long pages read only what comes near a lens.
 - Lower `maxOutputScale` to 2 for frosted glass on 3× phones, and `textureBudget` on memory-constrained devices.
 - Moving a lens every frame (dragging one around) isn't optimised yet and lags; prefer glass that stays put or moves with the page.
