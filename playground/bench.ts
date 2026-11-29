@@ -17,7 +17,7 @@ const params = new URLSearchParams(location.search);
 const count = Math.max(1, Number(params.get('n') ?? 48) || 48);
 const requested = params.get('preset');
 const preset = isPresetName(requested) ? requested : 'clear';
-const mode = (['scroll', 'mutate', 'churn', 'idle'] as const).find((m) => m === params.get('mode')) ?? 'scroll';
+const mode = (['scroll', 'mutate', 'churn', 'drag', 'idle'] as const).find((m) => m === params.get('mode')) ?? 'scroll';
 const seconds = Math.max(1, Number(params.get('seconds') ?? 5) || 5);
 const speed = Number(params.get('speed') ?? 0.8) || 0.8;
 // Share of frames whose scroll update is held back, in streaks of four (64 ms at 60 Hz), as iOS
@@ -80,11 +80,20 @@ const engine: GlassEngine = createGlassEngine({ worker: params.get('worker') !==
 const scene = engine.createScene();
 const barLens = params.get('fixed') !== 'off' ? scene.attachLens(bar, { preset: 'liquid' }) : (bar.remove(), undefined);
 for (const card of cards) scene.attachLens(card, { preset });
+// `drag`: a 200 px magnifier moved every frame by a CSS transform, as a drag handler moves one.
+const dragged = document.createElement('div');
+dragged.className = 'bench-drag';
+if (mode === 'drag') {
+  field.append(dragged);
+  scene.attachLens(dragged, { preset: 'magnifier', bevel: 40, refraction: -22 });
+}
 
 type Stats = ReturnType<GlassEngine['stats']>;
 const pick = (s: Stats) => ({
   presented: s.presented,
   flowingPresented: s.flowingPresented,
+  movingFrames: s.movingFrames,
+  movingOnTime: s.movingOnTime,
   sceneReads: s.sceneReads,
   rasterizations: s.rasterizations,
   uploads: s.uploads,
@@ -144,7 +153,13 @@ async function run(): Promise<string> {
       direction = 1;
     const frame = (now: number) => {
       stamps.push(now);
-      if (mode !== 'idle') {
+      if (mode === 'drag') {
+        // A looping path across the first screen, about 600 px/s.
+        const t = (now - started) / 1000;
+        const x = (Math.sin(t * 2.1) * 0.5 + 0.5) * (innerWidth - 220),
+          y = (Math.sin(t * 2.9 + 1) * 0.5 + 0.5) * (innerHeight - 320) + 80;
+        dragged.style.transform = `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px)`;
+      } else if (mode !== 'idle') {
         travel += speed * (now - last);
         y += direction * speed * (now - last);
         if (y >= max) ((y = max), (direction = -1));
@@ -193,6 +208,11 @@ async function run(): Promise<string> {
     `page frames ${intervals.length} · ${(intervals.length / elapsed).toFixed(1)} fps · interval p50 ${median.toFixed(1)} ms, p95 ${percentile(sorted, 0.95).toFixed(1)} ms, max ${(sorted.at(-1) ?? 0).toFixed(1)} ms · slow (>1.5×p50) ${((100 * slow) / Math.max(1, intervals.length)).toFixed(1)}%`,
     `main thread: flowing glass ${perSecond(delta.flowingMs)} ms/s (painting sheets ${perSecond(delta.flowingRasterMs)}) · scene reads ${perSecond(delta.readMs)} ms/s (all lenses) · fixed tiles ${perSecond(delta.rasterMs)} ms/s · long tasks ${observer ? `${longTasks.length}, ${longTasks.reduce((a, b) => a + b, 0).toFixed(0)} ms` : 'n/a'}`,
     `engine: flowing draws ${delta.flowingPresented} (${perSecond(delta.flowingPresented)}/s), all ${delta.presented} · ${delta.sceneReads} scene reads · ${delta.rasterizations} rasters · ${delta.uploads} uploads, ${(delta.uploadBytes / 1048576).toFixed(1)} MB · ${delta.discarded} discarded${mutations ? ` · ${mutations} mutations` : ''}`,
+    ...(mode === 'drag'
+      ? [
+          `dragged lens: moved on all ${intervals.length + 1} page frames · glass drawn for the new place on ${delta.movingFrames}, on time on ${delta.movingOnTime} (${((100 * delta.movingOnTime) / Math.max(1, intervals.length + 1)).toFixed(0)}% of page frames)`,
+        ]
+      : []),
     `changes: full invalidations ${invalidated || 'none'} · damage regions ${delta.damages} · fixed strip plans ${delta.stripPlans}`,
     `fixed ring: ${after.ringSlots} slots at ${after.ringScale}× (max texture ${after.maxTextureSize}) · tiles painted ${delta.tilesFirst} first, ${delta.tilesAgain} again · scrolled ${(travelled / 128).toFixed(0)} tile heights`,
     `prefetch flips ${delta.prefetchFlips} · last repeat paints:`,

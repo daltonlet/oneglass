@@ -23,7 +23,7 @@ def test_scene(page, worker):
       const {createGlassEngine} = await import('/packages/oneglass/src/index.ts');
       const original=HTMLCanvasElement.prototype.getContext;
       HTMLCanvasElement.prototype.getContext=function(kind,...args){
-        const ctx=original.call(this,kind,...args);if(kind==='webgl2')window.testGL=ctx;return ctx;};
+        const ctx=original.call(this,kind,...args);if(kind==='webgl2'&&!window.testGL)window.testGL=ctx;return ctx;};
       const engine=createGlassEngine({worker}),panel=document.querySelector('#panel'),host=document.querySelector('#lens');
       const scene=engine.createScene({root:panel});
       const lens=scene.attachLens(host,{inspection:true,radius:0});
@@ -98,6 +98,9 @@ def test_scene(page, worker):
     }))""", [base64.b64encode(image).decode() for image in (reconstructed,native)])
     assert boxes[0][2]>boxes[0][0] and max(abs(a-b) for a,b in zip(*boxes))<=2, boxes
     if worker and after["backend"]=="worker":
+        # A lens that moved in the last 300 ms renders on the page thread; let it settle so the
+        # next frame goes through the worker.
+        page.wait_for_timeout(400)
         # Hold a texture upload, move to a different scroll region, then release the obsolete frame.
         page.evaluate("""() => {
           const capture=window.createImageBitmap.bind(window);
@@ -111,7 +114,22 @@ def test_scene(page, worker):
         before=page.evaluate("fixture.engine.stats().discarded")
         page.evaluate("""() => {fixture.panel.scrollTop=270;window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})); releaseUpload();}""")
         page.wait_for_function("(n)=>fixture.engine.stats().discarded>n",arg=before)
-        page.wait_for_function("pixel()==='24,98,176,255'")
+        # The new region, not the obsolete frame: the lens's centre column (inspection) matches
+        # the page's own pixels beneath it, text included. (A single hard-coded pixel landed on a
+        # line of text in the band, depending on timing.)
+        page.wait_for_timeout(600)
+        lens_column=page.evaluate("""() => {const c=fixture.host.querySelector('canvas'),t=document.createElement('canvas');
+          t.width=c.width;t.height=c.height;const x=t.getContext('2d');x.drawImage(c,0,0);const out=[];
+          for(let i=0;i<10;i++)out.push(Array.from(x.getImageData(c.width/2,Math.floor((i+.5)*c.height/10),1,1).data).slice(0,3));return out;}""")
+        box=page.evaluate("(() => {const r=fixture.host.getBoundingClientRect();return [r.left,r.top,r.width,r.height];})()")
+        page.locator('#lens canvas').evaluate("el=>el.style.opacity='0'")
+        shot=page.screenshot(clip={'x':box[0]+box[2]/2,'y':box[1],'width':1,'height':box[3]})
+        page_column=page.evaluate("""async d=>{const img=new Image();img.src='data:image/png;base64,'+d;await img.decode();
+          const c=document.createElement('canvas');c.width=img.width;c.height=img.height;const x=c.getContext('2d');x.drawImage(img,0,0);
+          const out=[];for(let i=0;i<10;i++)out.push(Array.from(x.getImageData(0,Math.floor((i+.5)*c.height/10),1,1).data).slice(0,3));return out;}""",
+          base64.b64encode(shot).decode())
+        page.locator('#lens canvas').evaluate("el=>el.style.opacity=''")
+        assert max(abs(a-b) for p,q in zip(lens_column,page_column) for a,b in zip(p,q))<=4, (lens_column,page_column)
     page.evaluate("fixture.engine.dispose();fixture.engine.dispose()")
     assert page.locator("#lens canvas").count() == 0
     return after["backend"]
