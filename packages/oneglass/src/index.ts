@@ -699,7 +699,21 @@ export function createGlassEngine({
           paintedY = NaN;
         const restyle = () => {
           styleDirty = true;
+          placed = undefined;
           wake();
+        };
+        /**
+         * A page lens's place in scene space, measured once per content version. Scrolling the
+         * page can't move it, and anything else that can (layout and content changes, a resize,
+         * its own or an ancestor's attributes, `invalidate()`) clears this, so scroll frames read
+         * no layout at all: on a phone, measuring 48 lenses every frame cost more than drawing.
+         * A lens under a fixed or sticky ancestor moves with the scroll and is measured each time.
+         */
+        let placed: { version: number; lens: Rect } | undefined,
+          pinned = false;
+        const scrollsWithViewport = (el: HTMLElement | null) => {
+          for (; el; el = el.parentElement) if (/^(fixed|sticky)$/.test(getComputedStyle(el).position)) return true;
+          return false;
         };
         const lensResize = new ResizeObserver(restyle);
         lensResize.observe(host);
@@ -713,9 +727,20 @@ export function createGlassEngine({
         };
         const pageScene = isPageRoot(root);
         function measure() {
-          const world = geometry(root),
-            b = canvas.getBoundingClientRect();
-          const lens = { x: b.left - world.x, y: b.top - world.y, width: b.width, height: b.height };
+          const world = geometry(root);
+          let lens: Rect, b: Rect;
+          if (pageScene && !pinned && placed && placed.version === version) {
+            lens = placed.lens;
+            b = { x: lens.x + world.x, y: lens.y + world.y, width: lens.width, height: lens.height };
+          } else {
+            const r = canvas.getBoundingClientRect();
+            b = { x: r.left, y: r.top, width: r.width, height: r.height };
+            lens = { x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height };
+            if (pageScene) {
+              pinned = scrollsWithViewport(host);
+              placed = pinned ? undefined : { version, lens };
+            }
+          }
           const port = { ...world.clip, x: world.clip.x - world.x, y: world.clip.y - world.y };
           // The part of the lens its scroller shows. The viewport hides nothing a page lens needs
           // hiding (off-screen canvas pixels are never seen), so a page lens is never cut: its

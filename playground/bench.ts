@@ -10,6 +10,7 @@
  * `window.__bench.run()` resolves with the report, for Playwright.
  */
 import { createGlassEngine, isPresetName, type GlassEngine } from 'oneglass';
+import { copyLegacy } from './meter';
 
 const params = new URLSearchParams(location.search);
 const count = Math.max(1, Number(params.get('n') ?? 48) || 48);
@@ -176,11 +177,24 @@ async function run(): Promise<string> {
 }
 
 runButton.addEventListener('click', () => void run());
+// A phone on the LAN loads this page over plain http, where the async clipboard API is missing.
 copyButton.addEventListener('click', () => {
-  void navigator.clipboard?.writeText(output.textContent ?? '').then(() => {
-    copyButton.textContent = 'Copied';
-    setTimeout(() => (copyButton.textContent = 'Copy'), 1200);
-  });
+  const text = output.textContent ?? '';
+  const done = (ok: boolean) => {
+    copyButton.textContent = ok ? 'Copied' : 'Select the report';
+    setTimeout(() => (copyButton.textContent = 'Copy'), 1500);
+    if (ok) return;
+    const range = document.createRange();
+    range.selectNodeContents(output);
+    getSelection()?.removeAllRanges();
+    getSelection()?.addRange(range);
+  };
+  if (window.isSecureContext && navigator.clipboard)
+    navigator.clipboard.writeText(text).then(
+      () => done(true),
+      () => done(copyLegacy(text)),
+    );
+  else done(copyLegacy(text));
 });
 
 /** Resolves once every panel on screen has drawn, or after 4 s. */
