@@ -93,6 +93,13 @@ interface Stats {
   damages: number;
   /** Times a fixed lens planned its tile strip afresh, which repaints every tile. */
   stripPlans: number;
+  /** Fixed-lens tiles painted for the first time under their strip, and painted again (evicted from the ring and back, or stale). */
+  tilesFirst: number;
+  tilesAgain: number;
+  /** The last planned fixed-lens ring: tile slots, texture pixels per CSS pixel, and the GPU's texture size limit. */
+  ringSlots: number;
+  ringScale: number;
+  maxTextureSize: number;
 }
 export interface Lens {
   /** Merge fields into the material: `lens.update({ blur: 6 })` keeps everything else. */
@@ -287,6 +294,11 @@ export function createGlassEngine({
     invalidations: {},
     damages: 0,
     stripPlans: 0,
+    tilesFirst: 0,
+    tilesAgain: 0,
+    ringSlots: 0,
+    ringScale: 0,
+    maxTextureSize: 0,
   };
   // Every attached lens, for `stats().attached`.
   const hosts = new Map<HTMLElement, 'fixed' | 'flowing'>();

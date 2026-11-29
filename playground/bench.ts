@@ -90,6 +90,8 @@ const pick = (s: Stats) => ({
   readMs: s.readMs,
   damages: s.damages,
   stripPlans: s.stripPlans,
+  tilesFirst: s.tilesFirst,
+  tilesAgain: s.tilesAgain,
   rasterMs: s.rasterMs,
   discarded: s.discarded,
 });
@@ -127,6 +129,7 @@ async function run(): Promise<string> {
   const before = pick(engine.stats());
   const invalidatedBefore = engine.stats().invalidations;
   const stamps: number[] = [];
+  let travel = 0;
   const max = document.documentElement.scrollHeight - innerHeight;
   const started = performance.now();
   await new Promise<void>((resolve) => {
@@ -136,6 +139,7 @@ async function run(): Promise<string> {
     const frame = (now: number) => {
       stamps.push(now);
       if (mode !== 'idle') {
+        travel += speed * (now - last);
         y += direction * speed * (now - last);
         if (y >= max) ((y = max), (direction = -1));
         if (y <= 0) ((y = 0), (direction = 1));
@@ -148,6 +152,7 @@ async function run(): Promise<string> {
     requestAnimationFrame(frame);
   });
   const elapsed = (performance.now() - started) / 1000;
+  const travelled = travel;
   clearInterval(mutator);
   observer?.disconnect();
   const after = engine.stats();
@@ -181,6 +186,7 @@ async function run(): Promise<string> {
     `main thread: flowing glass ${perSecond(delta.flowingMs)} ms/s (painting sheets ${perSecond(delta.flowingRasterMs)}) · scene reads ${perSecond(delta.readMs)} ms/s (all lenses) · fixed tiles ${perSecond(delta.rasterMs)} ms/s · long tasks ${observer ? `${longTasks.length}, ${longTasks.reduce((a, b) => a + b, 0).toFixed(0)} ms` : 'n/a'}`,
     `engine: flowing draws ${delta.flowingPresented} (${perSecond(delta.flowingPresented)}/s), all ${delta.presented} · ${delta.sceneReads} scene reads · ${delta.rasterizations} rasters · ${delta.uploads} uploads, ${(delta.uploadBytes / 1048576).toFixed(1)} MB · ${delta.discarded} discarded${mutations ? ` · ${mutations} mutations` : ''}`,
     `changes: full invalidations ${invalidated || 'none'} · damage regions ${delta.damages} · fixed strip plans ${delta.stripPlans}`,
+    `fixed ring: ${after.ringSlots} slots at ${after.ringScale}× (max texture ${after.maxTextureSize}) · tiles painted ${delta.tilesFirst} first, ${delta.tilesAgain} again · scrolled ${(travelled / 128).toFixed(0)} tile heights`,
   ].join('\n');
   output.textContent = report;
   summary.textContent = `${(intervals.length / elapsed).toFixed(0)} fps · glass ${perSecond(delta.flowingMs)} ms/s`;

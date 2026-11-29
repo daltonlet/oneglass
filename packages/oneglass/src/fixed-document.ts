@@ -38,6 +38,11 @@ interface Counters {
   uploadBytes: number;
   readMs: number;
   stripPlans: number;
+  tilesFirst: number;
+  tilesAgain: number;
+  ringSlots: number;
+  ringScale: number;
+  maxTextureSize: number;
 }
 export interface FixedDocumentOptions {
   worker: boolean;
@@ -222,6 +227,8 @@ export function fixedDocumentLens(
     patches: Rect[] = [],
     listAt = -Infinity;
   let owners: (number | undefined)[] = [];
+  // Tiles painted under the current strip, to tell first paints from repaints in `stats()`.
+  const paintedTiles = new Set<number>();
   const current = new Map<number, number>();
   let pumpQueued = false,
     pumpTimer = 0,
@@ -375,6 +382,10 @@ export function fixedDocumentLens(
     if (!next) return;
     strip = next;
     stats.stripPlans++;
+    stats.ringSlots = next.slots;
+    stats.ringScale = next.scale;
+    stats.maxTextureSize = maxTextureSize;
+    paintedTiles.clear();
     plannedScale = preferredScale();
     owners = new Array(next.slots);
     current.clear();
@@ -661,6 +672,12 @@ export function fixedDocumentLens(
       if (!full) return;
       const area = { x: s.x, y: index * s.tile, width: s.width, height: s.tile };
       const scene = patches.some((rect) => intersects(rect, area)) ? readTile(area) : full;
+      // A tile painted before under this strip came back after eviction, or went stale.
+      if (paintedTiles.has(index)) stats.tilesAgain++;
+      else {
+        paintedTiles.add(index);
+        stats.tilesFirst++;
+      }
       const evicted = owners[slot];
       if (evicted !== undefined && evicted !== index) current.delete(evicted);
       owners[slot] = index;
