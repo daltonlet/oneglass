@@ -206,6 +206,12 @@ export function fixedDocumentLens(
     // short reversals that bounce iOS toolbars don't repaint the ring from the other side.
     prefetch = 1,
     turnedAt = NaN,
+    // A steadier speed for sizing the prefetch window; see `sample`.
+    prefetchSpeed = 0,
+    prefetchAt = 0,
+    // The look-ahead held through the current scroll, and its direction; see `wanted`.
+    heldAhead = 0,
+    heldDirection = 1,
     lastChange = 0,
     sequence = 0,
     // Set by a jump (navigation, restoration, instant scroll), as opposed to continuous motion.
@@ -486,6 +492,13 @@ export function fixedDocumentLens(
     }
     velocity = now - lastChange > 48 ? 0 : slope(history, now, 64);
     if (!velocity && history.length > 1) history.splice(0, history.length - 1);
+    // The prefetch window follows a steadier speed than the sampler's: it rises at once and decays
+    // over about half a second. On iOS a run of stale reads drops `velocity` to zero and the next
+    // read spikes it to three times the real speed; a window that followed it swung between
+    // [7 behind, 8 ahead] and [4, 11] every few frames, and on an 18-slot ring the tiles at both
+    // ends share slots, so each swing evicted and repainted them (about 260 repaints in 5 s).
+    prefetchSpeed = Math.max(Math.abs(velocity), prefetchSpeed * Math.exp(-(now - prefetchAt) / 600));
+    prefetchAt = now;
     let target = options.prediction ? velocity * options.latency : 0;
     target = Math.max(-MAX_LEAD, Math.min(MAX_LEAD, target));
     // Keep the lead inside the document, but never undo an overscroll the browser reports: Mac
@@ -588,16 +601,25 @@ export function fixedDocumentLens(
     const need = sourceWindow(v);
     const [a, b] = tileSpan(s, need.y, need.y + need.height);
     const spare = Math.max(0, s.slots - 1 - (b - a + 1));
-    const speed = Math.abs(velocity);
-    const ahead = speed
-      ? Math.min(spare, Math.max(Math.ceil(spare * 0.55), Math.ceil((speed * 500) / s.tile)))
+    // Still moving for a moment after the last change, so a stale streak doesn't recentre the ring.
+    const moving = performance.now() - lastChange < 300;
+    const forwardNow = prefetch >= 0 ? 1 : -1;
+    // Within one scroll in one direction the look-ahead only grows; a window that shrank and grew
+    // again would evict the tiles at its ends and paint them back. Rest or a reversal resets it.
+    if (!moving || forwardNow !== heldDirection) heldAhead = 0;
+    heldDirection = forwardNow;
+    const ahead = moving
+      ? (heldAhead = Math.min(
+          spare,
+          Math.max(heldAhead, Math.ceil(spare * 0.55), Math.ceil((prefetchSpeed * 500) / s.tile)),
+        ))
       : Math.ceil(spare / 2);
     const behind = spare - ahead;
     const order: number[] = [];
     const mid = (a + b) / 2;
     for (let k = a; k <= b; k++) order.push(k);
     order.sort((p, q) => Math.abs(p - mid) - Math.abs(q - mid));
-    const forward = prefetch >= 0 ? 1 : -1;
+    const forward = forwardNow;
     for (let i = 1; i <= Math.max(ahead, behind); i++) {
       if (i <= ahead) order.push(forward > 0 ? b + i : a - i);
       if (i <= behind) order.push(forward > 0 ? a - i : b + i);

@@ -4,7 +4,8 @@
  * the main-thread time glass took, and what the engine did (scene reads, rasters, uploads).
  *
  * Flags: ?n=48 (panels) · ?preset=clear · ?mode=scroll|mutate|churn|idle · ?seconds=5 · ?speed=0.8
- * (CSS px per ms) · ?fixed=off (no fixed bar) · ?worker=off · ?auto (run on load).
+ * (CSS px per ms) · ?stale=0.34 (hold back that share of scroll updates, as iOS does) · ?fixed=off
+ * (no fixed bar) · ?worker=off · ?auto (run on load).
  * `mutate` also ticks one small counter in the page every 100 ms, like a live clock; `churn`
  * rewrites every band's headline instead, so every panel's backdrop changes.
  * `window.__bench.run()` resolves with the report, for Playwright.
@@ -19,6 +20,9 @@ const preset = isPresetName(requested) ? requested : 'clear';
 const mode = (['scroll', 'mutate', 'churn', 'idle'] as const).find((m) => m === params.get('mode')) ?? 'scroll';
 const seconds = Math.max(1, Number(params.get('seconds') ?? 5) || 5);
 const speed = Number(params.get('speed') ?? 0.8) || 0.8;
+// Share of frames whose scroll update is held back, in streaks of four (64 ms at 60 Hz), as iOS
+// Safari delivers its offsets: the page sees runs of stale reads, then a jump that catches up.
+const stale = Math.min(0.9, Math.max(0, Number(params.get('stale') ?? 0) || 0));
 
 const field = document.getElementById('field')!,
   bar = document.getElementById('bench-bar')!,
@@ -130,7 +134,8 @@ async function run(): Promise<string> {
   const before = pick(engine.stats());
   const invalidatedBefore = engine.stats().invalidations;
   const stamps: number[] = [];
-  let travel = 0;
+  let travel = 0,
+    held = 0;
   const max = document.documentElement.scrollHeight - innerHeight;
   const started = performance.now();
   await new Promise<void>((resolve) => {
@@ -144,7 +149,9 @@ async function run(): Promise<string> {
         y += direction * speed * (now - last);
         if (y >= max) ((y = max), (direction = -1));
         if (y <= 0) ((y = 0), (direction = 1));
-        scrollTo(0, y);
+        if (held > 0) held--;
+        else if (stale && Math.random() < stale / 4) held = 3;
+        else scrollTo(0, y);
       }
       last = now;
       if (now - started < seconds * 1000) requestAnimationFrame(frame);
@@ -178,7 +185,7 @@ async function run(): Promise<string> {
   const report = [
     `OneGlass benchmark · ${new Date().toISOString()}`,
     `${navigator.userAgent}`,
-    `viewport ${innerWidth}×${innerHeight} @${devicePixelRatio} · ${count} panels (${columns}×${rows}) · preset ${preset} · mode ${mode} · ${seconds} s`,
+    `${stale ? `stale reads ${stale} · ` : ''}viewport ${innerWidth}×${innerHeight} @${devicePixelRatio} · ${count} panels (${columns}×${rows}) · preset ${preset} · mode ${mode} · ${seconds} s`,
     `renderer ${after.backend} · lenses ${Object.entries(kinds)
       .map(([k, v]) => `${v} ${k}`)
       .join(', ')}`,
