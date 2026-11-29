@@ -214,6 +214,25 @@ import { GlassMenu, GlassSlider, GlassSwitch } from 'oneglass/react';
 />
 ```
 
+They work with forms and assistive technology: give a switch or slider a `name` and it submits with its form (the switch keeps a hidden checkbox in step and fires `input` and `change` on it), and both take `aria-describedby`. Menu items take an `icon` and can be `disabled`; disabled items are skipped by the arrow keys and by press-and-drag. A menu can be controlled with `open` and `onOpenChange`.
+
+```tsx
+<form action="/settings">
+  <GlassSwitch label="Email me" name="email" defaultChecked />
+  <GlassSlider label="Volume" name="volume" defaultValue={40} />
+</form>
+
+<GlassMenu
+  label="Sort"
+  open={open}
+  onOpenChange={setOpen}
+  items={[
+    { label: 'Newest', icon: <CheckIcon />, onSelect: () => sortBy('new') },
+    { label: 'Most viewed', disabled: true },
+  ]}
+/>
+```
+
 Restyle them with custom properties:
 
 | Property | Default (light / dark) |
@@ -227,7 +246,7 @@ Restyle them with custom properties:
 | `--lg-highlight` | menu row highlight |
 | `--lg-menu-width` | `264px` |
 
-Without React, `bindSwitch`, `bindSlider` and `bindMenu` attach the same behaviour to your own markup.
+Without React, `bindSwitch`, `bindSlider` and `bindMenu` attach the same behaviour to your own markup. `bindSwitch` takes a `field` option (a checkbox, or a getter for one) for forms; `bindMenu` returns `set(open)` and an `open` getter, and skips items that are `disabled` or `aria-disabled="true"`.
 
 ### Tab bar
 
@@ -321,9 +340,9 @@ A scroll container for glass to follow ([guide](#scroll-containers)). Takes `as`
 
 | Component | Props |
 | --- | --- |
-| `GlassSwitch` | `label` (accessible name), `checked` + `onChange` or `defaultChecked`, `id`, `className`, `disabled` |
-| `GlassSlider` | `label`, `value` + `onChange` or `defaultValue` (50), `min` (0), `max` (100), `step` (1), `id`, `className` (sets the width; default 200 px), `disabled` |
-| `GlassMenu` | `label` (button content), `aria-label` (when `label` isn't text), `items: { label, href?, onSelect?, separator? }[]`, `onOpenChange`, `preset` (default `liquid`), `material`, `className` |
+| `GlassSwitch` | `label` (accessible name), `checked` + `onChange` or `defaultChecked`, `name` and `value` (default `on`) for forms, `aria-describedby`, `id`, `className`, `disabled` |
+| `GlassSlider` | `label`, `value` + `onChange` or `defaultValue` (50), `min` (0), `max` (100), `step` (1), `name`, `aria-describedby`, `id`, `className` (sets the width; default 200 px), `disabled` |
+| `GlassMenu` | `label` (button content), `aria-label` (when `label` isn't text), `items: { label, href?, onSelect?, separator?, disabled?, icon? }[]`, `open` + `onOpenChange` or uncontrolled, `preset` (default `liquid`), `material`, `className` |
 
 The switch is a `role="switch"` button with a 10 px larger hit area. The slider is a native `input type="range"`. The menu panel opens in the browser's top layer (the `popover` attribute), so an `overflow: hidden` container can't clip it; arrow keys, Home and End move between items and Escape closes.
 
@@ -485,7 +504,7 @@ Defaults apply where neither the preset nor your material sets a value. Ranges a
 The engine repaints the page from the DOM. It reads:
 
 - text, at the browser's own measured positions;
-- solid colours and linear, radial and repeating gradients (with `background-size`);
+- solid colours and linear, radial and repeating gradients, including layered patterns sized, positioned and repeated with `background-size`, `-position` and `-repeat`;
 - borders and per-corner elliptical radii;
 - opacity;
 - `<img>` images from the same origin, or served with CORS;
@@ -495,7 +514,6 @@ It leaves out:
 
 - pseudo-elements (`::before`, `::after`): use a real element for decoration you want refracted;
 - box shadows, filters, `conic-gradient` and CSS transforms on the content behind the glass;
-- `background-position` and `background-repeat` on gradient layers (a gradient sized into a corner is drawn across the whole box);
 - background images from URLs, and SVG images;
 - other glass: lenses don't refract each other yet;
 - `position: fixed` elements, in the backdrop of a fixed lens;
@@ -514,6 +532,8 @@ Turn on `inspection` to see exactly what a lens sampled.
 
 WebGL 2 is required for the glass; without it, lenses report `data-glass="unavailable"` and `fallback.css` takes over. Rendering moves to a worker where `OffscreenCanvas` and module workers are available, and runs on the main thread otherwise. Tested in Safari on iOS and macOS, and in Chrome on macOS.
 
+The workers load as separate chunks in webpack (Next.js), Turbopack (Next.js 15.5 production builds) and Vite 6, all checked in Chromium and WebKit. TypeScript resolves `oneglass/react` under every `moduleResolution`, including the `node` setting Next.js writes into new projects.
+
 ## Troubleshooting
 
 **The glass is blank or shows the wrong thing.** Turn on `inspection`. Check [what the glass can see](#what-the-glass-can-see): pseudo-elements and cross-origin images without CORS are the usual causes.
@@ -522,7 +542,7 @@ WebGL 2 is required for the glass; without it, lenses report `data-glass="unavai
 
 **A `position: fixed` element draws as a flowing lens.** An ancestor has a transform, filter, `backdrop-filter`, `contain` or `will-change` that makes it the fixed element's containing block. Move the glass out of it, or pass `fixed`.
 
-**The worker doesn't load.** The engine spawns `new Worker(new URL('./render.worker.js', import.meta.url), { type: 'module' })`, a pattern bundlers recognise (tested with Next.js's webpack build; Turbopack and Vite document support but aren't tested here yet). If your bundler can't, the engine falls back to the main thread; `engine.stats().backend` tells you which you got.
+**The worker doesn't load.** The engine spawns `new Worker(new URL('./render.worker.js', import.meta.url), { type: 'module' })`, a pattern webpack, Turbopack and Vite all bundle (each tested). If your bundler can't, the engine falls back to the main thread; `engine.stats().backend` tells you which you got.
 
 **`next build` fails prerendering `/404` with "&lt;Html&gt; should not be imported".** Your shell sets `NODE_ENV` to something other than `production`. Build with `NODE_ENV=production`.
 

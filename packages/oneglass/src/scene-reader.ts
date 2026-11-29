@@ -349,6 +349,61 @@ function stripeLayer(layer: string, size: number[] | undefined, b: Rect): Painte
     }
   };
 }
+/** A length-percentage as CSS computes it (`10px`, `50%`, `calc(100% - 10px)`), against `span`. */
+function lengthPercentage(value: string | undefined, span: number) {
+  if (!value) return 0;
+  let total = 0;
+  for (const [, sign, number, unit] of value.matchAll(/([+-]?)\s*(-?[\d.]+)(%|px)/g))
+    total += (sign === '-' ? -1 : 1) * (unit === '%' ? (+number / 100) * span : +number);
+  return total;
+}
+interface LayerTiling {
+  /** One tile, in page coordinates: where the layer's image is first drawn. */
+  tile: Rect;
+  repeatX: boolean;
+  repeatY: boolean;
+}
+/**
+ * Where a gradient layer is drawn: `background-size`, `-position` and `-repeat` for layer `i`. A
+ * gradient has no intrinsic size, so `auto`, `cover` and `contain` fill the box.
+ */
+function layerTiling(style: CSSStyleDeclaration, i: number, b: Rect): LayerTiling {
+  const pick = (list: string[]) => list[i % list.length];
+  const size = pick(splitTop(style.backgroundSize || 'auto')).split(/\s+/);
+  const sized = (token: string | undefined, span: number) =>
+    !token || token === 'auto' || token === 'cover' || token === 'contain' ? span : lengthPercentage(token, span);
+  const width = Math.max(0, sized(size[0], b.width)),
+    height = Math.max(0, sized(size[1], b.height));
+  const x = lengthPercentage(pick(splitTop(style.backgroundPositionX || '0%')), b.width - width),
+    y = lengthPercentage(pick(splitTop(style.backgroundPositionY || '0%')), b.height - height);
+  const repeat = pick(splitTop(style.backgroundRepeat || 'repeat')).split(/\s+/);
+  const [rx, ry] =
+    repeat[0] === 'repeat-x'
+      ? ['repeat', 'no-repeat']
+      : repeat[0] === 'repeat-y'
+        ? ['no-repeat', 'repeat']
+        : [repeat[0], repeat[1] ?? repeat[0]];
+  return {
+    tile: { x: b.x + x, y: b.y + y, width, height },
+    // `space` and `round` adjust the spacing or size of repeats; drawn as plain repeats.
+    repeatX: rx !== 'no-repeat',
+    repeatY: ry !== 'no-repeat',
+  };
+}
+/** Call `paint` for every tile of a layer that falls in the box. The caller clips to the box. */
+function eachTile({ tile, repeatX, repeatY }: LayerTiling, b: Rect, paint: (rect: Rect) => void) {
+  const { width: w, height: h } = tile;
+  if (w < 0.5 || h < 0.5) return;
+  const x0 = repeatX ? tile.x - Math.ceil((tile.x - b.x) / w) * w : tile.x,
+    y0 = repeatY ? tile.y - Math.ceil((tile.y - b.y) / h) * h : tile.y;
+  const x1 = repeatX ? b.x + b.width : x0 + w,
+    y1 = repeatY ? b.y + b.height : y0 + h;
+  // Tiny tiles over a large box: past this many, the layer is drawn once rather than stall a frame.
+  if (((x1 - x0) / w) * ((y1 - y0) / h) > 4096) return paint(tile);
+  for (let y = y0; y < y1; y += h)
+    for (let x = x0; x < x1; x += w)
+      if (x + w > b.x && y + h > b.y && x < b.x + b.width && y < b.y + b.height) paint({ x, y, width: w, height: h });
+}
 function imagePainter(style: CSSStyleDeclaration, b: Rect): Painter | undefined {
   const image = style.backgroundImage;
   if (!image || image === 'none') return;
@@ -356,7 +411,11 @@ function imagePainter(style: CSSStyleDeclaration, b: Rect): Painter | undefined 
   const sizes = splitTop(style.backgroundSize).map((s) => s.split(/\s+/).map(parseFloat));
   const painters: Painter[] = [];
   layers.forEach((layer, i) => {
-    const stripe = stripeLayer(layer, sizes[i] ?? sizes[0], b);
+    const tiling = layerTiling(style, i, b);
+    const whole =
+      tiling.tile.x === b.x && tiling.tile.y === b.y && tiling.tile.width === b.width && tiling.tile.height === b.height;
+    // The ruled-pattern fast path tiles from the box's origin.
+    const stripe = tiling.tile.x === b.x && tiling.tile.y === b.y ? stripeLayer(layer, sizes[i] ?? sizes[0], b) : undefined;
     if (stripe) {
       painters.push(stripe);
       return;
@@ -364,10 +423,14 @@ function imagePainter(style: CSSStyleDeclaration, b: Rect): Painter | undefined 
     const m = /^(repeating-)?(linear|radial)-gradient\(([\s\S]*)\)$/.exec(layer);
     if (!m) return;
     const [, repeating, type, inner] = m;
+    const paint = (rect: Rect) => (ctx: PaintContext) => {
+      if (type === 'linear') linearGradient(ctx, inner, rect, !!repeating);
+      else radialGradient(ctx, inner, rect, !!repeating);
+    };
     painters.push((ctx) => {
       try {
-        if (type === 'linear') linearGradient(ctx, inner, b, !!repeating);
-        else radialGradient(ctx, inner, b, !!repeating);
+        if (whole) paint(b)(ctx);
+        else eachTile(tiling, b, (rect) => paint(rect)(ctx));
       } catch {
         /* An unparseable color stops this layer only. */
       }

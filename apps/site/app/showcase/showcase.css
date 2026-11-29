@@ -1203,7 +1203,7 @@ html:has(.sc[data-theme='dark']) {
 }
 .see-gradient,
 .see-border,
-.see-layers,
+.see-pattern,
 .see-shadow,
 .see-conic {
   width: 76%;
@@ -1219,12 +1219,12 @@ html:has(.sc[data-theme='dark']) {
   border: 4px solid var(--accent);
   border-radius: 30px 6px 30px 6px;
 }
-.see-layers {
+.see-pattern {
+  /* A dot grid, and a sun pinned to the top-right corner that must not repeat. */
   background:
-    radial-gradient(circle at 30% 50%, rgb(255 80 80 / 0.6) 0 26px, transparent 27px),
-    radial-gradient(circle at 55% 50%, rgb(60 140 255 / 0.6) 0 26px, transparent 27px),
-    radial-gradient(circle at 80% 50%, rgb(40 200 120 / 0.6) 0 26px, transparent 27px);
-  opacity: 0.9;
+    radial-gradient(circle, #ffc53d 0 14px, transparent 15px) right 10px top 8px / 36px 36px no-repeat,
+    radial-gradient(circle, var(--accent) 0 3px, transparent 3.5px) center / 14px 14px,
+    var(--surface);
 }
 .see-pseudo {
   position: relative;

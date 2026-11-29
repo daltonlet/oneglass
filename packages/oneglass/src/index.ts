@@ -29,7 +29,7 @@ export {
   type PresetName,
 } from './material';
 export { createTabBar, tabIcons, type TabBarOptions, type TabBarUpdate, type TabItem } from './tab-bar';
-export { bindMenu, bindSlider, bindSwitch, thumbHeld, thumbRest, type MenuOptions, type ThumbOptions } from './controls';
+export { bindMenu, bindSlider, bindSwitch, thumbHeld, thumbRest, type MenuOptions, type SwitchOptions, type ThumbOptions } from './controls';
 export type { ScrollSource } from './scroll-source';
 export {
   Spring,

@@ -16,7 +16,7 @@ export function Components() {
       <div className="parts">
         <Part
           name="GlassSwitch"
-          note="Tap, drag across, or press Space. Controlled or uncontrolled."
+          note="Tap, drag across, or press Space. Give it a name and it submits with forms."
           demo={<Switches />}
           code={`<GlassSwitch
   label="Notifications"
@@ -36,7 +36,7 @@ export function Components() {
         />
         <Part
           name="GlassMenu"
-          note="Opens in the top layer, so no container clips it. Click, or press and drag to an item."
+          note="Opens in the top layer, so no container clips it. Click, or press and drag to an item. Items take icons and can be disabled."
           demo={<Menu />}
           art
           code={`<GlassMenu
@@ -114,11 +114,11 @@ function Switches() {
     <div className="settings">
       <div className="setting">
         <span>Notifications</span>
-        <GlassSwitch label="Notifications" checked={on} onChange={setOn} />
+        <GlassSwitch label="Notifications" name="notifications" checked={on} onChange={setOn} />
       </div>
       <div className="setting">
         <span>Reduce motion</span>
-        <GlassSwitch label="Reduce motion" />
+        <GlassSwitch label="Reduce motion" name="reduce-motion" />
       </div>
     </div>
   );
@@ -145,10 +145,23 @@ function Menu() {
     <GlassMenu
       label={`Sort: ${sort}`}
       items={[
-        ...sorts.map((label) => ({ label, onSelect: () => setSort(label) })),
+        ...sorts.map((label) => ({
+          label,
+          icon: label === sort ? <Check /> : undefined,
+          onSelect: () => setSort(label),
+        })),
+        { label: 'Recently viewed', disabled: true },
         { label: 'Get started', href: '#start', separator: true },
       ]}
     />
+  );
+}
+
+function Check() {
+  return (
+    <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+      <path d="M4.5 10.5l3.5 3.5 7.5-8" />
+    </svg>
   );
 }
 

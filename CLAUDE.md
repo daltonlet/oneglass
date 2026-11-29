@@ -72,8 +72,9 @@ reference/               Rida's and Aave's original bundles, for comparison only
     - The scroll lead is clamped so it never cancels overscroll.
   - **Shared-backend lens** (`backend.ts`, `render.worker.ts`): every other lens (cards, buttons, control thumbs). It redraws when it or its backdrop changes, and only while on screen.
 - **Scene reader** (`scene-reader.ts`): walks the DOM into a display list, which is rasterised into tiles.
-  - It reads text at browser-measured positions, solid and linear/radial/repeating gradients (with `background-size`), borders, per-corner radii, opacity, same-origin images, and *registered* canvas and video (`scene.registerSource`).
-  - It skips `[data-glass-exclude]`, other lenses (`[data-glass-lens]`), pseudo-elements, shadows, transforms, filters, `conic-gradient`, URL backgrounds, `background-position`/`-repeat` on gradients, and closed `<details>` content.
+  - It reads text at browser-measured positions, solid and linear/radial/repeating gradients, borders, per-corner radii, opacity, same-origin images, and *registered* canvas and video (`scene.registerSource`).
+  - Gradient layers follow `background-size`, `background-position-x/-y` (computed length-percentages, `calc()` included) and `background-repeat` (`space`/`round` drawn as `repeat`): `layerTiling` and `eachTile` paint the layer once per tile, capped at 4096 tiles (past that, drawn once). The ruled-stripe fast path still handles stripes that tile from the box's origin.
+  - It skips `[data-glass-exclude]`, other lenses (`[data-glass-lens]`), pseudo-elements, shadows, transforms, filters, `conic-gradient`, URL backgrounds, and closed `<details>` content.
   - For fixed lenses it skips fixed elements other than the root.
   - The ground (fill behind everything) is the nearest opaque background up the tree.
   - Gradient stops to `transparent` take their neighbours' colour at zero alpha, as CSS's premultiplied interpolation does.
@@ -90,7 +91,7 @@ reference/               Rida's and Aave's original bundles, for comparison only
   - `Spring` (Rida's ζ/response model, closed form), `liftMachine` (`tabLift`, `switchLift`), `deform` (velocity squash), `rubberBand`, `softLimit`, `animator`.
   - `scrollKeepalive(scroller?)`: a scroll-driven animation that keeps WebKit delivering fresh offsets. It is per scroller, using a named `scroll-timeline` for element scrollers.
   - `touchDisplayBoost` keeps ProMotion at full rate while touching; `refreshBoost` likewise.
-- **Controls** (`controls.ts`, `controls.css`): `bindSwitch`, `bindSlider`, `bindMenu` and `thumbRest`/`thumbHeld`. `tab-bar.ts` holds `createTabBar`: a fixed layered lens, a transparent native scroll-snap controller for touch, and glyphs rasterised to an RG texture. `bar.update(next)` changes items, label, materials, colours and `onChange` in place (only `overflow` needs a new bar). Defaults: bar `{ preset: 'liquid' }`, lens `{ preset: 'magnifier' }`, ink from the host's CSS `color`, selected ink from `accent-color`, platter by scheme; colours re-read through the lens's `onScheme`.
+- **Controls** (`controls.ts`, `controls.css`): `bindSwitch` (option `field`: a checkbox or getter kept in step for forms), `bindSlider`, `bindMenu` (`set(open)`, `open`; skips `disabled` / `aria-disabled` items) and `thumbRest`/`thumbHeld`. `tab-bar.ts` holds `createTabBar`: a fixed layered lens, a transparent native scroll-snap controller for touch, and glyphs rasterised to an RG texture. `bar.update(next)` changes items, label, materials, colours and `onChange` in place (only `overflow` needs a new bar). Defaults: bar `{ preset: 'liquid' }`, lens `{ preset: 'magnifier' }`, ink from the host's CSS `color`, selected ink from `accent-color`, platter by scheme; colours re-read through the lens's `onScheme`.
 - `frame-meter.ts`: per-lens frame counting on the sampler clock. A skip counts only when the page had a device or output pixel to move.
 
 ### React (`src/react`)
@@ -191,17 +192,21 @@ reference/               Rida's and Aave's original bundles, for comparison only
 - Prettier on older engine files (`index.ts`, `material.ts`) reformats far more than you touched, because they weren't Prettier-clean. Format only new or touched files, and keep compact material objects under `// prettier-ignore`.
 - A grid column containing a code sample needs `minmax(0, 1fr)`, or it widens the page on phones and pushes fixed bars off-screen.
 - Transforms are fine on a lens host (the bounds include them), but not on an ancestor of a fixed lens; that turns off the fixed path.
+- **Testing the package in another app:** install an `npm pack` tarball, not a `file:` link. A link resolves `react` from this repo's `node_modules`, giving two Reacts ("Invalid hook call"). Next writes `moduleResolution: "node"` into new tsconfigs, which ignores `exports`; `typesVersions` and top-level `types`/`main` in package.json cover it.
+- WebKit refuses some ports outright (4190, the ManageSieve port, among them: "Not allowed to use restricted network port"). Pick another if a WebKit test loads a blank page.
+- `tsup --watch` rebuilds only when TypeScript changes, so edits to `controls.css` or `fallback.css` don't reach `dist/` until a full build (or copy them by hand).
+- Element refs passed to engine bindings from React should be getters (`() => ref.current`), as `lens` and `field` are: a ref read once in a layout effect was `null` for a sibling element under Strict Mode in Next's dev build.
 
 ## To do
 
 - [ ] **Draggable lenses.** Dragging a lens that moves with the page lags badly: every move re-reads geometry and redraws through the shared backend. Removed from the showcase and sandbox until it is optimised; the engine fixtures in `/studies` and the vanilla playground still have one, and the compositor test drives it. Likely direction: move the lens on the compositor with a transform and resample from resident tiles, as fixed lenses do.
-- [ ] **Scene reader: `background-position` / `background-repeat`.** A gradient layer sized and positioned into part of an element is drawn across the whole box.
+- [x] **Scene reader: `background-position` / `background-repeat`.** Done; the showcase's "Patterns" tile checks it.
 - [ ] **Scene reader: pseudo-elements, box shadows, transforms, filters, `conic-gradient`, URL background images.**
 - [ ] **Glass over glass.** Lenses don't refract each other.
 - [x] **`prefers-reduced-transparency`.** Glass turns nearly opaque (engine option `reducedTransparency`). Not yet checked on a device with the setting on.
 - [ ] **iOS top bounce.** Invisible to the page; Rida's rubber-band model (coefficient 0.55, spring response 0.4 s) isn't built.
 - [ ] **Touch assist in element scrollers.** On an iPhone the touch estimate ran 6.5 px from reads in `?scroller` mode; compare with page mode and tune if it's worse.
 - [ ] **Controls on device.** The rebuilt switch, slider and menu were checked in the iOS Simulator only. Confirm feel and frame rate on a phone; the switch still uses pointer events, while Rida gives it a native scroll controller.
-- [ ] **Bundlers.** Worker loading is tested with Next.js's webpack build only; check Turbopack and Vite.
+- [x] **Bundlers.** Workers load from webpack (Next dev), Turbopack (`next build --turbopack`, Next 15.5) and Vite 6 builds, in Chromium and WebKit, installed from an `npm pack` tarball. Turbopack dev (`next dev --turbopack`) isn't checked yet.
 - [ ] **Review simple-liquid-glass.** Read [its source](https://github.com/lucaperullo/simple-liquid-glass) for performance techniques the engine could adopt (rendering, update scheduling, how it avoids redraws), and measure against ours before adopting anything. Ignore its visual and motion choices.
 - [ ] **Release.** Choose a license, add one to `packages/oneglass/package.json`, and publish `oneglass` to npm. The package README links images at `../../docs/images/`; check that npm resolves them through `repository.directory`, or switch to absolute raw GitHub URLs on `main`.

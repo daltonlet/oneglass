@@ -113,7 +113,12 @@ const seen: { label: string; ok: boolean; note: string; content: ReactNode }[] =
     note: 'Per-corner and elliptical radii.',
     content: <span className="see-border" />,
   },
-  { label: 'Opacity', ok: true, note: 'Overlapping translucent layers.', content: <span className="see-layers" /> },
+  {
+    label: 'Patterns',
+    ok: true,
+    note: 'Sized, positioned and repeated gradient layers.',
+    content: <span className="see-pattern" />,
+  },
   {
     label: '::before and ::after',
     ok: false,

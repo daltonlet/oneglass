@@ -230,6 +230,21 @@
 .lg-menu-item[data-active] {
   background: var(--lg-highlight, light-dark(rgb(0 0 0 / 0.11), rgb(255 255 255 / 0.12)));
 }
+.lg-menu-item:disabled,
+.lg-menu-item[aria-disabled='true'] {
+  opacity: 0.38;
+  background: transparent;
+  cursor: default;
+}
+.lg-menu-item-icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+/* Once any item has an icon, the others keep its column so the labels line up (as iOS does). */
+.lg-menu-content:has(.lg-menu-item-icon) .lg-menu-item:not(:has(.lg-menu-item-icon)) {
+  padding-left: 50px;
+}
 .lg-menu-separator {
   height: 1px;
   margin: 10px 14px;

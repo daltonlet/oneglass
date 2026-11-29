@@ -77,6 +77,8 @@ with sync_playwright() as playwright:
             assert switch.get_attribute('aria-checked') == 'true'
             switch.click()
             page.wait_for_function("document.querySelector('[aria-label=\"Notifications\"]').getAttribute('aria-checked')==='false'")
+            # A named switch keeps its form checkbox in step.
+            page.wait_for_function("document.querySelector('input[name=notifications]').checked===false")
             page.get_by_role('button', name='Sort: Newest').click()
             page.get_by_role('button', name='Oldest').click()
             page.wait_for_selector('text=Sort: Oldest')

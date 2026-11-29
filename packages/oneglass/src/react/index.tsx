@@ -417,6 +417,14 @@ export interface GlassSwitchProps {
   defaultChecked?: boolean;
   /** Called with the new state when the user toggles it (tap, drag, Space or Enter). */
   onChange?: (checked: boolean) => void;
+  /** Submit with forms under this name: a hidden checkbox follows the switch. */
+  name?: string;
+  /**
+   * The value submitted when on, with `name`.
+   * @default 'on'
+   */
+  value?: string;
+  'aria-describedby'?: string;
   className?: string;
   id?: string;
   disabled?: boolean;
@@ -435,11 +443,15 @@ export function GlassSwitch({
   checked,
   defaultChecked = false,
   onChange,
+  name,
+  value,
+  'aria-describedby': describedBy,
   className,
   id,
   disabled,
 }: GlassSwitchProps) {
   const button = useRef<HTMLButtonElement>(null),
+    field = useRef<HTMLInputElement>(null),
     thumb = useRef<HTMLSpanElement>(null),
     lens = useRef<Lens | null>(null),
     control = useRef<ReturnType<typeof bindSwitch> | null>(null),
@@ -449,6 +461,7 @@ export function GlassSwitch({
   useClientLayoutEffect(() => {
     const bound = bindSwitch(button.current!, thumb.current!, initial.current, (v) => change.current?.(v), {
       lens: () => lens.current,
+      field: () => field.current,
     });
     control.current = bound;
     return () => {
@@ -460,20 +473,36 @@ export function GlassSwitch({
     if (checked !== undefined) control.current?.set(checked);
   }, [checked]);
   return (
-    <button
-      id={id}
-      className={className ? `lg-switch ${className}` : 'lg-switch'}
-      type="button"
-      role="switch"
-      aria-label={label}
-      aria-checked={initial.current}
-      disabled={disabled}
-      ref={button}
-    >
-      <span data-glass-exclude className="lg-switch-thumb" ref={thumb}>
-        <Glass as="span" className="lg-thumb-surface" material={thumbRest} lensRef={lens} />
-      </span>
-    </button>
+    <>
+      <button
+        id={id}
+        className={className ? `lg-switch ${className}` : 'lg-switch'}
+        type="button"
+        role="switch"
+        aria-label={label}
+        aria-checked={initial.current}
+        aria-describedby={describedBy}
+        disabled={disabled}
+        ref={button}
+      >
+        <span data-glass-exclude className="lg-switch-thumb" ref={thumb}>
+          <Glass as="span" className="lg-thumb-surface" material={thumbRest} lensRef={lens} />
+        </span>
+      </button>
+      {name && (
+        <input
+          ref={field}
+          type="checkbox"
+          name={name}
+          value={value}
+          defaultChecked={initial.current}
+          disabled={disabled}
+          hidden
+          tabIndex={-1}
+          aria-hidden="true"
+        />
+      )}
+    </>
   );
 }
 
@@ -496,6 +525,9 @@ export interface GlassSliderProps {
   defaultValue?: number;
   /** Called with the new value as the user drags or uses the keyboard. */
   onChange?: (value: number) => void;
+  /** Submit with forms under this name. */
+  name?: string;
+  'aria-describedby'?: string;
   /** Sets the width (the default is 200 px) and any other layout. */
   className?: string;
   id?: string;
@@ -519,6 +551,8 @@ export function GlassSlider({
   value,
   defaultValue = 50,
   onChange,
+  name,
+  'aria-describedby': describedBy,
   className,
   id,
   disabled,
@@ -553,7 +587,9 @@ export function GlassSlider({
         ref={input}
         id={id}
         type="range"
+        name={name}
         aria-label={label}
+        aria-describedby={describedBy}
         min={min}
         max={max}
         step={step}
@@ -574,6 +610,10 @@ export interface GlassMenuItem {
   onSelect?: () => void;
   /** Draw a separator line above this item. */
   separator?: boolean;
+  /** Shown but not pickable. */
+  disabled?: boolean;
+  /** An icon before the label: any element, sized 20 × 20 by `.lg-menu-item-icon`. */
+  icon?: ReactNode;
 }
 
 /** Props for `GlassMenu`. */
@@ -583,10 +623,13 @@ export interface GlassMenuProps {
   /** Accessible name for the button and panel, when `label` isn't plain text. */
   'aria-label'?: string;
   items: GlassMenuItem[];
+  /** Controlled open state. Pair with `onOpenChange`; omit to let the menu open itself. */
+  open?: boolean;
   /** Called when the menu opens or closes. */
   onOpenChange?: (open: boolean) => void;
   /**
-   * Glass for the button and the panel. `liquid` (light) or `liquidDark` read best.
+   * Glass for the button and the panel. `liquid` (which follows the page's color scheme) reads
+   * best.
    * @default 'liquid'
    */
   preset?: PresetName;
@@ -611,6 +654,7 @@ export function GlassMenu({
   label,
   'aria-label': ariaLabel,
   items,
+  open,
   onOpenChange,
   preset = 'liquid',
   material,
@@ -619,14 +663,22 @@ export function GlassMenu({
   const id = useId(),
     button = useRef<HTMLButtonElement>(null),
     panel = useRef<HTMLElement>(null),
+    control = useRef<ReturnType<typeof bindMenu> | null>(null),
     change = useRef(onOpenChange),
     latest = useRef(items);
   change.current = onOpenChange;
   latest.current = items;
   useClientLayoutEffect(() => {
-    const control = bindMenu(button.current!, panel.current!, { onOpenChange: (open) => change.current?.(open) });
-    return control.dispose;
+    const bound = bindMenu(button.current!, panel.current!, { onOpenChange: (next) => change.current?.(next) });
+    control.current = bound;
+    return () => {
+      bound.dispose();
+      control.current = null;
+    };
   }, []);
+  useClientLayoutEffect(() => {
+    if (open !== undefined && control.current && control.current.open !== open) control.current.set(open);
+  }, [open]);
   const name = ariaLabel ?? (typeof label === 'string' ? label : undefined);
   return (
     <div className={className ? `lg-menu ${className}` : 'lg-menu'}>
@@ -641,11 +693,24 @@ export function GlassMenu({
             <Fragment key={`${item.label}-${i}`}>
               {item.separator && <hr className="lg-menu-separator" />}
               {item.href ? (
-                <a className="lg-menu-item" href={item.href} onClick={() => latest.current[i]?.onSelect?.()}>
+                // A disabled link loses its href, so it can't be focused or followed.
+                <a
+                  className="lg-menu-item"
+                  href={item.disabled ? undefined : item.href}
+                  aria-disabled={item.disabled || undefined}
+                  onClick={() => latest.current[i]?.onSelect?.()}
+                >
+                  {item.icon && <span className="lg-menu-item-icon">{item.icon}</span>}
                   {item.label}
                 </a>
               ) : (
-                <button type="button" className="lg-menu-item" onClick={() => latest.current[i]?.onSelect?.()}>
+                <button
+                  type="button"
+                  className="lg-menu-item"
+                  disabled={item.disabled}
+                  onClick={() => latest.current[i]?.onSelect?.()}
+                >
+                  {item.icon && <span className="lg-menu-item-icon">{item.icon}</span>}
                   {item.label}
                 </button>
               )}
