@@ -8,13 +8,33 @@
  * <Glass preset="liquid" material={{ radius: 999, blur: 6, tint: 0.2, tintColor: '#ffd6e8' }} />
  */
 export interface GlassMaterial {
+  // ---- Starting point ----
+
+  /**
+   * A named starting material from `presets`; every other field here overrides its values.
+   *
+   * `liquid` (iOS glass; turns into `liquidDark` where the page's `color-scheme` is dark) ·
+   * `liquidDark` · `clear` · `magnifier` · `aaveSwitch` · `aaveDome` · `studio` · `frosted` ·
+   * `smoked` · `bubble` · `crystal`.
+   * @example { preset: 'liquid', blur: 6 }
+   */
+  preset?: PresetName;
+  /**
+   * Which variant of a preset with light and dark versions to use. `auto` follows the element's
+   * CSS `color-scheme` (and the system setting where the page allows both), so `liquid` becomes
+   * `liquidDark` on dark pages. `light` and `dark` pin one.
+   * @default 'auto'
+   */
+  scheme?: 'auto' | 'light' | 'dark';
+
   // ---- Shape ----
 
   /**
-   * Corner radius of the glass, in CSS px. Match the element's CSS `border-radius`; the glass takes
-   * its shape from this value, not from CSS. A value above half the short side makes a pill or
-   * circle, so `999` works for both.
-   * @default 24
+   * Corner radius of the glass, in CSS px. Left unset, it follows the element's CSS
+   * `border-radius` (the largest corner, percentages resolved), so a pill styled with
+   * `border-radius: 999px` gets pill-shaped glass with nothing more to set. Set it to give the glass
+   * a different shape from the box. A value above half the short side makes a pill or circle.
+   * @default the element's border-radius
    * @range 0–200
    */
   radius?: number;
@@ -217,7 +237,7 @@ export interface GlassMaterial {
 }
 
 export interface ParameterSpec {
-  key: keyof GlassMaterial;
+  key: Numeric;
   label: string;
   group: 'Shape' | 'Refraction' | 'Frost' | 'Tone' | 'Light';
   default: number;
@@ -231,7 +251,7 @@ export interface ParameterSpec {
 }
 
 const spec = (
-  key: keyof GlassMaterial,
+  key: Numeric,
   label: string,
   group: ParameterSpec['group'],
   value: number,
@@ -271,7 +291,7 @@ export const parameters: ParameterSpec[] = [
   spec('adaptive', 'Adaptive', 'Light', 0, [0, 1, 0.01], [0, 1]),
 ];
 
-type Numeric = Exclude<keyof GlassMaterial, 'inspection' | 'tintColor'>;
+type Numeric = Exclude<keyof GlassMaterial, 'inspection' | 'tintColor' | 'preset' | 'scheme'>;
 export type ResolvedMaterial = { [K in Numeric]: number } & {
   inspection: boolean;
   tintColor: string;
@@ -319,8 +339,12 @@ const hex = (rgb: [number, number, number]) =>
  * nearer end. A control can morph from its resting material to its held one as it lifts.
  */
 export function mixMaterial(from: GlassMaterial, to: GlassMaterial, t: number): GlassMaterial {
+  // Presets expand to their values (light variants); unset radius stays unset at both ends.
+  from = { ...presetFor(from, false)?.material, ...from, preset: undefined };
+  to = { ...presetFor(to, false)?.material, ...to, preset: undefined };
   const out: GlassMaterial = {};
   for (const p of parameters) {
+    if (p.key === 'radius' && from.radius === undefined && to.radius === undefined) continue;
     const a = (from[p.key] as number | undefined) ?? p.default,
       b = (to[p.key] as number | undefined) ?? p.default;
     // magnifyY 0 means "follow magnify"; interpolate what each end actually shows.
@@ -369,8 +393,25 @@ export interface GlassPreset {
   /** What the preset looks like and where it comes from. */
   description: string;
   /** Parameters that differ from the defaults. Presets leave `radius` to the element. */
-  material: Omit<GlassMaterial, 'radius'>;
+  material: Omit<GlassMaterial, 'radius' | 'preset' | 'scheme'>;
+  /** The preset to use instead where the color scheme is dark (`scheme: 'auto'` or `'dark'`). */
+  dark?: PresetName;
+  /** The preset to use instead when `scheme: 'light'` pins a light look. */
+  light?: PresetName;
 }
+/** The name of a preset in `presets`. */
+export type PresetName =
+  | 'liquid'
+  | 'liquidDark'
+  | 'clear'
+  | 'magnifier'
+  | 'aaveSwitch'
+  | 'aaveDome'
+  | 'studio'
+  | 'frosted'
+  | 'smoked'
+  | 'bubble'
+  | 'crystal';
 /**
  * Named glass types. Pass a name as a lens's `preset`, or spread one into a material and override
  * freely: `attachLens(el, { ...presets.liquid.material, radius: 999 })`. Displacements are tuned
@@ -378,7 +419,7 @@ export interface GlassPreset {
  *
  * | Name | Look |
  * | --- | --- |
- * | `liquid` | iOS regular glass, light: rolled rim, heavy frost, milky. Legible over anything. |
+ * | `liquid` | iOS regular glass: rolled rim, heavy frost, milky. Turns dark with the page's color scheme. |
  * | `liquidDark` | iOS regular glass, dark. |
  * | `clear` | Untinted, unfrosted, light inward rim. |
  * | `magnifier` | 1.107× magnification, wide rim that hugs the edge. |
@@ -391,11 +432,12 @@ export interface GlassPreset {
  * | `crystal` | Thick cut crystal: deep fold, wide dispersion, corner glow. |
  */
 export const presets = {
-  /** Liquid · light: Rida's fit of iOS regular glass in light mode: inward rolled rim, frost σ10, milky tone (black → 151, white → 253). */
+  /** Liquid: Rida's fit of iOS regular glass: inward rolled rim, frost σ10, milky tone (black → 151, white → 253). Becomes `liquidDark` where the color scheme is dark. */
   liquid: {
-    label: 'Liquid · light',
+    label: 'Liquid',
+    dark: 'liquidDark',
     description:
-      "Rida's fit of iOS regular glass in light mode: inward rolled rim, frost σ10, milky tone (black → 151, white → 253).",
+      "Rida's fit of iOS regular glass: inward rolled rim, frost σ10, milky tone (black → 151, white → 253). Becomes Liquid · dark where the page's color-scheme is dark.",
     material: {
       refraction: -15, bevel: 15, curvature: 2.5, dispersion: 0, blur: 10, frostGamma: 1.4,
       lift: 0.592, gain: 0.4, curve: 0, saturation: 0.9, tint: 0,
@@ -406,6 +448,7 @@ export const presets = {
   /** Liquid · dark: Rida's dark-mode fit: L' = 0.157 + 0.85L − 0.34L², saturation 1.2, frost averaged in gamma 0.8. */
   liquidDark: {
     label: 'Liquid · dark',
+    light: 'liquid',
     description: "Rida's dark-mode fit: L' = 0.157 + 0.85L − 0.34L², saturation 1.2, frost averaged in gamma 0.8.",
     material: {
       refraction: -15, bevel: 15, curvature: 2.5, dispersion: 0, blur: 10, frostGamma: 0.8,
@@ -512,12 +555,47 @@ export const presets = {
       glow: 0.3, glowSpread: 0.45, adaptive: 0.5,
     },
   },
-} satisfies Record<string, GlassPreset>;
+} satisfies Record<PresetName, GlassPreset>;
 
-/** The name of a preset in `presets`. */
-export type PresetName = keyof typeof presets;
 /** Every preset name, in display order. */
 export const presetNames = Object.keys(presets) as PresetName[];
 /** Whether a string, for example from a URL, names a preset. */
 export const isPresetName = (name: string | null | undefined): name is PresetName =>
   name != null && Object.prototype.hasOwnProperty.call(presets, name);
+
+/** What a lens reads from its element to finish its material. */
+export interface MaterialContext {
+  /** Whether the element's used color scheme is dark. */
+  dark: boolean;
+  /** The element's CSS border-radius in CSS px, for a material that leaves `radius` unset. */
+  radius?: number;
+  /** The user asked for reduced transparency: make the glass nearly opaque. */
+  reduceTransparency?: boolean;
+}
+/** The preset a material starts from, after its light or dark variant is chosen. */
+export function presetFor(material: GlassMaterial, dark: boolean): GlassPreset | undefined {
+  const name = material.preset;
+  if (!isPresetName(name)) return undefined;
+  const preset: GlassPreset = presets[name];
+  const scheme = material.scheme ?? 'auto';
+  const variant = scheme === 'light' ? preset.light : scheme === 'dark' || dark ? preset.dark : undefined;
+  return variant ? presets[variant] : preset;
+}
+/**
+ * Finish a material for an element: its preset (light or dark variant) under its own fields, the
+ * element's border-radius when `radius` is unset, and reduced transparency when asked for.
+ */
+export function resolveMaterial(material: GlassMaterial, context: MaterialContext): ResolvedMaterial {
+  const { preset: _preset, scheme: _scheme, ...own } = material;
+  const merged: GlassMaterial = { ...presetFor(material, context.dark)?.material, ...own };
+  if (merged.radius === undefined && context.radius !== undefined) merged.radius = context.radius;
+  const out = normalize(merged);
+  if (context.reduceTransparency && !out.inspection) {
+    // As iOS does: the material turns nearly opaque, in the scheme's system background.
+    out.blur = Math.max(out.blur, 20);
+    out.tint = Math.max(out.tint, 0.86);
+    out.tintColor = context.dark ? '#1c1c1e' : '#f2f2f7';
+    out.tintRGB = parseColor(out.tintColor);
+  }
+  return out;
+}

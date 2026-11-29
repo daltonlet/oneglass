@@ -1,0 +1,24 @@
+/*
+ * OneGlass fallback: frosted CSS glass wherever the engine isn't drawing yet.
+ *
+ * The engine marks every lens host with `data-glass`: `pending` until its first frame, `live`
+ * while WebGL glass draws, `unavailable` without WebGL 2. These rules cover every state but
+ * `live`, so glass reads as glass before the script loads (render `data-glass="pending"` in your
+ * server markup; `oneglass/react` does) and on browsers that can't run the engine.
+ *
+ * Zero specificity (`:where`), so any rule of yours wins. Tune with:
+ *   --glass-fallback-blur        backdrop blur (default 16px)
+ *   --glass-fallback-background  fill (default translucent white, or near-black when dark)
+ */
+:where([data-glass]:not([data-glass='live'])) {
+  -webkit-backdrop-filter: blur(var(--glass-fallback-blur, 16px)) saturate(1.6);
+  backdrop-filter: blur(var(--glass-fallback-blur, 16px)) saturate(1.6);
+  background-color: var(--glass-fallback-background, light-dark(rgb(255 255 255 / 0.62), rgb(30 30 32 / 0.62)));
+}
+@media (prefers-reduced-transparency: reduce) {
+  :where([data-glass]:not([data-glass='live'])) {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    background-color: var(--glass-fallback-background, light-dark(rgb(242 242 247), rgb(28 28 30)));
+  }
+}

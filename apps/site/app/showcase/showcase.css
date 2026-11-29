@@ -233,6 +233,8 @@ html:has(.sc[data-theme='dark']) {
 
 /* ---- Tab bar ---- */
 .sc-tabs {
+  color: var(--ink);
+  accent-color: var(--accent);
   position: fixed;
   z-index: 50;
   left: 14px;

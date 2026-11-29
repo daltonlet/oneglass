@@ -20,7 +20,6 @@ import {
   bindSlider,
   bindSwitch,
   createTabBar,
-  presets,
   thumbRest,
   type GlassEngine,
   type GlassEngineOptions,
@@ -33,7 +32,7 @@ import {
 } from 'oneglass';
 import { defaultRuntime, GlassRuntime } from './runtime';
 
-export type { GlassEngine, GlassEngineOptions, GlassMaterial, Lens, PresetName } from 'oneglass';
+export type { GlassEngine, GlassEngineOptions, GlassMaterial, Lens, LensState, PresetName } from 'oneglass';
 export { GlassRuntime } from './runtime';
 
 // Layout effects attach lenses before the browser paints; on the server neither kind runs.
@@ -143,19 +142,21 @@ export function useGlassEngine(): GlassEngine | null {
 /** How a lens looks and what it follows. Shared by `Glass`, `useLens` and the controls. */
 export interface LensConfig {
   /**
-   * A named starting material; `material` overrides any of its values.
+   * A named starting material; `material` overrides any of its values. Shorthand for
+   * `material={{ preset }}`.
    *
-   * `liquid` (iOS glass, light, milky; legible anywhere) · `liquidDark` · `clear` (no frost or
-   * tint) · `magnifier` · `aaveSwitch` · `aaveDome` · `studio` · `frosted` · `smoked` (dark, for
-   * light text) · `bubble` · `crystal`. See `presets` for each one's description and values.
+   * `liquid` (iOS glass, milky, legible anywhere; turns into `liquidDark` where the element's
+   * `color-scheme` is dark) · `liquidDark` · `clear` (no frost or tint) · `magnifier` ·
+   * `aaveSwitch` · `aaveDome` · `studio` · `frosted` · `smoked` (dark, for light text) · `bubble` ·
+   * `crystal`. See `presets` for each one's description and values.
    * @example preset="liquid"
    */
   preset?: PresetName;
   /**
    * Material parameters, over the preset when there is one, else over the defaults. Changes
-   * apply in place, so the object needn't be memoized. Set `radius` to match the element's CSS
-   * `border-radius` (`999` for pills and circles).
-   * @example material={{ radius: 999, blur: 6, tint: 0.2 }}
+   * apply in place, so the object needn't be memoized. The glass takes the element's CSS
+   * `border-radius` unless you set `radius`.
+   * @example material={{ blur: 6, tint: 0.2 }}
    */
   material?: GlassMaterial;
   /**
@@ -179,8 +180,9 @@ export interface LensConfig {
   scroller?: RefObject<HTMLElement | null>;
 }
 
-const materialOf = ({ preset, material }: LensConfig): GlassMaterial | undefined =>
-  preset ? { ...presets[preset]?.material, ...material } : material;
+// The material as written; the engine resolves the preset, scheme and radius.
+const materialOf = ({ preset, material }: LensConfig): GlassMaterial =>
+  preset ? { preset, ...material } : (material ?? {});
 
 /**
  * Attach glass to an element you render. Returns a ref to the lens, set while it is attached.
@@ -196,7 +198,7 @@ export function useLens(
   const exposed = useRef(lensRef);
   exposed.current = lensRef;
   const material = materialOf(config);
-  const key = JSON.stringify(material ?? null);
+  const key = JSON.stringify(material);
   const latest = useRef(material);
   latest.current = material;
   const { fixed, overflow } = config;
@@ -221,7 +223,7 @@ export function useLens(
   useClientLayoutEffect(() => {
     if (applied.current === key) return;
     applied.current = key;
-    if (latest.current) lens.current?.update(latest.current);
+    lens.current?.set(latest.current);
   }, [key]);
   return lens;
 }
@@ -275,10 +277,11 @@ export type GlassProps<T extends ElementType = 'div'> = GlassOwnProps<T> &
 
 /**
  * An element with liquid glass behind its content. It renders the same markup on the server and
- * in the browser; the glass attaches after hydration.
+ * in the browser, marked `data-glass="pending"` (see `oneglass/fallback.css`); the glass attaches
+ * after hydration and the engine moves the mark to `live`.
  *
  * ```tsx
- * <Glass as="nav" preset="clear" material={{ radius: 999 }} className="navbar">…</Glass>
+ * <Glass as="nav" preset="liquid" className="navbar">…</Glass>
  * ```
  */
 export const Glass = forwardRef(function Glass(
@@ -295,7 +298,7 @@ export const Glass = forwardRef(function Glass(
     },
     [ref],
   );
-  return <Element ref={setHost} {...rest} />;
+  return <Element data-glass="pending" ref={setHost} {...rest} />;
 }) as <T extends ElementType = 'div'>(props: GlassProps<T> & { ref?: ForwardedRef<HTMLElement> }) => ReactNode;
 
 export type GlassScrollerProps<T extends ElementType = 'div'> = {
@@ -351,10 +354,19 @@ export interface GlassTabBarProps extends Omit<TabBarOptions, 'onChange' | 'sele
 }
 /**
  * A floating tab bar with a lens that lifts and follows the finger between tabs. Position it
- * with CSS (usually `position: fixed` along the bottom). Its items, colors and materials are read
- * when it mounts; `selected` can change afterwards.
+ * with CSS (usually `position: fixed` along the bottom). Items, colours and materials update in
+ * place; ink defaults to the bar's CSS `color` and the glass follows its `color-scheme`.
  */
-export function GlassTabBar({ selected, onChange, id, className, style, scroller, ...options }: GlassTabBarProps) {
+export function GlassTabBar({
+  selected,
+  onChange,
+  id,
+  className,
+  style,
+  scroller,
+  overflow,
+  ...options
+}: GlassTabBarProps) {
   const host = useRef<HTMLElement>(null);
   const scene = useGlassScene(scroller);
   const bar = useRef<ReturnType<typeof createTabBar> | null>(null);
@@ -368,19 +380,28 @@ export function GlassTabBar({ selected, onChange, id, className, style, scroller
     if (!scene || !host.current) return;
     const created = createTabBar(scene, host.current, {
       ...config.current,
+      overflow,
       selected: bar.current?.selected ?? initial.current,
       onChange: (index) => change.current?.(index),
     });
     bar.current = created;
+    applied.current = key;
     return () => {
       created.dispose();
       bar.current = null;
     };
-  }, [scene, key]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scene, overflow]);
+  const applied = useRef(key);
+  useClientLayoutEffect(() => {
+    if (applied.current === key) return;
+    applied.current = key;
+    bar.current?.update(config.current);
+  }, [key]);
   useClientLayoutEffect(() => {
     if (selected !== undefined && bar.current && bar.current.selected !== selected) bar.current.select(selected);
   }, [selected]);
-  return <nav ref={host} id={id} className={className} style={style} />;
+  return <nav data-glass="pending" ref={host} id={id} className={className} style={style} />;
 }
 
 /** Props for `GlassSwitch`. */

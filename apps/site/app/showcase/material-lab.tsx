@@ -56,7 +56,7 @@ export function MaterialLab({
       <div className="lab-stage">
         <Art kind={backdrop} word="Light" />
         <Glass className="lab-lens" style={{ width, height }} preset={preset} material={{ ...material, inspection }} />
-        <Glass className="lab-stage-bar" preset={chrome} material={{ radius: 24 }}>
+        <Glass className="lab-stage-bar" preset={chrome}>
           <Segmented
             label="Backdrop"
             options={backdrops.map((b) => [b.kind, b.label])}

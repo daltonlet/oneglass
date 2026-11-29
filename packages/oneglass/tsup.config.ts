@@ -50,6 +50,7 @@ export default defineConfig([
     esbuildPlugins: [workerUrls],
     async onSuccess() {
       await copyFile('src/controls.css', 'dist/controls.css');
+      await copyFile('src/fallback.css', 'dist/fallback.css');
     },
   },
   {

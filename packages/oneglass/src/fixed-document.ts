@@ -14,7 +14,8 @@ import { chromeElastic } from './scroll-elastic';
 import { elementScroll, pageScroll, type ScrollSource } from './scroll-source';
 import { isPageRoot } from './scene-reader';
 import type { FrameReport } from './frame-meter';
-import { normalize, opticalReach, type GlassMaterial } from './material';
+import { lensMaterial } from './lens-material';
+import { opticalReach, type GlassMaterial } from './material';
 import type { LayerState, Rect, SceneRoot, SourceElement } from './types';
 
 interface Counters {
@@ -143,6 +144,10 @@ export function fixedDocumentLens(
   overflow = 0,
   /** A display list shared with the scene's other fixed lenses. */
   provideList?: (area: Rect) => { list: DisplayList; read: boolean },
+  /** Whether reduced transparency applies now. */
+  reduce: () => boolean = () => false,
+  /** Called when the host's color scheme changes. */
+  onScheme?: (dark: boolean) => void,
 ) {
   const events = new AbortController();
   // The page, or the element whose content scrolls behind this lens.
@@ -166,8 +171,11 @@ export function fixedDocumentLens(
   };
   host.setAttribute('data-glass-lens', '');
   host.setAttribute('data-glass', 'pending');
-  let material = normalize(initial),
-    alive = true;
+  const look = lensMaterial(host, initial, reduce, onScheme);
+  let material = look.current,
+    alive = true,
+    // The host's style may have changed: re-read its radius and color scheme at the next sample.
+    styleDirty = false;
   // Geometry
   let geometryDirty = true,
     bounds: Rect = { x: 0, y: 0, width: 0, height: 0 },
@@ -241,6 +249,7 @@ export function fixedDocumentLens(
       },
       unavailable() {
         setShown(false);
+        host.setAttribute('data-glass', 'unavailable');
       },
       frames(report) {
         frameCounts = report;
@@ -375,6 +384,13 @@ export function fixedDocumentLens(
       if (viewportKey) viewportMoved();
       viewportKey = key;
       geometryDirty = true;
+    }
+    if (styleDirty) {
+      styleDirty = false;
+      if (look.restyle()) {
+        material = look.current;
+        geometryDirty = true;
+      }
     }
     if (geometryDirty) {
       if (overflow) {
@@ -651,6 +667,7 @@ export function fixedDocumentLens(
   function invalidate() {
     revision++;
     geometryDirty = true;
+    styleDirty = true;
     sample();
     schedulePump();
   }
@@ -659,9 +676,13 @@ export function fixedDocumentLens(
     sample();
     sampler.wake();
   }
-  const resize = new ResizeObserver(placement);
+  function restyle() {
+    styleDirty = true;
+    placement();
+  }
+  const resize = new ResizeObserver(restyle);
   resize.observe(host);
-  const position = new MutationObserver(placement);
+  const position = new MutationObserver(restyle);
   for (let el: HTMLElement | null = host; el; el = el.parentElement)
     position.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
   const passive = { signal: events.signal, passive: true };
@@ -702,11 +723,19 @@ export function fixedDocumentLens(
     invalidate,
     handle: {
       update(next: GlassMaterial) {
-        material = normalize({ ...material, ...next });
+        if (!look.update(next)) return;
+        material = look.current;
         geometryDirty = true;
         sample();
       },
-      invalidate: placement,
+      set(next: GlassMaterial) {
+        if (!look.set(next)) return;
+        material = look.current;
+        geometryDirty = true;
+        sample();
+      },
+      invalidate: restyle,
+      scheme: (): 'light' | 'dark' => (look.dark ? 'dark' : 'light'),
       /** Draw a pill, glyphs, and a refracting lens over the glass. Canvas-local CSS pixels. */
       layers(next: Omit<LayerState, 'inset'> | null) {
         layers = next ?? undefined;

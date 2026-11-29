@@ -2,9 +2,18 @@
 
 Liquid glass for the web: a WebGL engine that rebuilds the DOM under a glass element and refracts it, with React bindings. It is to be published as the npm package `oneglass` (the name was free at last check; not yet released). The visual and motion reference throughout is Rida's iOS 26-style web demo (bundles in `reference/rida`). An older engine ported from Aave's site ("aave-glass") was deleted when the repo became this library.
 
+## Sources
+
+The user's inspiration for the library:
+
+- [Building glass for the web](https://aave.com/design/building-glass-for-the-web) (Aave's design write-up). The origin of the `aaveSwitch`/`aaveDome` presets and the old aave-glass port; see `reference/` and `docs/glass-components.md`.
+- [Bypassing iOS Safari's 60 fps limit](https://rida.dev/blog/bypassing-ios-safari-60-fps-limit) (Rida). The source of the ProMotion work: `touchDisplayBoost`, `refreshBoost` and the native scroll controllers in the tab bar.
+- [lucaperullo/simple-liquid-glass](https://github.com/lucaperullo/simple-liquid-glass). Performance-optimised but opinionated, with tacky looks and animations that distract from what it does. Still to review for engine techniques worth adopting (see To do). Take its mechanics, not its aesthetics.
+
 ## Status (update when it changes)
 
-- Everything is on `main`, as of 2026-11-29. Two PRs were merged there:
+- Branch `engine-dx` (not yet a PR, 2026-11-29): the DX pass in the engine (radius from CSS, scheme-following presets, lens states and `fallback.css`, reduced transparency, `TabBar.update`, `Lens.set`). Next on it: rebuild `/showcase` and rewrite both READMEs around the new API.
+- `main` as of 2026-11-29. Two PRs were merged there:
   - daltonlet/dalton-liquid-glass#1 (`scroll-containers`): element-scroller support, and the restructure into this workspace with the new React bindings.
   - daltonlet/dalton-liquid-glass#2 (`react-showcase`): `/showcase` and `/sandbox`, the rebuilt controls, typing and JSDoc, and engine fixes.
 - There are no open PRs, and the repo has no CI. Work on feature branches unless the user says a change can go straight to `main`. Commit, push or open PRs only when the user asks, and end commit messages with the Co-Authored-By line.
@@ -12,6 +21,7 @@ Liquid glass for the web: a WebGL engine that rebuilds the DOM under a glass ele
 
 ## Working with the user
 
+- **Fix things in the engine, not in React.** `oneglass/react` should stay a thin wrapper; every capability must work from `createGlassEngine` for any framework. Developer-facing material (README, showcase) should feel like a polished, ambitious library, even though the engine is deeply technical.
 - They test on an iPhone 17 Pro Max (ProMotion, Safari), macOS Safari and macOS Chrome. On-device numbers come from the `?debug` frame meter in the playground tab bar demo, whose **Copy** button puts a plain-text report (device, user agent, frame and scroll-read stats) on the clipboard; they paste those reports back.
 - Before asking for a device check, verify in the iOS Simulator (iPhone 17 Pro Max, Safari). Use short pulls when testing bounces: long top pulls trigger pull-to-refresh. Simulator frame rates aren't meaningful. The first swipe after a page load is often dropped.
 - They want honest measurement over claims. If a meter or test could be fooling you, check that first (several "regressions" turned out to be meter artifacts).
@@ -50,7 +60,9 @@ reference/               Rida's and Aave's original bundles, for comparison only
 
 ### Engine (`packages/oneglass/src`)
 
-- `createGlassEngine(options)` creates scenes, `engine.createScene({ root })`. A root is the page (`document` or `document.body`) or an element scroller. `scene.attachLens(element, material, { fixed?, overflow? })` returns a `Lens` (`update`, `invalidate`, `dispose`). `engine.stats()`, `engine.tune()` and `engine.measureFrames()` support debugging.
+- `createGlassEngine(options)` creates scenes, `engine.createScene({ root })`. A root is the page (`document` or `document.body`) or an element scroller. `scene.attachLens(element, material, { fixed?, overflow?, onScheme? })` returns a `Lens` (`update` merges, `set` replaces, `invalidate`, `scheme()`, `dispose`). `engine.stats()`, `engine.tune()` and `engine.measureFrames()` support debugging.
+- **Material resolution** (`lens-material.ts`, `host-style.ts`, `resolveMaterial` in `material.ts`), shared by both kinds of lens. A material as written may carry `preset` and `scheme` (`auto` | `light` | `dark`). The lens resolves it against its host's computed style: preset (its `dark` variant where the host's used `color-scheme` is dark; `liquid` → `liquidDark`), then the material's own fields, then `radius` from the host's CSS `border-radius` (largest corner) when unset, then reduced transparency (`prefers-reduced-transparency`, engine option `reducedTransparency`, default true: blur ≥ 20, tint 0.86 toward #f2f2f7 / #1c1c1e). Style is re-read on attach, resize, style/class mutations on ancestors, scene invalidation and media changes, never per frame.
+- **Lens state:** every host carries `data-glass` = `pending` | `live` | `unavailable` (no WebGL 2). `oneglass/fallback.css` styles the non-live states with `backdrop-filter` at zero specificity; React renders `data-glass="pending"` in server markup.
 - **Two kinds of lens.**
   - **Fixed lens** (`fixed-document.ts`, `document-output.ts`, `document-surface.ts`, `document.worker.ts`): glass that stays put while content scrolls beneath it. It is chosen for `position: fixed` hosts with no transformed or filtered ancestor (`isViewportFixed`), or when you pass `{ fixed: true }`.
     - Each fixed lens has its own canvas, transferred to a worker (OffscreenCanvas) where possible.
@@ -70,13 +82,14 @@ reference/               Rida's and Aave's original bundles, for comparison only
   - `GlassMaterial`: every field optional, with JSDoc giving default and range.
   - `parameters`: the table of key, label, group, default, comfortable range, hard limit and unit; the UIs are generated from it.
   - `presets`: literal-keyed, with `PresetName`, `presetNames`, `isPresetName`. There are 11: liquid, liquidDark, clear, magnifier, aaveSwitch, aaveDome, studio, frosted, smoked, bubble, crystal. Presets leave `radius` to the element.
-  - `mixMaterial`. The glass shape comes from material `radius`, not CSS `border-radius`.
+  - `mixMaterial` expands presets (light variants) and leaves `radius` unset when both ends do. The glass shape comes from material `radius` when set, otherwise from CSS `border-radius`.
+  - `PresetName` is a hand-written union (presets `satisfies Record<PresetName, GlassPreset>`), so `GlassMaterial.preset` can refer to it without a type cycle.
 - **Optics** (`optics.ts`): WebGL 2 shaders. They cover the rim (bevel, curvature, refraction, dispersion), magnification, frost (separable Gaussian in a chosen gamma), tone curve and tint, and the light terms. A layered surface (bar plus platter plus glyph texture) is used by the tab bar.
 - **Motion** (`motion.ts`):
   - `Spring` (Rida's ζ/response model, closed form), `liftMachine` (`tabLift`, `switchLift`), `deform` (velocity squash), `rubberBand`, `softLimit`, `animator`.
   - `scrollKeepalive(scroller?)`: a scroll-driven animation that keeps WebKit delivering fresh offsets. It is per scroller, using a named `scroll-timeline` for element scrollers.
   - `touchDisplayBoost` keeps ProMotion at full rate while touching; `refreshBoost` likewise.
-- **Controls** (`controls.ts`, `controls.css`): `bindSwitch`, `bindSlider`, `bindMenu` and `thumbRest`/`thumbHeld`. `tab-bar.ts` holds `createTabBar`: a fixed layered lens, a transparent native scroll-snap controller for touch, and glyphs rasterised to an RG texture.
+- **Controls** (`controls.ts`, `controls.css`): `bindSwitch`, `bindSlider`, `bindMenu` and `thumbRest`/`thumbHeld`. `tab-bar.ts` holds `createTabBar`: a fixed layered lens, a transparent native scroll-snap controller for touch, and glyphs rasterised to an RG texture. `bar.update(next)` changes items, label, materials, colours and `onChange` in place (only `overflow` needs a new bar). Defaults: bar `{ preset: 'liquid' }`, lens `{ preset: 'magnifier' }`, ink from the host's CSS `color`, selected ink from `accent-color`, platter by scheme; colours re-read through the lens's `onScheme`.
 - `frame-meter.ts`: per-lens frame counting on the sampler clock. A skip counts only when the page had a device or output pixel to move.
 
 ### React (`src/react`)
@@ -92,7 +105,7 @@ reference/               Rida's and Aave's original bundles, for comparison only
   - Controls: `GlassSwitch` and `GlassSlider` (controlled or uncontrolled), `GlassMenu` (`items: { label, href?, onSelect?, separator? }`, `preset`).
   - Hooks: `useLens`, `useGlassEngine`, `useGlassScene`, `useGlassSource`.
 - **Server-rendering rules:** nothing touches `window` or `document` at import or during render. Components render plain markup and attach glass in layout effects or microtasks. `useClientLayoutEffect` falls back to `useEffect` on the server.
-- Material changes apply in place via a JSON key; changing `fixed`, `overflow` or the scroller reattaches the lens.
+- Material changes apply in place via a JSON key and `lens.set()` (so removed keys revert); `preset` is passed to the engine inside the material. Changing `fixed`, `overflow` or the scroller reattaches the lens. `GlassTabBar` creates its bar once per scene and `overflow`, and calls `bar.update()` for everything else.
 
 ### Build (`packages/oneglass/tsup.config.ts`)
 
@@ -176,9 +189,10 @@ reference/               Rida's and Aave's original bundles, for comparison only
 - [ ] **Scene reader: `background-position` / `background-repeat`.** A gradient layer sized and positioned into part of an element is drawn across the whole box.
 - [ ] **Scene reader: pseudo-elements, box shadows, transforms, filters, `conic-gradient`, URL background images.**
 - [ ] **Glass over glass.** Lenses don't refract each other.
-- [ ] **`prefers-reduced-transparency`.** Not read yet.
+- [x] **`prefers-reduced-transparency`.** Glass turns nearly opaque (engine option `reducedTransparency`). Not yet checked on a device with the setting on.
 - [ ] **iOS top bounce.** Invisible to the page; Rida's rubber-band model (coefficient 0.55, spring response 0.4 s) isn't built.
 - [ ] **Touch assist in element scrollers.** On an iPhone the touch estimate ran 6.5 px from reads in `?scroller` mode; compare with page mode and tune if it's worse.
 - [ ] **Controls on device.** The rebuilt switch, slider and menu were checked in the iOS Simulator only. Confirm feel and frame rate on a phone; the switch still uses pointer events, while Rida gives it a native scroll controller.
 - [ ] **Bundlers.** Worker loading is tested with Next.js's webpack build only; check Turbopack and Vite.
+- [ ] **Review simple-liquid-glass.** Read [its source](https://github.com/lucaperullo/simple-liquid-glass) for performance techniques the engine could adopt (rendering, update scheduling, how it avoids redraws), and measure against ours before adopting anything. Ignore its visual and motion choices.
 - [ ] **Release.** Choose a license, add one to `packages/oneglass/package.json`, and publish `oneglass` to npm.

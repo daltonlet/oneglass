@@ -14,7 +14,7 @@ import {
 import { Art } from './art';
 import { Code } from './code';
 import { MaterialLab } from './material-lab';
-import { useTheme, type Theme, type ThemeChoice } from './theme';
+import { useTheme, type ThemeChoice } from './theme';
 
 const sections = [
   { id: 'overview', label: 'Overview', icon: 'home' },
@@ -25,12 +25,14 @@ const sections = [
   { id: 'live', label: 'Live', icon: 'M8 5.5v13l10.5-6.5z' },
 ];
 
-/** Glass for the page's own chrome (bars, toolbars, menus): milky light or dark, by theme. */
-const chromeFor = (theme: Theme): PresetName => (theme === 'dark' ? 'liquidDark' : 'liquid');
+/**
+ * Glass for the page's own chrome (bars, toolbars, menus). `liquid` follows the `color-scheme`
+ * the theme sets on `.sc`, turning into `liquidDark` on its own.
+ */
+const chrome: PresetName = 'liquid';
 
 export function Showcase() {
-  const { theme, choice, choose, attribute } = useTheme();
-  const chrome = chromeFor(theme);
+  const { choice, choose, attribute } = useTheme();
   const [section, setSection] = useState(0);
   const [labPreset, setLabPreset] = useState<PresetName>('clear');
   const jumping = useRef(0);
@@ -56,7 +58,7 @@ export function Showcase() {
 
   return (
     <div className="sc" data-theme={attribute}>
-      <Glass as="header" className="sc-nav" preset={chrome} material={{ radius: 999 }}>
+      <Glass as="header" className="sc-nav" preset={chrome}>
         <Link href="/" className="sc-brand">
           <span className="sc-logo" aria-hidden="true" />
           OneGlass
@@ -83,7 +85,7 @@ export function Showcase() {
           lede="Pass one as preset, then override any parameter. Each tile is a lens over the same artwork; open one in the lab to tune it."
         >
           <PresetGallery onOpen={(name) => (setLabPreset(name), go(2))} />
-          <Code>{`<Glass as="nav" preset="frosted" material={{ radius: 999, tint: 0.3 }}>
+          <Code>{`<Glass as="nav" preset="frosted" material={{ tint: 0.3 }}>
   …
 </Glass>`}</Code>
         </Section>
@@ -130,15 +132,11 @@ export function Showcase() {
         </footer>
       </main>
 
+      {/* Glass, ink and accent follow the theme through CSS: color, accent-color, color-scheme. */}
       <GlassTabBar
-        // Items, colours and materials are read when the bar mounts: rebuild it for the theme.
-        key={theme}
         className="sc-tabs"
         label="Showcase sections"
         items={sections.map(({ label, icon }) => ({ label, icon }))}
-        material={{ ...presets[chrome].material, radius: 999 }}
-        ink={theme === 'dark' ? '#f5f5f7' : '#1d1d1f'}
-        selectedInk={theme === 'dark' ? '#2997ff' : '#0071e3'}
         selected={section}
         onChange={go}
       />
@@ -249,14 +247,14 @@ function Hero({ chrome, onExplore }: { chrome: PresetName; onExplore: () => void
         <Glass
           className="sc-stage-lens"
           preset="clear"
-          material={{ radius: 999, bevel: 40, refraction: -30, dispersion: 3.5 }}
+          material={{ bevel: 40, refraction: -30, dispersion: 3.5 }}
         />
-        <Glass className="sc-stage-card" preset={chrome} material={{ radius: 28, bevel: 22, refraction: -18 }}>
+        <Glass className="sc-stage-card" preset={chrome} material={{ bevel: 22, refraction: -18 }}>
           <span className="sc-stage-chip">{'<Glass />'}</span>
           <b>Every surface here is glass.</b>
           <span>Refraction, frost and light, drawn from the content behind it.</span>
         </Glass>
-        <Glass className="sc-stage-pill" preset={chrome} material={{ radius: 999, bevel: 16, refraction: -14 }}>
+        <Glass className="sc-stage-pill" preset={chrome} material={{ bevel: 16, refraction: -14 }}>
           <span>Fixed bars</span>
           <span>Controls</span>
           <span>Lenses</span>
@@ -277,7 +275,7 @@ function PresetGallery({ onOpen }: { onOpen: (name: PresetName) => void }) {
           type="button"
           className="preset"
           preset={name}
-          material={{ radius: 28 }}
+         
           onClick={() => onOpen(name)}
         >
           <span className="preset-name">{presets[name].label}</span>
@@ -287,7 +285,7 @@ function PresetGallery({ onOpen }: { onOpen: (name: PresetName) => void }) {
       {/* No preset: a material of your own. */}
       <Glass
         className="preset preset-own"
-        material={{ radius: 28, bevel: 18, refraction: -16, blur: 3, tint: 0.3, tintColor: '#7aa7ff', dispersion: 2 }}
+        material={{ bevel: 18, refraction: -16, blur: 3, tint: 0.3, tintColor: '#7aa7ff', dispersion: 2 }}
       >
         <span className="preset-name">Your own</span>
         <code className="preset-key">material={'{…}'}</code>
@@ -377,7 +375,7 @@ function Scrolling() {
           className="scroll-lens"
           scroller={panel}
           preset="clear"
-          material={{ radius: 999, bevel: 20, refraction: -16, dispersion: 2 }}
+          material={{ bevel: 20, refraction: -16, dispersion: 2 }}
         />
       </div>
       <Code>{`const panel = useRef(null);
@@ -428,7 +426,7 @@ function Live() {
     <div className="split">
       <div className="live">
         <canvas ref={canvas} width={1200} height={600} aria-label="Animated circles" />
-        <Glass className="live-lens" preset="magnifier" material={{ radius: 999, bevel: 44, refraction: -22 }} />
+        <Glass className="live-lens" preset="magnifier" material={{ bevel: 44, refraction: -22 }} />
       </div>
       <Code>{`const canvas = useRef(null);
 const changed = useGlassSource(canvas);
@@ -468,7 +466,7 @@ function GetStarted() {
           <h3>Make something glass</h3>
           <Code file="navbar.tsx">{`import { Glass } from 'oneglass/react';
 
-<Glass as="nav" preset="liquid" material={{ radius: 999 }}>
+<Glass as="nav" preset="liquid">
   …
 </Glass>`}</Code>
         </div>

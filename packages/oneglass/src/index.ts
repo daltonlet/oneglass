@@ -1,11 +1,12 @@
 import { Backend } from './backend';
 import { fixedDocumentLens, isViewportFixed } from './fixed-document';
 import { geometry, isPageRoot, raster, readScene, type DisplayList } from './scene-reader';
+import { onMediaChange, prefersReducedTransparency } from './host-style';
+import { lensMaterial } from './lens-material';
 import {
   contains,
   expand,
   intersects,
-  normalize,
   type GlassMaterial,
   type LayerState,
   type Rect,
@@ -20,12 +21,14 @@ export {
   presets,
   presetNames,
   isPresetName,
+  resolveMaterial,
   defaults as materialDefaults,
+  type MaterialContext,
   type ParameterSpec,
   type GlassPreset,
   type PresetName,
 } from './material';
-export { createTabBar, tabIcons, type TabBarOptions, type TabItem } from './tab-bar';
+export { createTabBar, tabIcons, type TabBarOptions, type TabBarUpdate, type TabItem } from './tab-bar';
 export { bindMenu, bindSlider, bindSwitch, thumbHeld, thumbRest, type MenuOptions, type ThumbOptions } from './controls';
 export type { ScrollSource } from './scroll-source';
 export {
@@ -75,8 +78,14 @@ interface Stats {
   momentumFrames: number;
 }
 export interface Lens {
+  /** Merge fields into the material: `lens.update({ blur: 6 })` keeps everything else. */
   update(material: GlassMaterial): void;
+  /** Replace the material: fields it leaves out return to the preset's or the defaults. */
+  set(material: GlassMaterial): void;
+  /** Re-measure after the element moves in a way observers can't see (a CSS animation). */
   invalidate(): void;
+  /** The element's color scheme as the lens last read it. */
+  scheme(): 'light' | 'dark';
   dispose(): void;
   /** Layered content over a viewport-fixed document lens; absent on other lenses. */
   layers?(state: Omit<LayerState, 'inset'> | null): void;
@@ -91,7 +100,16 @@ export interface LensOptions {
    * lens beside an element scroller, such as an app shell's tab bar positioned in a fixed frame.
    */
   fixed?: boolean;
+  /** Called when the element's color scheme changes, for content drawn to match it. */
+  onScheme?: (dark: boolean) => void;
 }
+/**
+ * The engine's progress on a lens, in its host's `data-glass` attribute: `pending` until the first
+ * frame, `live` while glass draws, `unavailable` without WebGL 2. Style the states for a fallback
+ * (`oneglass/fallback.css` does), and render `data-glass="pending"` in server markup so it applies
+ * before the script runs.
+ */
+export type LensState = 'pending' | 'live' | 'unavailable';
 export interface GlassScene {
   attachLens(element: HTMLElement, material?: GlassMaterial, options?: LensOptions): Lens;
   registerSource(element: SourceElement): { invalidate(): void; dispose(): void };
@@ -180,6 +198,12 @@ export interface GlassEngineOptions {
    * @default true
    */
   momentumAssist?: boolean;
+  /**
+   * Honour the system's reduced-transparency setting (`prefers-reduced-transparency: reduce`):
+   * glass turns nearly opaque in the scheme's background colour, as on iOS.
+   * @default true
+   */
+  reducedTransparency?: boolean;
 }
 export function createGlassEngine({
   worker = true,
@@ -193,6 +217,7 @@ export function createGlassEngine({
   subpixelScroll = true,
   touchAssist = true,
   momentumAssist = true,
+  reducedTransparency = true,
 }: GlassEngineOptions = {}) {
   let nextId = 0,
     raf = 0,
@@ -252,6 +277,12 @@ export function createGlassEngine({
     touch: touchAssist,
     momentum: momentumAssist,
   };
+  const reduce = () => reducedTransparency && prefersReducedTransparency();
+  const engineEvents = new AbortController();
+  // A system scheme or transparency change re-resolves every lens's material.
+  onMediaChange(() => {
+    for (const scene of scenes) scene.invalidate();
+  }, engineEvents.signal);
   let shared: Backend | undefined;
   // Every viewport-fixed document lens has its own surface and resident tiles.
   const fixedLenses = new Set<ReturnType<typeof fixedDocumentLens>>();
@@ -428,6 +459,8 @@ export function createGlassEngine({
             },
             Math.max(0, lensOptions.overflow ?? 0),
             documentList,
+            reduce,
+            lensOptions.onScheme,
           );
           fixedLenses.add(fixed);
           fixedChanged();
@@ -443,14 +476,21 @@ export function createGlassEngine({
         const position = host.style.position,
           needsPosition = getComputedStyle(host).position === 'static';
         host.setAttribute('data-glass-lens', '');
+        const setState = (state: LensState) => {
+          if (host.getAttribute('data-glass') !== state) host.setAttribute('data-glass', state);
+        };
+        setState('pending');
         if (needsPosition) host.style.position = 'relative';
         canvas.setAttribute('aria-hidden', 'true');
         canvas.style.cssText =
           'position:absolute;z-index:-1;inset:0;width:100%;height:100%;pointer-events:none;border-radius:inherit;visibility:hidden;';
         host.prepend(canvas);
         const ctx = canvas.getContext('2d')!;
-        let material = normalize(initial),
+        const look = lensMaterial(host, initial, reduce, lensOptions.onScheme);
+        let material = look.current,
           materialVersion = 0,
+          // The host's style may have changed: re-read its radius and color scheme before drawing.
+          styleDirty = false,
           alive = true,
           readVersion = -1,
           texture = 0,
@@ -461,10 +501,14 @@ export function createGlassEngine({
           scale = 0;
         let lastScrollX = NaN,
           lastScrollY = NaN;
-        const lensResize = new ResizeObserver(wake);
+        const restyle = () => {
+          styleDirty = true;
+          wake();
+        };
+        const lensResize = new ResizeObserver(restyle);
         lensResize.observe(host);
         // A sibling overlay can move independently of its scene's observed subtree.
-        const placement = new MutationObserver(wake);
+        const placement = new MutationObserver(restyle);
         for (let ancestor: HTMLElement | null = host; ancestor; ancestor = ancestor.parentElement)
           placement.observe(ancestor, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
         const hide = () => {
@@ -481,8 +525,16 @@ export function createGlassEngine({
             world,
           };
         }
+        function restyled() {
+          material = look.current;
+          materialVersion++;
+        }
         async function draw() {
           if (!alive || dead || document.hidden) return;
+          if (styleDirty || readVersion !== version) {
+            styleDirty = false;
+            if (look.restyle()) restyled();
+          }
           const { bounds, lens, clip, world } = measure();
           if (!bounds.width || !bounds.height || !intersects(bounds, viewport()) || !intersects(lens, clip)) {
             hide();
@@ -545,6 +597,7 @@ export function createGlassEngine({
             );
             if (!alive || dead) return;
             if (!frame) {
+              if (backend.mode === 'unavailable') setState('unavailable');
               hide();
               return;
             }
@@ -568,6 +621,7 @@ export function createGlassEngine({
             ctx.globalCompositeOperation = 'copy';
             ctx.drawImage(frame, 0, 0, w, h);
             if (canvas.style.visibility !== 'visible') canvas.style.visibility = 'visible';
+            setState('live');
             last = key;
             counters.presented++;
           } catch {
@@ -579,11 +633,15 @@ export function createGlassEngine({
         }
         const handle: Lens = {
           update(next) {
-            material = normalize({ ...material, ...next });
-            materialVersion++;
+            if (look.update(next)) restyled();
             wake();
           },
-          invalidate: wake,
+          set(next) {
+            if (look.set(next)) restyled();
+            wake();
+          },
+          invalidate: restyle,
+          scheme: () => (look.dark ? 'dark' : 'light'),
           dispose() {
             if (!alive) return;
             alive = false;
@@ -594,6 +652,7 @@ export function createGlassEngine({
             backend.drop(id);
             canvas.remove();
             host.removeAttribute('data-glass-lens');
+            host.removeAttribute('data-glass');
             if (needsPosition && host.style.position === 'relative') host.style.position = position;
             if (host.style.isolation === 'isolate') host.style.isolation = isolation;
             sheet.width = 1;
@@ -678,6 +737,7 @@ export function createGlassEngine({
     dispose() {
       if (disposed) return;
       disposed = true;
+      engineEvents.abort();
       cancelAnimationFrame(raf);
       for (const scene of scenes) scene.dispose();
       shared?.dispose();
