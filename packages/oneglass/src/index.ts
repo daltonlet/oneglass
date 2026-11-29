@@ -18,12 +18,15 @@ export {
   mixMaterial,
   parameters,
   presets,
+  presetNames,
+  isPresetName,
   defaults as materialDefaults,
   type ParameterSpec,
   type GlassPreset,
+  type PresetName,
 } from './material';
 export { createTabBar, tabIcons, type TabBarOptions, type TabItem } from './tab-bar';
-export { bindNavigation, bindSlider, bindSwitch, thumbHeld, thumbRest, type ThumbOptions } from './controls';
+export { bindMenu, bindSlider, bindSwitch, thumbHeld, thumbRest, type MenuOptions, type ThumbOptions } from './controls';
 export type { ScrollSource } from './scroll-source';
 export {
   Spring,
@@ -109,55 +112,72 @@ const viewport = (): Rect => ({
 });
 
 export interface GlassEngineOptions {
-  /** Render in a worker through a transferred canvas when the browser supports it. */
+  /**
+   * Render in a worker through a transferred canvas when the browser supports it.
+   * @default true
+   */
   worker?: boolean;
-  /** Extrapolate the sampled scroll offset for the fixed document lens. */
+  /**
+   * Extrapolate the sampled scroll offset for the fixed document lens.
+   * @default true
+   */
   scrollPrediction?: boolean;
   /**
    * Delay between reading the page's scroll offset and the glass frame reaching the display, in
    * milliseconds. Prediction leads the backdrop by the measured scroll velocity times this delay.
    * The default, 0, presents the sampled offset as is; in macOS Safari the worker-presented frame
    * already tracks the page closely. Raise it only after checking on the target device.
+   * @default 0
    */
   scrollLatency?: number;
-  /** Byte ceiling for the fixed lens's resident document texture. */
+  /**
+   * Byte ceiling for the fixed lens's resident document texture.
+   * @default 50331648 (48 MB)
+   */
   textureBudget?: number;
   /**
    * Highest canvas pixels per CSS pixel for fixed lenses. 3 follows a 3× phone exactly; 2 draws
    * 44% of the pixels there, which suits frosted glass.
+   * @default 3
    */
   maxOutputScale?: number;
   /**
    * While a viewport-fixed lens exists, hold a scroll-driven CSS animation that keeps iOS
    * Safari delivering fresh scroll offsets to the main thread during toolbar transitions.
    * See `scrollKeepalive` in motion.ts.
+   * @default true
    */
   scrollKeepalive?: boolean;
   /**
    * Canvas pixels per CSS pixel for fixed lenses while an iOS toolbar transition moves the
    * viewport or the lens, or false (the default) to keep `maxOutputScale` throughout. The scale
    * drops once per transition and returns once the page is still.
+   * @default false
    */
   transitionScale?: number | false;
   /**
    * While a viewport-fixed lens exists on iOS, keep ProMotion at full rate from each touch until
    * a second after the page stops scrolling, so the glass gets a fresh scroll offset every frame
    * (default true). See `touchDisplayBoost` in motion.ts.
+   * @default true
    */
   displayBoost?: boolean;
   /**
    * During slow scrolling, recover fixed lenses' backdrop position between whole-pixel scroll
    * reads (WebKit rounds `scrollY` to CSS pixels), within half a pixel of the read (default true).
+   * @default true
    */
   subpixelScroll?: boolean;
   /**
    * While one finger drags the page, move fixed lenses' backdrops with the finger between stale
    * scroll reads; iOS moves the page one-to-one with it (default true). See `scrollAssist`.
+   * @default true
    */
   touchAssist?: boolean;
   /**
    * After a touch release, carry fixed lenses' backdrops one frame on at the latest read speed
    * when a scroll read is stale (default true). See `scrollAssist`.
+   * @default true
    */
   momentumAssist?: boolean;
 }

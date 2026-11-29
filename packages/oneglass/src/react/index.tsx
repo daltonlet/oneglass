@@ -1,4 +1,5 @@
 import {
+  Fragment,
   createContext,
   forwardRef,
   useCallback,
@@ -15,7 +16,7 @@ import {
   type RefObject,
 } from 'react';
 import {
-  bindNavigation,
+  bindMenu,
   bindSlider,
   bindSwitch,
   createTabBar,
@@ -26,12 +27,13 @@ import {
   type GlassMaterial,
   type GlassScene,
   type Lens,
+  type PresetName,
   type SourceElement,
   type TabBarOptions,
 } from 'oneglass';
 import { defaultRuntime, GlassRuntime } from './runtime';
 
-export type { GlassEngine, GlassEngineOptions, GlassMaterial, Lens } from 'oneglass';
+export type { GlassEngine, GlassEngineOptions, GlassMaterial, Lens, PresetName } from 'oneglass';
 export { GlassRuntime } from './runtime';
 
 // Layout effects attach lenses before the browser paints; on the server neither kind runs.
@@ -42,6 +44,10 @@ const RuntimeContext = createContext<GlassRuntime | null>(null);
 const ScrollerContext = createContext<RefObject<HTMLElement | null> | null>(null);
 const useRuntime = () => useContext(RuntimeContext) ?? defaultRuntime();
 
+/**
+ * Engine options for the glass inside a `GlassProvider`. All are optional; see each for its
+ * default. They are read once, when the first lens starts the engine.
+ */
 export interface GlassProviderProps extends GlassEngineOptions {
   children?: ReactNode;
 }
@@ -134,18 +140,42 @@ export function useGlassEngine(): GlassEngine | null {
   return engine;
 }
 
+/** How a lens looks and what it follows. Shared by `Glass`, `useLens` and the controls. */
 export interface LensConfig {
-  /** A named starting point from `presets`; `material` overrides its values. */
-  preset?: keyof typeof presets;
+  /**
+   * A named starting material; `material` overrides any of its values.
+   *
+   * `liquid` (iOS glass, light, milky; legible anywhere) · `liquidDark` · `clear` (no frost or
+   * tint) · `magnifier` · `aaveSwitch` · `aaveDome` · `studio` · `frosted` · `smoked` (dark, for
+   * light text) · `bubble` · `crystal`. See `presets` for each one's description and values.
+   * @example preset="liquid"
+   */
+  preset?: PresetName;
+  /**
+   * Material parameters, over the preset when there is one, else over the defaults. Changes
+   * apply in place, so the object needn't be memoized. Set `radius` to match the element's CSS
+   * `border-radius` (`999` for pills and circles).
+   * @example material={{ radius: 999, blur: 6, tint: 0.2 }}
+   */
   material?: GlassMaterial;
   /**
-   * The lens stays put while its scroller moves beneath it. Detected for `position: fixed`
-   * elements; set it for a lens positioned beside an element scroller.
+   * Draw as a fixed lens: glass that stays put while content scrolls beneath it, redrawn every
+   * display frame from a sampled scroll position. Detected automatically for `position: fixed`
+   * elements; set it for a lens positioned beside an element scroller (inside a fixed frame, for
+   * example). Changing it reattaches the lens.
+   * @default true for position: fixed elements, false otherwise
    */
   fixed?: boolean;
-  /** Room, in CSS pixels, for a fixed lens's effects to extend past its element. */
+  /**
+   * CSS pixels a fixed lens's glass may extend past its element, for effects that rise out of
+   * it. Changing it reattaches the lens.
+   * @default 0
+   */
   overflow?: number;
-  /** Follow this scroller instead of the nearest `GlassScroller` or the page. */
+  /**
+   * The scroll container to follow, instead of the nearest `GlassScroller` (or the provider's
+   * primary one) or the page. Pass the ref of an element with `overflow: auto`.
+   */
   scroller?: RefObject<HTMLElement | null>;
 }
 
@@ -228,9 +258,16 @@ function assignRef<T>(ref: ForwardedRef<T> | undefined, value: T | null) {
 }
 
 type GlassOwnProps<T extends ElementType> = LensConfig & {
-  /** The element to render; a `div` by default. */
+  /**
+   * The element to render: any intrinsic element (`header`, `nav`, `button`, `li`…) or a
+   * component that forwards its ref to a DOM element.
+   * @default 'div'
+   */
   as?: T;
-  /** Receives the lens while it is attached: a ref, or a function called with it and with null. */
+  /**
+   * Receives the lens while it is attached, and `null` after: a ref object, or a function. Use it
+   * to call `lens.update()` imperatively or hand the lens to a controller.
+   */
   lensRef?: LensRef;
 };
 export type GlassProps<T extends ElementType = 'div'> = GlassOwnProps<T> &
@@ -346,37 +383,70 @@ export function GlassTabBar({ selected, onChange, id, className, style, scroller
   return <nav ref={host} id={id} className={className} style={style} />;
 }
 
-/** A switch whose thumb turns to glass while held. Needs `oneglass/controls.css`. */
+/** Props for `GlassSwitch`. */
+export interface GlassSwitchProps {
+  /** Accessible name, read by screen readers; the switch shows no text of its own. */
+  label: string;
+  /** Controlled state. Pair with `onChange`; omit to let the switch keep its own state. */
+  checked?: boolean;
+  /**
+   * Initial state when uncontrolled.
+   * @default false
+   */
+  defaultChecked?: boolean;
+  /** Called with the new state when the user toggles it (tap, drag, Space or Enter). */
+  onChange?: (checked: boolean) => void;
+  className?: string;
+  id?: string;
+  disabled?: boolean;
+}
+
+/**
+ * An iOS 26 switch: a 64 × 28 track whose 37 × 24 thumb lifts into a magnifying glass lens while
+ * held, squashes with speed, and can be dragged across. Needs `oneglass/controls.css`. Colours
+ * follow the page's `color-scheme`; override them with `--lg-switch-on`, `--lg-switch-off`.
+ *
+ * @example
+ * <GlassSwitch label="Notifications" checked={on} onChange={setOn} />
+ */
 export function GlassSwitch({
   label,
+  checked,
   defaultChecked = false,
   onChange,
   className,
-}: {
-  label: string;
-  defaultChecked?: boolean;
-  onChange?: (checked: boolean) => void;
-  className?: string;
-}) {
+  id,
+  disabled,
+}: GlassSwitchProps) {
   const button = useRef<HTMLButtonElement>(null),
     thumb = useRef<HTMLSpanElement>(null),
     lens = useRef<Lens | null>(null),
-    initial = useRef(defaultChecked),
+    control = useRef<ReturnType<typeof bindSwitch> | null>(null),
+    initial = useRef(checked ?? defaultChecked),
     change = useRef(onChange);
   change.current = onChange;
   useClientLayoutEffect(() => {
-    const control = bindSwitch(button.current!, thumb.current!, initial.current, (v) => change.current?.(v), {
+    const bound = bindSwitch(button.current!, thumb.current!, initial.current, (v) => change.current?.(v), {
       lens: () => lens.current,
     });
-    return control.dispose;
+    control.current = bound;
+    return () => {
+      bound.dispose();
+      control.current = null;
+    };
   }, []);
+  useClientLayoutEffect(() => {
+    if (checked !== undefined) control.current?.set(checked);
+  }, [checked]);
   return (
     <button
+      id={id}
       className={className ? `lg-switch ${className}` : 'lg-switch'}
       type="button"
       role="switch"
       aria-label={label}
       aria-checked={initial.current}
+      disabled={disabled}
       ref={button}
     >
       <span data-glass-exclude className="lg-switch-thumb" ref={thumb}>
@@ -386,87 +456,181 @@ export function GlassSwitch({
   );
 }
 
-/** A range slider whose thumb turns to glass while held. Needs `oneglass/controls.css`. */
+/** Props for `GlassSlider`. */
+export interface GlassSliderProps {
+  /** Accessible name, read by screen readers. */
+  label: string;
+  /** @default 0 */
+  min?: number;
+  /** @default 100 */
+  max?: number;
+  /** @default 1 */
+  step?: number;
+  /** Controlled value. Pair with `onChange`; omit to let the slider keep its own value. */
+  value?: number;
+  /**
+   * Initial value when uncontrolled.
+   * @default 50
+   */
+  defaultValue?: number;
+  /** Called with the new value as the user drags or uses the keyboard. */
+  onChange?: (value: number) => void;
+  /** Sets the width (the default is 200 px) and any other layout. */
+  className?: string;
+  id?: string;
+  disabled?: boolean;
+}
+
+/**
+ * A slider with a 6 px groove, an accent fill and the switch's glass thumb, built on a native
+ * `input type="range"` (so keyboard and assistive technology work as usual). Keyboard changes
+ * glide; a held thumb lifts into a lens and follows the finger, rubber-banding past the ends.
+ * Needs `oneglass/controls.css`. Override colours with `--lg-accent` and `--lg-slider-track`.
+ *
+ * @example
+ * <GlassSlider label="Volume" value={volume} onChange={setVolume} />
+ */
 export function GlassSlider({
   label,
   min = 0,
   max = 100,
   step = 1,
+  value,
   defaultValue = 50,
   onChange,
   className,
-}: {
-  label: string;
-  min?: number;
-  max?: number;
-  step?: number;
-  defaultValue?: number;
-  onChange?: (value: number) => void;
-  className?: string;
-}) {
+  id,
+  disabled,
+}: GlassSliderProps) {
   const input = useRef<HTMLInputElement>(null),
     thumb = useRef<HTMLSpanElement>(null),
     lens = useRef<Lens | null>(null),
+    control = useRef<ReturnType<typeof bindSlider> | null>(null),
     change = useRef(onChange);
   change.current = onChange;
   useClientLayoutEffect(() => {
-    const control = bindSlider(input.current!, thumb.current!, (v) => change.current?.(v), {
+    const bound = bindSlider(input.current!, thumb.current!, (v) => change.current?.(v), {
       lens: () => lens.current,
     });
-    return control.dispose;
+    control.current = bound;
+    return () => {
+      bound.dispose();
+      control.current = null;
+    };
   }, [min, max, step]);
+  useClientLayoutEffect(() => {
+    if (value !== undefined && input.current && input.current.valueAsNumber !== value) control.current?.set(value);
+  }, [value]);
   return (
     <span className={className ? `lg-slider ${className}` : 'lg-slider'}>
       <span className="lg-slider-track" />
+      <span className="lg-slider-fill" />
       <span data-glass-exclude ref={thumb} className="lg-slider-thumb">
         <Glass as="span" className="lg-thumb-surface" material={thumbRest} lensRef={lens} />
       </span>
       <input
         ref={input}
+        id={id}
         type="range"
         aria-label={label}
         min={min}
         max={max}
         step={step}
-        defaultValue={defaultValue}
+        defaultValue={value ?? defaultValue}
+        disabled={disabled}
       />
     </span>
   );
 }
 
-/** A glass menu button that opens a glass panel of links. Needs `oneglass/controls.css`. */
+/** An entry in a `GlassMenu`: a link (`href`) or an action (`onSelect`). */
+export interface GlassMenuItem {
+  /** The item's text. */
+  label: string;
+  /** Makes the item a link. */
+  href?: string;
+  /** Called when the item is picked (click, Enter, or release after press-and-drag). */
+  onSelect?: () => void;
+  /** Draw a separator line above this item. */
+  separator?: boolean;
+}
+
+/** Props for `GlassMenu`. */
+export interface GlassMenuProps {
+  /** The button's content: text, an icon, or both. */
+  label: ReactNode;
+  /** Accessible name for the button and panel, when `label` isn't plain text. */
+  'aria-label'?: string;
+  items: GlassMenuItem[];
+  /** Called when the menu opens or closes. */
+  onOpenChange?: (open: boolean) => void;
+  /**
+   * Glass for the button and the panel. `liquid` (light) or `liquidDark` read best.
+   * @default 'liquid'
+   */
+  preset?: PresetName;
+  /** Parameters over the preset, for both button and panel. */
+  material?: GlassMaterial;
+  className?: string;
+}
+
+/**
+ * A glass button that opens a glass menu, after the iOS 26 contents menu: a 48 px capsule and a
+ * 264 px panel (32 px corners, 42 px rows) that grows from the button. The panel opens in the
+ * browser's top layer, so containers with `overflow: hidden` can't clip it, and stays beside
+ * the button as the page scrolls.
+ *
+ * Click to toggle, or press and drag to an item and release to pick it. Arrow keys, Home and End
+ * move between items; Escape closes. Needs `oneglass/controls.css`.
+ *
+ * @example
+ * <GlassMenu label="Sort" items={[{ label: 'Newest', onSelect: () => sort('new') }, { label: 'Help', href: '/help' }]} />
+ */
 export function GlassMenu({
   label,
+  'aria-label': ariaLabel,
   items,
   onOpenChange,
-}: {
-  label: string;
-  items: { label: string; href: string }[];
-  onOpenChange?: (open: boolean) => void;
-}) {
+  preset = 'liquid',
+  material,
+  className,
+}: GlassMenuProps) {
   const id = useId(),
     button = useRef<HTMLButtonElement>(null),
     panel = useRef<HTMLElement>(null),
-    change = useRef(onOpenChange);
+    change = useRef(onOpenChange),
+    latest = useRef(items);
   change.current = onOpenChange;
+  latest.current = items;
   useClientLayoutEffect(() => {
-    const control = bindNavigation(button.current!, panel.current!, (open) => change.current?.(open));
+    const control = bindMenu(button.current!, panel.current!, { onOpenChange: (open) => change.current?.(open) });
     return control.dispose;
   }, []);
+  const name = ariaLabel ?? (typeof label === 'string' ? label : undefined);
   return (
-    <div className="lg-nav">
-      <button type="button" ref={button} aria-controls={id} aria-expanded="false">
-        <Glass as="span" className="lg-nav-glass" />
+    <div className={className ? `lg-menu ${className}` : 'lg-menu'}>
+      <button type="button" className="lg-menu-button" ref={button} aria-label={ariaLabel}>
+        <Glass as="span" className="lg-menu-glass" preset={preset} material={{ radius: 24, ...material }} />
         <span data-glass-exclude>{label}</span>
-        <i className="lg-progress" data-glass-exclude aria-hidden="true" />
       </button>
-      <nav hidden id={id} aria-label={label} ref={panel}>
-        <Glass as="span" className="lg-nav-glass" />
-        {items.map((item) => (
-          <a data-glass-exclude key={item.href} href={item.href}>
-            {item.label}
-          </a>
-        ))}
+      <nav id={id} className="lg-menu-panel" aria-label={name} ref={panel} hidden>
+        <Glass as="span" className="lg-menu-glass" preset={preset} material={{ radius: 32, ...material }} />
+        <div className="lg-menu-content" data-glass-exclude>
+          {items.map((item, i) => (
+            <Fragment key={`${item.label}-${i}`}>
+              {item.separator && <hr className="lg-menu-separator" />}
+              {item.href ? (
+                <a className="lg-menu-item" href={item.href} onClick={() => latest.current[i]?.onSelect?.()}>
+                  {item.label}
+                </a>
+              ) : (
+                <button type="button" className="lg-menu-item" onClick={() => latest.current[i]?.onSelect?.()}>
+                  {item.label}
+                </button>
+              )}
+            </Fragment>
+          ))}
+        </div>
       </nav>
     </div>
   );

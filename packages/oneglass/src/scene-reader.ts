@@ -151,7 +151,38 @@ function parseStops(args: string[], basis: number): Stop[] {
     }
     stops[i].at = Math.max(stops[i].at!, stops[i - 1].at!);
   }
-  return stops;
+  return clearStops(stops);
+}
+const channels = (color: string) => {
+  const m = /^rgba?\(\s*([\d.]+)[\s,]+([\d.]+)[\s,]+([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/.exec(color);
+  if (!m) return;
+  const alpha = m[4] === undefined ? 1 : m[4].endsWith('%') ? parseFloat(m[4]) / 100 : parseFloat(m[4]);
+  return { rgb: `${m[1]}, ${m[2]}, ${m[3]}`, alpha };
+};
+/**
+ * CSS interpolates gradients in premultiplied colour, so a fade to `transparent` (computed as
+ * rgba(0, 0, 0, 0)) keeps its hue all the way out. Canvas gradients don't: they pass through grey.
+ * Give each fully transparent stop its neighbours' colour at zero alpha, split in two where the
+ * neighbours differ.
+ */
+function clearStops(stops: Stop[]): Stop[] {
+  const out: Stop[] = [];
+  const visible = (i: number, step: number) => {
+    for (let j = i + step; j >= 0 && j < stops.length; j += step) {
+      const c = channels(stops[j].color);
+      if (c && c.alpha > 0) return c.rgb;
+    }
+  };
+  stops.forEach((stop, i) => {
+    const c = channels(stop.color);
+    if (!c || c.alpha > 0) return out.push(stop);
+    const before = visible(i, -1),
+      after = visible(i, 1);
+    if (before) out.push({ color: `rgba(${before}, 0)`, at: stop.at });
+    if (after && after !== before) out.push({ color: `rgba(${after}, 0)`, at: stop.at });
+    if (!before && !after) out.push(stop);
+  });
+  return out;
 }
 function applyStops(gradient: CanvasGradient, stops: Stop[], basis: number, repeating: boolean) {
   if (!repeating || stops.length < 2) {
@@ -609,7 +640,11 @@ export function readScene(
         });
       }
     } else {
+      // A closed <details> shows only its summary. Browsers hide the rest without giving it
+      // display: none, so its text would otherwise be painted where it would sit when open.
+      const closed = el instanceof HTMLDetailsElement && !el.open;
       for (const child of el.childNodes) {
+        if (closed && !(child instanceof HTMLElement && child.tagName === 'SUMMARY')) continue;
         if (child instanceof Element) walk(child);
         else if (visible && child instanceof Text) text(child, s, b);
       }

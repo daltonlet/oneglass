@@ -60,20 +60,23 @@
           Refraction
           <span class="lg-slider"
             ><span class="lg-slider-track"></span
+            ><span class="lg-slider-fill"></span
             ><span data-glass-exclude class="lg-slider-thumb"
               ><span id="slider-glass" class="lg-thumb-surface"></span></span
             ><input type="range" id="range" aria-label="Refraction" min="0" max="36" value="11"
           /></span>
         </div>
-        <div class="lg-nav">
-          <button id="sections" aria-controls="links" aria-expanded="false">
-            <span id="nav-glass" class="lg-nav-glass"></span><span data-glass-exclude>Sections</span
-            ><i data-glass-exclude class="lg-progress" aria-hidden="true"></i>
+        <div class="lg-menu">
+          <button id="sections" class="lg-menu-button" type="button">
+            <span id="nav-glass" class="lg-menu-glass"></span><span data-glass-exclude>Sections</span>
           </button>
-          <nav id="links" aria-label="Sections" hidden>
-            <span id="menu-glass" class="lg-nav-glass"></span><a data-glass-exclude href="#print">Print</a
-            ><a data-glass-exclude href="#panel">Scroll panel</a
-            ><a data-glass-exclude href="#document">Document</a>
+          <nav id="links" class="lg-menu-panel" aria-label="Sections" hidden>
+            <span id="menu-glass" class="lg-menu-glass"></span>
+            <div class="lg-menu-content" data-glass-exclude>
+              <a class="lg-menu-item" href="#print">Print</a>
+              <a class="lg-menu-item" href="#panel">Scroll panel</a>
+              <a class="lg-menu-item" href="#document">Document</a>
+            </div>
           </nav>
         </div>
       </div>

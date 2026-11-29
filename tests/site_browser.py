@@ -14,6 +14,8 @@ parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
 args = parser.parse_args()
 
 LIVE = "ids=>ids.every(id=>{const c=document.getElementById(id)?.querySelector('canvas');return c&&(c.style.visibility==='visible'||document.getElementById(id).dataset.glass==='live')})"
+# The same by CSS selector: every match on screen has a presented canvas (lenses draw once visible).
+LIVE_ALL = "sel=>{const els=[...document.querySelectorAll(sel)].filter(e=>{const r=e.getBoundingClientRect();return r.bottom>0&&r.top<innerHeight});return els.length>0&&els.every(e=>{const c=e.querySelector('canvas');return c&&(c.style.visibility==='visible'||e.dataset.glass==='live')})}"
 # Glass over an element scroller samples the scroller's content: the tab bar's canvas matches the
 # page once the scroller moves. Compares composited pixels with and without the bar's glass.
 COMPARE = """async ({a,b,r})=>{
@@ -36,6 +38,52 @@ with sync_playwright() as playwright:
             page.wait_for_selector('text=OneGlass')
             # A marker on window survives client-side navigations but not full reloads.
             page.evaluate('window.__spa = true')
+
+            # The home page's cards are glass, rendered from a server component.
+            page.wait_for_function(LIVE_ALL, arg='.site-home li', timeout=15000)
+
+            page.click('a[href="/showcase"]')
+            page.wait_for_function(LIVE_ALL, arg='.sc-nav, .sc-tabs', timeout=15000)
+            # Lenses in the page draw once they are on screen.
+            page.locator('#presets').scroll_into_view_if_needed()
+            page.wait_for_function(LIVE_ALL, arg='.preset', timeout=15000)
+            # A tile per preset, plus one with a material of its own.
+            assert page.locator('.preset').count() == page.evaluate("document.querySelectorAll('.presets > .preset').length") >= 12
+            # Tapping a tab scrolls to its section.
+            tabs = page.locator('.sc-tabs').bounding_box()
+            page.mouse.click(tabs['x'] + tabs['width'] * 2.5 / 6, tabs['y'] + tabs['height'] / 2)
+            page.wait_for_function("Math.abs(document.getElementById('lab').getBoundingClientRect().top - 40) < 40", timeout=5000)
+            # The material lab's sliders drive the lens and the code sample.
+            page.wait_for_function(LIVE_ALL, arg='.lab-lens', timeout=10000)
+            before = page.locator('.lab-panel .code code').inner_text()
+            page.locator('.lab-row', has_text='Refraction').locator('input').fill('-40')
+            page.wait_for_function("document.querySelector('.lab-panel .code code').textContent.includes('refraction: -40')")
+            assert before != page.locator('.lab-panel .code code').inner_text()
+            # The theme toggle switches the page and its glass to dark.
+            page.get_by_role('radio', name='Dark theme').click()
+            page.wait_for_function("document.querySelector('.sc').dataset.theme==='dark' && getComputedStyle(document.querySelector('.sc')).colorScheme==='dark'")
+            page.get_by_role('radio', name='System theme').click()
+            # Controls respond: a controlled switch, and a menu whose pick changes its label.
+            page.locator('#controls').scroll_into_view_if_needed()
+            switch = page.get_by_role('switch', name='Notifications')
+            assert switch.get_attribute('aria-checked') == 'true'
+            switch.click()
+            page.wait_for_function("document.querySelector('[aria-label=\"Notifications\"]').getAttribute('aria-checked')==='false'")
+            page.get_by_role('button', name='Sort: Newest').click()
+            page.get_by_role('button', name='Oldest').click()
+            page.wait_for_selector('text=Sort: Oldest')
+            for section, lens in (('#scrolling', '.scroll-lens'), ('#live', '.live-lens')):
+                page.locator(section).scroll_into_view_if_needed()
+                page.wait_for_function(LIVE_ALL, arg=lens, timeout=10000)
+
+            # The fixed tab bar covers the footer's links, so click the link itself.
+            page.locator('footer a[href="/sandbox"]').dispatch_event('click')
+            page.wait_for_url('**/sandbox')
+            page.wait_for_function(LIVE_ALL, arg='header[data-glass-lens], main [data-glass-lens]', timeout=15000)
+            page.go_back()
+            page.wait_for_selector('.sc')
+            page.click('a.sc-brand[href="/"]')
+            page.wait_for_selector('text=Engine demos')
 
             page.click('a[href="/tab-bar"]')
             page.wait_for_function(LIVE, arg=['topbar', 'tabbar'], timeout=15000)

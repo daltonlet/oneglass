@@ -1,13 +1,13 @@
 'use client';
 import { useEffect, useState } from 'react';
-import { presets, type GlassEngineOptions } from 'oneglass';
+import { isPresetName, presets, type GlassEngineOptions, type PresetName } from 'oneglass';
 import { Glass, GlassProvider, useGlassEngine, type Lens } from 'oneglass/react';
 import { navbarPreset } from '../../../../playground/publication.mjs';
 import { attachTuner } from '../../../../playground/tuner';
 
 interface Setup {
   options: GlassEngineOptions;
-  preset: string;
+  preset: PresetName;
   latency: number;
   tuner: boolean;
 }
@@ -21,7 +21,7 @@ function readSetup(): Setup {
       scrollPrediction: query.get('prediction') !== 'off',
       scrollLatency: latency,
     },
-    preset: presets[query.get('preset') ?? ''] ? query.get('preset')! : navbarPreset,
+    preset: [query.get('preset'), navbarPreset].find(isPresetName) ?? 'studio',
     latency,
     tuner: query.get('tuner') !== 'off',
   };

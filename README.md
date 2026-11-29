@@ -18,6 +18,8 @@ Install with `npm install` at the root (npm workspaces).
 | Plain TypeScript | `npm run playground` | [127.0.0.1:4173](http://127.0.0.1:4173) |
 | React and Next.js | `npm run dev` (builds the package, then watches it and runs the site) | [localhost:4174](http://localhost:4174) |
 
+In the site, [/showcase](http://localhost:4174/showcase) demonstrates every React component and hook with its code and a material lab, and [/sandbox](http://localhost:4174/sandbox) is a single short file ([apps/site/app/sandbox/page.tsx](apps/site/app/sandbox/page.tsx)) to edit while it runs.
+
 `npm run build` builds the package and the site; `npm run typecheck` checks all three. If your shell sets `NODE_ENV=development`, run the site's production build with `NODE_ENV=production`, or Next.js fails while prerendering its error pages.
 
 The main fixture is a fixed glass pill spanning the viewport, 12 CSS pixels from its top and sides, over a long document. The document includes type, a spectrum field with vertical rules, ruled and gradient plates, cards, an essay, and colour swatches. Scroll them through the rims of the pill. **Alignment view** shows the reconstructed body at its sampled coordinates. The **Plates** and **Register** links exercise anchor navigation. Both pages deliver the underlying content in the initial HTML so the browser can restore a deep scroll position on reload.

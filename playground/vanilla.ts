@@ -1,4 +1,4 @@
-import { bindNavigation, bindSlider, bindSwitch, createGlassEngine, thumbRest } from 'oneglass';
+import { bindMenu, bindSlider, bindSwitch, createGlassEngine, presets, thumbRest } from 'oneglass';
 import { attachPrint } from './live-print';
 import { dragLens, names } from './interaction';
 const element = (id: string) => document.getElementById(id)!;
@@ -46,8 +46,9 @@ const slider = bindSlider(
   },
   { lens: sliderLens },
 );
-const nav = bindNavigation(element('sections') as HTMLButtonElement, element('links'));
-for (const id of ['nav-glass', 'menu-glass']) doc.attachLens(element(id), { radius: 15 });
+const nav = bindMenu(element('sections') as HTMLButtonElement, element('links'));
+doc.attachLens(element('nav-glass'), { ...presets.liquid.material, radius: 24 });
+doc.attachLens(element('menu-glass'), { ...presets.liquid.material, radius: 32 });
 let inspection = false;
 element('inspect').onclick = () => {
   inspection = !inspection;
