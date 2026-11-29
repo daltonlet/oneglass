@@ -12,7 +12,7 @@ The user's inspiration for the library:
 
 ## Status (update when it changes)
 
-- Branch `engine-dx` (not yet a PR, 2026-11-29): the DX pass in the engine (radius from CSS, scheme-following presets, lens states and `fallback.css`, reduced transparency, `TabBar.update`, `Lens.set`). Next on it: rebuild `/showcase` and rewrite both READMEs around the new API.
+- Branch `engine-dx` (not yet a PR, 2026-11-29): the DX pass in the engine (radius from CSS, scheme-following presets, lens states and `fallback.css`, reduced transparency, `TabBar.update`, `Lens.set`), the rebuilt `/showcase`, and rewritten READMEs (the package README is the user-facing doc; the root README is a contributor guide).
 - `main` as of 2026-11-29. Two PRs were merged there:
   - daltonlet/dalton-liquid-glass#1 (`scroll-containers`): element-scroller support, and the restructure into this workspace with the new React bindings.
   - daltonlet/dalton-liquid-glass#2 (`react-showcase`): `/showcase` and `/sandbox`, the rebuilt controls, typing and JSDoc, and engine fixes.
@@ -39,6 +39,7 @@ playground/              vanilla TS demos served from package source by scripts/
 tests/                   Playwright (Python) suites
 docs/fixed-navbar-audit.md   measurements and design history for fixed glass, iOS, bounce, meter
 docs/glass-components.md     Rida's and Aave's control mechanics, what's built
+docs/images/                 README images (hero, presets; light and dark), captured from /showcase
 reference/               Rida's and Aave's original bundles, for comparison only
 ```
 
@@ -120,10 +121,16 @@ reference/               Rida's and Aave's original bundles, for comparison only
 
 - `next.config.ts` sets `experimental.externalDir`, because the engine demos import playground files (`publication.mjs`, `tuner.ts`, `tabbar-content.ts`, CSS) from the repo root.
 - `app/layout.tsx` wraps everything in `GlassProvider`. `/` has glass cards rendered from a server component.
-- `/showcase` (`app/showcase/`):
-  - `showcase.tsx` holds the sections plus a `GlassTabBar` that follows the section in view.
-  - `material-lab.tsx`, `art.tsx` (backdrops as real elements, since glass can't read pseudo-elements or background images), `code.tsx` (tiny highlighter), `theme.ts` (Light/System/Dark; `data-theme` and `color-scheme` on `.sc`; remembered in localStorage).
-  - Chrome glass switches between `liquid` and `liquidDark` with the theme.
+- `/showcase` (`app/showcase/`), one file per section, in reading order:
+  - `showcase.tsx`: the shell (navbar, theme toggle, footer with engine stats) and a `GlassTabBar` that follows the section in view.
+  - `hero.tsx`: a stage of lenses with a "Glass / What it sees" switch that toggles `inspection`.
+  - `how.tsx`: read → paint → refract, then fixed (lens over a scroll panel) vs flowing (hover card).
+  - `presets.tsx`: every preset over the same small swatch, plus "Your own"; a tile opens the lab.
+  - `material-lab.tsx`: every parameter, generated from `parameters`, with the JSX for the result.
+  - `parts.tsx`: switch, slider, menu, tab bar cards, and the live canvas (`useGlassSource`).
+  - `start.tsx`: React / any-framework steps, and "What the glass can see", a grid of tiles each with a magnifying lens over features the reader does (✓) and doesn't (✕) draw. Keep that grid honest when the reader changes.
+  - Helpers: `section.tsx`, `art.tsx` (backdrops as real elements), `code.tsx` (tiny highlighter), `theme.ts` (Light/System/Dark; `data-theme` and `color-scheme` on `.sc`; remembered in localStorage).
+  - All chrome uses `liquid`, which follows the theme's `color-scheme` by itself; the tab bar's ink and accent come from CSS `color` and `accent-color`.
 - `/sandbox`: one server-component file with inline styles, meant for editing in the IDE.
 - `/navbar`, `/studies` and `/tab-bar` (`?scroller`) are the engine demos, the React twins of the playground pages.
 
@@ -177,6 +184,8 @@ reference/               Rida's and Aave's original bundles, for comparison only
 
 - Lenses that move with the page draw only on screen; in tests, scroll them into view before waiting. At 430 px wide, only the on-screen preset tiles draw.
 - The showcase's fixed tab bar covers its footer links. Tests use `locator.dispatch_event('click')` for them.
+- Magnifying lenses push content near their edge out of view; a small lens over a thin feature (a border line) can look as if the reader missed it. Check with `inspection` before calling it a reader bug.
+- To regenerate the README images, screenshot `.sc-stage` and `.preset-grid` at 1200 px wide, 2× scale, in each `color_scheme`, then resize to 1600 px JPEGs (`sips`).
 - `next build` fails prerendering `/404` with "<Html> should not be imported" when the shell's `NODE_ENV` isn't `production`. The user's shell sets `development`.
 - Stopping a background `npm run dev -w oneglass` (or `tsup --watch`) can orphan the watcher, still running an old config. If `dist/` files vanish, check `ps aux | grep "tsup --watch"`.
 - Prettier on older engine files (`index.ts`, `material.ts`) reformats far more than you touched, because they weren't Prettier-clean. Format only new or touched files, and keep compact material objects under `// prettier-ignore`.
@@ -195,4 +204,4 @@ reference/               Rida's and Aave's original bundles, for comparison only
 - [ ] **Controls on device.** The rebuilt switch, slider and menu were checked in the iOS Simulator only. Confirm feel and frame rate on a phone; the switch still uses pointer events, while Rida gives it a native scroll controller.
 - [ ] **Bundlers.** Worker loading is tested with Next.js's webpack build only; check Turbopack and Vite.
 - [ ] **Review simple-liquid-glass.** Read [its source](https://github.com/lucaperullo/simple-liquid-glass) for performance techniques the engine could adopt (rendering, update scheduling, how it avoids redraws), and measure against ours before adopting anything. Ignore its visual and motion choices.
-- [ ] **Release.** Choose a license, add one to `packages/oneglass/package.json`, and publish `oneglass` to npm.
+- [ ] **Release.** Choose a license, add one to `packages/oneglass/package.json`, and publish `oneglass` to npm. The package README links images at `../../docs/images/`; check that npm resolves them through `repository.directory`, or switch to absolute raw GitHub URLs on `main`.

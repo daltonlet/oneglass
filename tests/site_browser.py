@@ -44,14 +44,22 @@ with sync_playwright() as playwright:
 
             page.click('a[href="/showcase"]')
             page.wait_for_function(LIVE_ALL, arg='.sc-nav, .sc-tabs', timeout=15000)
+            # The hero's switch shows what its lenses sampled (inspection) and back.
+            page.locator('.sc-stage').scroll_into_view_if_needed()
+            page.wait_for_function(LIVE_ALL, arg='.sc-stage [data-glass-lens]', timeout=15000)
+            page.get_by_role('radio', name='What it sees').click()
+            page.wait_for_selector(".sc-stage[data-view='sees']")
+            page.get_by_role('radio', name='Glass', exact=True).click()
             # Lenses in the page draw once they are on screen.
+            page.locator('#how .scroll-frame').scroll_into_view_if_needed()
+            page.wait_for_function(LIVE_ALL, arg='.scroll-lens', timeout=10000)
             page.locator('#presets').scroll_into_view_if_needed()
-            page.wait_for_function(LIVE_ALL, arg='.preset', timeout=15000)
+            page.wait_for_function(LIVE_ALL, arg='.preset-lens', timeout=15000)
             # A tile per preset, plus one with a material of its own.
-            assert page.locator('.preset').count() == page.evaluate("document.querySelectorAll('.presets > .preset').length") >= 12
-            # Tapping a tab scrolls to its section.
+            assert page.locator('.preset-tile').count() >= 12
+            # Tapping a tab scrolls to its section (Lab is the fourth of six).
             tabs = page.locator('.sc-tabs').bounding_box()
-            page.mouse.click(tabs['x'] + tabs['width'] * 2.5 / 6, tabs['y'] + tabs['height'] / 2)
+            page.mouse.click(tabs['x'] + tabs['width'] * 3.5 / 6, tabs['y'] + tabs['height'] / 2)
             page.wait_for_function("Math.abs(document.getElementById('lab').getBoundingClientRect().top - 40) < 40", timeout=5000)
             # The material lab's sliders drive the lens and the code sample.
             page.wait_for_function(LIVE_ALL, arg='.lab-lens', timeout=10000)
@@ -64,7 +72,7 @@ with sync_playwright() as playwright:
             page.wait_for_function("document.querySelector('.sc').dataset.theme==='dark' && getComputedStyle(document.querySelector('.sc')).colorScheme==='dark'")
             page.get_by_role('radio', name='System theme').click()
             # Controls respond: a controlled switch, and a menu whose pick changes its label.
-            page.locator('#controls').scroll_into_view_if_needed()
+            page.locator('#components').scroll_into_view_if_needed()
             switch = page.get_by_role('switch', name='Notifications')
             assert switch.get_attribute('aria-checked') == 'true'
             switch.click()
@@ -72,9 +80,13 @@ with sync_playwright() as playwright:
             page.get_by_role('button', name='Sort: Newest').click()
             page.get_by_role('button', name='Oldest').click()
             page.wait_for_selector('text=Sort: Oldest')
-            for section, lens in (('#scrolling', '.scroll-lens'), ('#live', '.live-lens')):
-                page.locator(section).scroll_into_view_if_needed()
-                page.wait_for_function(LIVE_ALL, arg=lens, timeout=10000)
+            page.locator('.live').scroll_into_view_if_needed()
+            page.wait_for_function(LIVE_ALL, arg='.live-lens', timeout=10000)
+            # The visibility grid's lenses draw, and every lens host reports a state.
+            page.locator('.see-grid').scroll_into_view_if_needed()
+            page.wait_for_function(LIVE_ALL, arg='.see-lens', timeout=10000)
+            states = page.evaluate("[...new Set([...document.querySelectorAll('[data-glass-lens]')].map(e => e.dataset.glass))]")
+            assert set(states) <= {'pending', 'live'}, states
 
             # The fixed tab bar covers the footer's links, so click the link itself.
             page.locator('footer a[href="/sandbox"]').dispatch_event('click')
