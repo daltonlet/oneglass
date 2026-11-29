@@ -1,24 +1,33 @@
-# Liquid glass
+# OneGlass
 
-The custom compositor lives in [src/lib/liquid-glass](src/lib/liquid-glass). Its TypeScript engine reconstructs a scoped HTML backdrop and samples it through a WebGL 2 lens. A thin React adapter uses the same engine and controls. The nine missing build-specific filenames in `reference/rida` are relative symlinks to the available counterparts. The new library has no runtime imports from those bundles.
+Liquid glass for the web: WebGL refraction over live DOM, in step with native scrolling. The library is the [`oneglass`](packages/oneglass) package; its [README](packages/oneglass/README.md) covers installation and the React components. Its TypeScript engine reconstructs a scoped HTML backdrop and samples it through a WebGL 2 lens. The nine missing build-specific filenames in `reference/rida` are relative symlinks to the available counterparts. The library has no runtime imports from those bundles.
 
-## Compositor playgrounds
+| Path | What |
+| --- | --- |
+| [packages/oneglass](packages/oneglass) | The library: the engine (`oneglass`), React bindings (`oneglass/react`) and control styles (`oneglass/controls.css`). Built with tsup to ESM and types. |
+| [apps/site](apps/site) | Next.js demo site on the React bindings, consuming the built package. |
+| [playground](playground) | Plain TypeScript demos, served straight from the package source. |
+| [tests](tests) | Playwright suites for both. |
 
-Install the locked dependencies with `npm ci`. Run either playground from this directory.
+## Playgrounds
+
+Install with `npm install` at the root (npm workspaces).
 
 | Playground | Command | Address |
 | --- | --- | --- |
-| Plain TypeScript | `npm run dev:vanilla` | [127.0.0.1:4173](http://127.0.0.1:4173) |
-| React and Next.js | `npm run dev` | [localhost:3000/compositor](http://localhost:3000/compositor) |
+| Plain TypeScript | `npm run playground` | [127.0.0.1:4173](http://127.0.0.1:4173) |
+| React and Next.js | `npm run dev` (builds the package, then watches it and runs the site) | [localhost:4174](http://localhost:4174) |
+
+`npm run build` builds the package and the site; `npm run typecheck` checks all three. If your shell sets `NODE_ENV=development`, run the site's production build with `NODE_ENV=production`, or Next.js fails while prerendering its error pages.
 
 The main fixture is a fixed glass pill spanning the viewport, 12 CSS pixels from its top and sides, over a long document. The document includes type, a spectrum field with vertical rules, ruled and gradient plates, cards, an essay, and colour swatches. Scroll them through the rims of the pill. **Alignment view** shows the reconstructed body at its sampled coordinates. The **Plates** and **Register** links exercise anchor navigation. Both pages deliver the underlying content in the initial HTML so the browser can restore a deep scroll position on reload.
 
-The **Glass** panel adjusts the material and the scroll lead on the running page; see [calibrating on a device](docs/fixed-navbar-audit.md#calibrating-on-a-device). URL options: `?latency=` sets the lead in milliseconds, `?prediction=off` shows raw readings, `?worker=off` exercises direct main-thread WebGL, and `?tuner=off` hides the panel. The draggable lenses, nested scroller, and interactive controls remain available in the [vanilla studies](http://127.0.0.1:4173/playground/studies.html) and [React studies](http://localhost:3000/compositor/studies). The [Safari navbar audit](docs/fixed-navbar-audit.md) records the measurements and remaining limits.
+The **Glass** panel adjusts the material and the scroll lead on the running page; see [calibrating on a device](docs/fixed-navbar-audit.md#calibrating-on-a-device). URL options: `?latency=` sets the lead in milliseconds, `?prediction=off` shows raw readings, `?worker=off` exercises direct main-thread WebGL, and `?tuner=off` hides the panel. The draggable lenses, nested scroller, and interactive controls remain available in the [vanilla studies](http://127.0.0.1:4173/playground/studies.html) and [React studies](http://localhost:4174/studies). The [Safari navbar audit](docs/fixed-navbar-audit.md) records the measurements and remaining limits.
 
 ## TypeScript API
 
 ```ts
-import { createGlassEngine, presets } from "./src/lib/liquid-glass";
+import { createGlassEngine, presets } from "oneglass";
 
 const engine = createGlassEngine();
 const scene = engine.createScene({ root: document.body });
@@ -45,9 +54,11 @@ After `engine.measureFrames(true)`, `stats().lenses` also gives each fixed lens'
 
 The tuner and the tab bar demo's `?debug` overlay turn measuring on.
 
+A scene's root can be an element scroller instead of the page: `engine.createScene({ root: scroller })`. Fixed lenses (a `position: fixed` host, or `attachLens(host, material, { fixed: true })` for a lens that stays put beside the scroller) then follow its `scrollTop` with the same sampling, assists and rubber-band handling as the page. On iOS, Safari reports an element's offset on more frames than the document's. See [Element scrollers](docs/fixed-navbar-audit.md#element-scrollers); the tab bar demo's `?scroller` flag tries it.
+
 ### Materials and presets
 
-Every visual parameter, with its default, a comfortable control range and the renderer's hard limit, is listed in `parameters` from [material.ts](src/lib/liquid-glass/material.ts). The fixture's **Glass** panel is generated from that table. Each slider covers the comfortable range, and the number field beside it accepts anything up to the limit.
+Every visual parameter, with its default, a comfortable control range and the renderer's hard limit, is listed in `parameters` from [material.ts](packages/oneglass/src/material.ts). The fixture's **Glass** panel is generated from that table. Each slider covers the comfortable range, and the number field beside it accepts anything up to the limit.
 
 | Group | Parameters |
 | --- | --- |
@@ -88,9 +99,9 @@ const bar = createTabBar(scene, document.querySelector('nav')!, {
 
 Underneath, `attachLens(host, material, { overflow })` lets a fixed lens's canvas extend beyond its element, and that lens's `layers()` and `glyphs()` draw a platter, a two-channel glyph texture (red for outline glyphs, green for filled), and a refracting lens over the glass. The tab bar's host must be viewport-fixed; it can share an engine with other fixed lenses, like the demo's glass title bar.
 
-`bindSwitch` and `bindSlider` in [controls.ts](src/lib/liquid-glass/controls.ts) accept `{ lens, rest, held, grow, lift }` as a fifth or fourth argument. A held thumb lifts, grows, and clears from an opaque `thumbRest` material into the magnifying `thumbHeld` lens, squashing with speed. The motion primitives behind this are exported for other controls: `Spring`, `liftMachine`, `deform`, `rubberBand`, `animator`, and `mixMaterial`. [Glass components](docs/glass-components.md) records Rida's and Aave's control mechanics and what remains for the tab bar.
+`bindSwitch` and `bindSlider` in [controls.ts](packages/oneglass/src/controls.ts) accept `{ lens, rest, held, grow, lift }` as a fifth or fourth argument. A held thumb lifts, grows, and clears from an opaque `thumbRest` material into the magnifying `thumbHeld` lens, squashing with speed. The motion primitives behind this are exported for other controls: `Spring`, `liftMachine`, `deform`, `rubberBand`, `animator`, and `mixMaterial`. [Glass components](docs/glass-components.md) records Rida's and Aave's control mechanics and what remains for the tab bar.
 
-The React entry point is [react.tsx](src/lib/liquid-glass/react.tsx). Place `GlassScene` within `GlassProvider`, then attach `GlassLens`, `GlassSwitch`, `GlassSlider`, or `GlassNavigation`. `GlassLens` takes a `lensRef` that receives its lens handle. A ref passed as the scene’s `root` selects a scroll panel. Import [controls.css](src/lib/liquid-glass/controls.css) for the supplied controls.
+The React bindings are documented in the [package README](packages/oneglass/README.md#react). They render plain markup on the server and attach glass after hydration, keep one engine across client-side navigations, and follow an element scroller through `GlassScroller`.
 
 ## Current fidelity
 
@@ -104,76 +115,14 @@ With both playgrounds running and Python Playwright installed with its browsers,
 
 ```bash
 python tests/navbar_browser.py --url 'http://127.0.0.1:4173/?tuner=off' --motion
-python tests/compositor_browser.py --react http://localhost:3000/compositor
+python tests/compositor_browser.py
 python tests/tabbar_browser.py
+python tests/tabbar_browser.py --url 'http://127.0.0.1:4173/playground/tabbar.html?tuner=off&scroller'
+python tests/site_browser.py
 ```
 
 On a Mac with Safari Remote Automation already enabled, `python tests/navbar_browser.py --url 'http://127.0.0.1:4173/?tuner=off' --browsers safari --motion` runs the same fixture in installed Safari using its WebDriver. The suite compares actual glass and body pixels, checks the static optics, exercises a distant jump and real reloads, and reports positional error during native smooth scrolling. In Safari, WebDriver screenshots do not capture a coherent compositor frame, so treat that last figure as unreliable there ([details](docs/fixed-navbar-audit.md#measurements)).
 
----
-
-## Earlier Aave Glass demo
-
-Unminified TypeScript/React port of the Aave Glass displacement-refraction system, extracted from production Turbopack bundles in `reference/`.
-
-## Run
-
-```bash
-npm install
-npm run dev
-```
-
-Open [http://localhost:3000](http://localhost:3000):
-
-- **/single** — one draggable glass lens with parameter controls (spring-smoothed drag + handle chrome)
-- **/multi** — three lenses using multi-lens Safari filter pooling + per-lens drag handles
-- **/showcase** — switch, slider, toggle group, dropdown, and video control demos
-- **/navbar** — fixed liquid-glass navbar refracting a live scroll target without duplicating page content
-
-## Library
-
-Source lives in [`src/lib/aave-glass/`](src/lib/aave-glass/):
-
-```ts
-import AaveGlass, { DEFAULT_LENS_PARAMS, AAVE_GLASS_SELECTOR } from "@/lib/aave-glass";
-
-AaveGlass.General.Provider;
-AaveGlass.General.RefractionTarget;
-AaveGlass.General.RefractionGroup;
-AaveGlass.General.ScrollRoot;
-AaveGlass.FixedNavbar;
-```
-
-Fixed overlays can refract live scrolling content by registering the source once:
-
-```tsx
-<AaveGlass.General.Provider>
-  <AaveGlass.FixedNavbar lens={lens}>Nav content</AaveGlass.FixedNavbar>
-
-  <AaveGlass.General.ScrollRoot>
-    <AaveGlass.General.RefractionTarget>
-      <PageContent />
-    </AaveGlass.General.RefractionTarget>
-  </AaveGlass.General.ScrollRoot>
-</AaveGlass.General.Provider>
-```
-
 ## Reference files
 
-Original minified chunks are kept in `reference/` for golden comparison, including:
-
-- `glass_minified.js` — main AaveGlass module
-- `77837f59d698aeb9.js` — `erf` + `computeDomeConstants` / `domeGradient`
-- `56ff40b2ec692602.css` — glass container styles (`__3yrmUG__container`)
-
-## Safari notes
-
-The port preserves Safari-specific behavior from the original:
-
-- Filter ID versioning on every map/layout update
-- iOS `userSpaceOnUse` filter units
-- 4-slot legacy + 8-slot multi-lens filter pools
-- `-webkit-backdrop-filter` / `-webkit-mask-image`
-- Dev diagnostics (`__diag*` helpers) in development
-
-On iOS, the demo sets `filterResolution={2}` to reduce SVG filter footprint.
+`reference/` keeps the original minified Aave Glass chunks and Rida's demo sources for comparison. Nothing imports them.

@@ -17,7 +17,7 @@ http
           : route === '/lab.css'
             ? 'playground/lab.css'
             : route.slice(1);
-      if (!/^(playground|src\/lib\/liquid-glass)\/[\w./-]+$/.test(file) || file.includes('..')) {
+      if (!/^(playground|packages\/oneglass\/src)\/[\w./-]+$/.test(file) || file.includes('..')) {
         res.writeHead(404).end();
         return;
       }

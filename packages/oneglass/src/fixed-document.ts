@@ -1,0 +1,768 @@
+import { DocumentOutput, releasePixels, type TilePixels } from './document-output';
+import {
+  mod,
+  sourceWindow,
+  tileSpan,
+  type DocumentView,
+  type DrawResult,
+  type Strip,
+} from './document-surface';
+import { readScene, raster, type DisplayList } from './scene-reader';
+import { scrollSampler } from './scroll-sampler';
+import { scrollAssist } from './scroll-assist';
+import { chromeElastic } from './scroll-elastic';
+import { elementScroll, pageScroll, type ScrollSource } from './scroll-source';
+import { isPageRoot } from './scene-reader';
+import type { FrameReport } from './frame-meter';
+import { normalize, opticalReach, type GlassMaterial } from './material';
+import type { LayerState, Rect, SceneRoot, SourceElement } from './types';
+
+interface Counters {
+  sceneReads: number;
+  textMeasurements: number;
+  rasterizations: number;
+  presented: number;
+  discarded: number;
+  starved: number;
+  rasterMs: number;
+  lead: number;
+  drawMs: number;
+  outputScale: number;
+  reducedScales: number;
+  touchError: number;
+  momentumError: number;
+  touchFrames: number;
+  momentumFrames: number;
+}
+export interface FixedDocumentOptions {
+  worker: boolean;
+  /** Extrapolate the sampled scroll offset across the presentation delay. */
+  prediction: boolean;
+  /** Delay between reading the scroll offset and the glass frame reaching the display, in ms. */
+  latency: number;
+  /** Ceiling for the resident document texture, in bytes. */
+  textureBudget: number;
+  /** Count display frames that carry new glass; see `frameMeter`. */
+  measureFrames: boolean;
+  /** Recover sub-pixel motion from whole-pixel scroll reads during slow scrolling. */
+  subpixel: boolean;
+  /** Track a single finger between stale scroll reads during drags; see `scrollAssist`. */
+  touch: boolean;
+  /** Follow iOS's deceleration curve between stale reads after a release; see `scrollAssist`. */
+  momentum: boolean;
+  /**
+   * Canvas pixels per CSS pixel while the viewport or the host is moving (iOS toolbar
+   * transitions), or false to keep the full scale throughout.
+   */
+  transitionScale: number | false;
+  /** Highest canvas pixels per CSS pixel. */
+  maxOutputScale: number;
+}
+
+const TILE = 128;
+const MAX_LEAD = 120;
+const STALE = -1;
+
+// A transformed or contained ancestor can make a fixed descendant move with the page.
+export function isViewportFixed(host: HTMLElement) {
+  if (getComputedStyle(host).position !== 'fixed') return false;
+  for (let parent = host.parentElement; parent; parent = parent.parentElement) {
+    const s = getComputedStyle(parent);
+    if (
+      [s.transform, s.translate, s.rotate, s.scale, s.perspective, s.filter, s.backdropFilter].some(
+        (value) => value && value !== 'none',
+      ) ||
+      /layout|paint|content|strict/.test(s.contain) ||
+      s.contentVisibility === 'auto' ||
+      /transform|translate|rotate|scale|filter|perspective|contain/.test(s.willChange)
+    )
+      return false;
+  }
+  return true;
+}
+
+/**
+ * Where a slow scroll is now, between whole-pixel reads. Each change of a rounded `scrollY`
+ * marks the true position crossing a pixel boundary, so a line through recent changes, set half
+ * a pixel back along the motion, runs continuously through each step. Returns the offset from
+ * the current read, within ±0.5 px, or 0 without a consistent recent motion.
+ */
+function subpixelOffset(steps: { t: number; y: number }[], now: number, y: number) {
+  let n = 0,
+    st = 0,
+    sy = 0;
+  for (const s of steps) if (now - s.t <= 200) (n++, (st += s.t), (sy += s.y));
+  if (n < 3) return 0;
+  const mt = st / n,
+    my = sy / n;
+  let num = 0,
+    den = 0;
+  for (const s of steps)
+    if (now - s.t <= 200) {
+      num += (s.t - mt) * (s.y - my);
+      den += (s.t - mt) ** 2;
+    }
+  if (!(den > 0)) return 0;
+  const b = num / den,
+    estimate = my + b * (now - mt) - 0.5 * Math.sign(b);
+  return Math.max(-0.5, Math.min(0.5, estimate - y));
+}
+
+/** Least-squares slope of recent readings, in CSS pixels per millisecond. */
+function slope(history: { t: number; y: number }[], now: number, window: number) {
+  let n = 0,
+    st = 0,
+    sy = 0;
+  for (const s of history) if (now - s.t <= window) (n++, (st += s.t), (sy += s.y));
+  if (n < 2) return 0;
+  const mt = st / n,
+    my = sy / n;
+  let num = 0,
+    den = 0;
+  for (const s of history)
+    if (now - s.t <= window) {
+      num += (s.t - mt) * (s.y - my);
+      den += (s.t - mt) ** 2;
+    }
+  return den > 0 ? num / den : 0;
+}
+
+/**
+ * The first viewport-fixed lens over the page. The worker keeps a ring of document tiles as a
+ * texture and draws straight into the visible canvas, so scrolling sends only a position.
+ */
+export function fixedDocumentLens(
+  root: SceneRoot,
+  host: HTMLElement,
+  initial: GlassMaterial,
+  sources: Set<SourceElement>,
+  options: FixedDocumentOptions,
+  stats: Counters,
+  onDispose: () => void,
+  /** Extend the canvas this far beyond the host, for layered content that rises above it. */
+  overflow = 0,
+  /** A display list shared with the scene's other fixed lenses. */
+  provideList?: (area: Rect) => { list: DisplayList; read: boolean },
+) {
+  const events = new AbortController();
+  // The page, or the element whose content scrolls behind this lens.
+  const source: ScrollSource = isPageRoot(root)
+    ? pageScroll()
+    : elementScroll(root as HTMLElement);
+  // A scroll-driven animation only follows its nearest scroller, so an element needs its own.
+  // Layered content, and the glyph source kept for a renderer that is replaced.
+  // The canvas extends `overflow` beyond the host, clamped to stay inside the viewport.
+  let insets: [number, number, number, number] = [0, 0, 0, 0],
+    // Whether a layered lens is lifted; a lift restores insets shrunk near the viewport edge.
+    lifted = false;
+  let layers: Omit<LayerState, 'inset'> | undefined,
+    layersChanged = false,
+    glyphSource: HTMLCanvasElement | OffscreenCanvas | undefined;
+  const sendGlyphs = () => {
+    if (!glyphSource || !output.live) return;
+    if (output.mode === 'main') output.glyphs(glyphSource);
+    // A copy, so the source survives for a renderer that replaces this one.
+    else createImageBitmap(glyphSource).then((bitmap) => (alive ? output.glyphs(bitmap) : bitmap.close()));
+  };
+  host.setAttribute('data-glass-lens', '');
+  host.setAttribute('data-glass', 'pending');
+  let material = normalize(initial),
+    alive = true;
+  // Geometry
+  let geometryDirty = true,
+    bounds: Rect = { x: 0, y: 0, width: 0, height: 0 },
+    clip: Rect = { ...bounds },
+    maxScrollY = 0;
+  // Motion
+  let scrollX = NaN,
+    scrollY = NaN,
+    velocity = 0,
+    lead = 0,
+    // Sub-pixel position recovered from whole-pixel reads; see `subpixelOffset`.
+    subpixel = 0,
+    // Cleared by the first fractional read: that browser reports sub-pixel scroll positions itself.
+    wholePixelReads = true,
+    direction = 1,
+    // The side prefetch favours. It follows `direction` only after a tile of travel, so the
+    // short reversals that bounce iOS toolbars don't repaint the ring from the other side.
+    prefetch = 1,
+    turnedAt = NaN,
+    lastChange = 0,
+    sequence = 0,
+    // Set by a jump (navigation, restoration, instant scroll), as opposed to continuous motion.
+    discontinuity = false;
+  const history: { t: number; y: number }[] = [];
+  // Every change of the read, for the sub-pixel estimate; cleared with `history` on reversals.
+  const steps: { t: number; y: number }[] = [];
+  let view: DocumentView | undefined;
+  // Texture supply
+  let strip: Strip | undefined,
+    // The scale a strip was planned for, before any reduction to fit the texture budget.
+    plannedScale = 0,
+    generation = 0,
+    maxTextureSize = 4096,
+    revision = 0,
+    list: DisplayList | undefined,
+    listRevision = -1,
+    listAt = -Infinity;
+  let owners: (number | undefined)[] = [];
+  const current = new Map<number, number>();
+  let pumpQueued = false,
+    pumpTimer = 0,
+    liveAt = 0;
+  // Presentation
+  let shown = false,
+    shownY = NaN;
+  const pixels =
+    typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
+  const channel = new MessageChannel();
+  channel.port1.onmessage = () => {
+    pumpQueued = false;
+    pump();
+  };
+  const output = new DocumentOutput(
+    host,
+    {
+      ready(max) {
+        maxTextureSize = max;
+        strip = undefined; // A new renderer holds no tiles.
+        geometryDirty = true;
+        sample();
+        sampler.wake();
+        sendGlyphs();
+      },
+      drawn: presented,
+      stored(gen, index, stored) {
+        if (!stored && gen === generation && owners[mod(index, strip?.slots ?? 1)] === index) {
+          current.delete(index);
+          stats.discarded++;
+        }
+        schedulePump();
+      },
+      unavailable() {
+        setShown(false);
+      },
+      frames(report) {
+        frameCounts = report;
+      },
+    },
+    overflow,
+  );
+  const sampler = scrollSampler(sample);
+  const assist = scrollAssist(options, stats, events.signal);
+  // Chrome on macOS rubber-bands in the compositor, out of the page's sight; rerun its model.
+  const elastic = chromeElastic(source, events.signal);
+  let stretch = 0;
+
+  function setShown(next: boolean) {
+    if (shown === next) return;
+    shown = next;
+    output.canvas.style.visibility = next ? 'visible' : 'hidden';
+    host.setAttribute('data-glass', next ? 'live' : 'pending');
+  }
+  function presented(result: DrawResult) {
+    if (!alive) return;
+    if (result.drawn) {
+      shownY = result.shownY ?? shownY;
+      if (result.ms !== undefined) stats.drawMs += (result.ms - stats.drawMs) * 0.1;
+      discontinuity = false;
+      setShown(true);
+      stats.presented++;
+    } else if (result.missing) stats.starved++;
+    // During continuous motion a shortfall keeps the previous frame; hiding would flash the
+    // fallback. After a jump the previous frame shows the wrong place, so it is withdrawn.
+    if (!result.drawn && shown && view && discontinuity) {
+      const off = Math.abs(view.lens.y + view.lead - shownY);
+      if (!(off <= view.lens.height + view.padding * 2)) setShown(false);
+    }
+    if (!result.drawn) schedulePump();
+  }
+
+  function padding() {
+    return opticalReach(material, bounds);
+  }
+  const preferredScale = () => Math.min(devicePixelRatio || 1, 2);
+  // The last time the viewport resized or the host moved on screen: an iOS toolbar transition.
+  let transitionAt = -Infinity,
+    restoreTimer = 0,
+    reduced = false,
+    hostTop = NaN;
+  const outputScale = () => {
+    let scale = Math.max(0.5, Math.min(devicePixelRatio || 1, options.maxOutputScale));
+    if (options.transitionScale && reduced) scale = Math.min(scale, Math.max(0.5, options.transitionScale));
+    stats.outputScale = scale;
+    return scale;
+  };
+  /**
+   * Draw at `transitionScale` while the toolbar animates. Each change reallocates the canvas,
+   * so the scale drops once when a transition starts and returns once the viewport has been
+   * still for 400 ms and the page for 150 ms, not on every frame in between.
+   */
+  function viewportMoved() {
+    transitionAt = performance.now();
+    if (!options.transitionScale) return;
+    if (!reduced) {
+      reduced = true;
+      stats.reducedScales++;
+      view = undefined;
+    }
+    clearTimeout(restoreTimer);
+    const restore = () => {
+      if (!alive) return;
+      const now = performance.now(),
+        wait = Math.max(400 - (now - transitionAt), 150 - (now - lastChange));
+      if (wait > 0) return void (restoreTimer = window.setTimeout(restore, wait + 10));
+      reduced = false;
+      view = undefined;
+      sampler.wake();
+    };
+    restoreTimer = window.setTimeout(restore, 410);
+  }
+  function planStrip(lens: Rect, pad: number): Strip | undefined {
+    const margin = pad + 12;
+    const x = Math.floor(lens.x - margin),
+      width = Math.ceil(lens.x + lens.width + margin) - x;
+    if (width <= 0 || lens.height <= 0) return;
+    const rows = Math.ceil((lens.height + 2 * pad) / TILE) + 4;
+    // About two viewports of coverage is plenty; more only costs GPU memory.
+    const enough = Math.max(rows, Math.ceil((clip.height * 2 + lens.height + 2 * pad) / TILE) + 4);
+    let scale = Math.min(preferredScale(), maxTextureSize / width);
+    for (let attempt = 0; attempt < 8; attempt++) {
+      scale = Math.max(1 / TILE, Math.floor(scale * TILE) / TILE);
+      const pixelWidth = Math.ceil(width * scale),
+        tilePixels = TILE * scale;
+      const slots = Math.min(
+        64,
+        enough,
+        Math.floor(options.textureBudget / (pixelWidth * tilePixels * 4)),
+        Math.floor(maxTextureSize / tilePixels),
+      );
+      if (slots >= rows)
+        return { generation: ++generation, x, width, tile: TILE, slots, scale, pixelWidth, tilePixels };
+      scale *= 0.8;
+    }
+  }
+  function ensureStrip(v: DocumentView) {
+    if (!output.live) return;
+    const need = sourceWindow(v);
+    if (
+      strip &&
+      need.x >= strip.x &&
+      need.x + need.width <= strip.x + strip.width &&
+      strip.width <= need.width + 96 &&
+      plannedScale === preferredScale() &&
+      (strip.slots - 1) * TILE >= need.height + 2 * TILE
+    )
+      return;
+    const next = planStrip(v.lens, v.padding);
+    if (!next) return;
+    strip = next;
+    plannedScale = preferredScale();
+    owners = new Array(next.slots);
+    current.clear();
+    output.configure(next);
+  }
+
+  // The viewport as last measured. iOS resizes it as its toolbars show and hide, which moves a
+  // bottom-anchored element against the page; resize events arrive too sparsely to follow that.
+  let viewportKey = '',
+    growInsets = true;
+  function sample() {
+    if (!alive || document.hidden) return false;
+    const vv = window.visualViewport;
+    const key = `${innerWidth},${innerHeight},${vv?.width},${vv?.height},${vv?.offsetLeft},${vv?.offsetTop},${vv?.scale}`;
+    if (key !== viewportKey) {
+      if (viewportKey) viewportMoved();
+      viewportKey = key;
+      geometryDirty = true;
+    }
+    if (geometryDirty) {
+      if (overflow) {
+        const h = host.getBoundingClientRect(),
+          width = document.documentElement.clientWidth,
+          height = innerHeight;
+        const room = [h.top, width - h.right, height - h.bottom, h.left];
+        // iOS Safari treats a fixed element ending within ~3 px of the viewport's bottom edge as a
+        // toolbar: it stops drawing the page beneath its own toolbar and resizes the viewport as the
+        // toolbar moves. Keep the canvas at least 8 px clear of every edge.
+        const next = room.map((space) =>
+          Math.max(0, Math.min(overflow, Math.floor(space) - 8)),
+        ) as typeof insets;
+        // Every change reallocates the canvas. During an iOS toolbar transition the bar slides
+        // toward the edge a few pixels per frame and the viewport size doesn't change, so
+        // following it exactly would resize the canvas on every frame. Shrink past what is
+        // needed, with headroom for the rest of the slide. Grow back only when the overflow is
+        // about to be used: when a layered lens starts to lift above the bar (see `layers`).
+        // Regrowing after every scroll cost two reallocations per toolbar transition.
+        if (next.some((v, i) => v < insets[i])) {
+          insets = insets.map((v, i) => (next[i] < v ? Math.max(0, next[i] - 12) : v)) as typeof insets;
+          output.setInsets(insets);
+        }
+        if (growInsets) {
+          growInsets = false;
+          if (next.some((v, i) => v !== insets[i])) {
+            insets = next;
+            output.setInsets(insets);
+          }
+        }
+      }
+      const b = output.viewport.getBoundingClientRect(),
+        origin = source.origin();
+      // In the scroller's content coordinates, before adding the scroll offset.
+      bounds = { x: b.x - origin.x, y: b.y - origin.y, width: b.width, height: b.height };
+      // The host sliding on screen without a viewport resize is also a toolbar transition.
+      const top = Math.round(b.y - origin.y + insets[0]);
+      if (Number.isFinite(hostTop) && top !== hostTop) viewportMoved();
+      hostTop = top;
+      clip = source.port();
+      maxScrollY = source.max();
+      geometryDirty = false;
+      view = undefined;
+    }
+    const x = source.x(),
+      y = source.y(),
+      now = performance.now();
+    const moved = y !== scrollY;
+    if (moved) {
+      if (Number.isFinite(scrollY)) {
+        const delta = y - scrollY;
+        // A reversal or a discontinuity restarts the estimate.
+        const jump = Math.abs(delta) > clip.height * 0.5;
+        if (jump) discontinuity = true;
+        // Only a known velocity can reverse; clearing from rest would keep the estimate at zero.
+        if (jump || (velocity && Math.sign(delta) !== Math.sign(velocity))) history.length = steps.length = 0;
+        const sign = Math.sign(delta) || direction;
+        if (sign !== direction) turnedAt = scrollY;
+        direction = sign;
+        if (jump) prefetch = direction;
+        else if (prefetch !== direction && Math.abs(y - turnedAt) >= TILE) prefetch = direction;
+      }
+      if (y % 1) wholePixelReads = false;
+      history.push({ t: now, y });
+      steps.push({ t: now, y });
+      while (steps.length > 12 || (steps.length && now - steps[0].t > 200)) steps.shift();
+      while (history.length > 8 || (history.length > 2 && now - history[0].t > 80)) history.shift();
+      lastChange = now;
+    }
+    velocity = now - lastChange > 48 ? 0 : slope(history, now, 64);
+    if (!velocity && history.length > 1) history.splice(0, history.length - 1);
+    let target = options.prediction ? velocity * options.latency : 0;
+    target = Math.max(-MAX_LEAD, Math.min(MAX_LEAD, target));
+    // Keep the lead inside the document, but never undo an overscroll the browser reports: Mac
+    // Safari's rubber band takes scrollY below 0 and past the end, and iOS's past the end. Clamping
+    // to the range there held the glass still (or moved it backwards) while the page bounced.
+    const [low, high] = [Math.min(0, -y), Math.max(0, maxScrollY - y)];
+    target = Math.max(low, Math.min(high, target));
+    const previousLead = lead,
+      previousSubpixel = subpixel,
+      previousStretch = stretch;
+    stretch = elastic?.offset(now) ?? 0;
+    lead += (target - lead) * (target ? 0.6 : 0.45);
+    if (Math.abs(lead) < 0.2 && !target) lead = 0;
+    // WebKit reports scrollY in whole CSS pixels, so a scroll slower than about a pixel a frame
+    // repeats reads while the page moves on in device pixels. Recover the position between
+    // reads; it stays within half a pixel of the read, so it can't contradict it.
+    // Between stale reads, a finger or the momentum curve says where the page is (see
+    // `scrollAssist`); otherwise a slow scroll's sub-pixel position comes from its read history.
+    const assisted = assist.estimate(y, moved, now, maxScrollY, velocity, sampler.clock().interval);
+    const slow = velocity && Math.abs(velocity) * sampler.clock().interval < 1.5;
+    if (Number.isFinite(assisted) && Math.abs(assisted - y) <= 48) {
+      // Take whichever is further along the motion: the estimate, or the read itself. A frame with
+      // a fresh read but no new touch event must still move, and the estimate never pulls the
+      // glass behind a real read.
+      const ahead = assisted - y;
+      subpixel = direction > 0 ? Math.max(ahead, 0) : Math.min(ahead, 0);
+    } else {
+      const recovered = options.subpixel && wholePixelReads && slow ? subpixelOffset(steps, now, y) : 0;
+      if (recovered) subpixel = recovered;
+      else if ((subpixel *= 0.5) && Math.abs(subpixel) < 0.05) subpixel = 0;
+    }
+    // Snap the presented offset to output pixels so resting text stays sharp.
+    const unit = 1 / outputScale();
+    const ahead = Math.max(low, Math.min(high, lead + subpixel));
+    // The rubber band is added after the range clamp: it is the page's own overscroll.
+    const shownLead = Math.round((y + ahead + stretch) / unit) * unit - y;
+    stats.lead = shownLead;
+    const settling = lead !== previousLead || subpixel !== previousSubpixel || stretch !== previousStretch;
+    if (view && !moved && x === scrollX && shownLead === view.lead && !layersChanged) return settling;
+    layersChanged = false;
+    scrollX = x;
+    scrollY = y;
+    const lens = { ...bounds, x: bounds.x + x, y: bounds.y + y };
+    view = {
+      sequence: ++sequence,
+      generation,
+      lens,
+      clip: { ...clip, x: clip.x + x, y: clip.y + y },
+      material,
+      padding: padding(),
+      lead: shownLead,
+      outputScale: outputScale(),
+      layers: layers || overflow ? { ...layers, inset: insets } : undefined,
+      clock: options.measureFrames ? sampler.clock() : undefined,
+    };
+    if (!lens.width || !lens.height) {
+      setShown(false);
+      return false;
+    }
+    ensureStrip(view);
+    view.generation = strip?.generation ?? 0;
+    // After a jump, never show the previous location while the new tiles are on their way.
+    if (
+      shown &&
+      discontinuity &&
+      Math.abs(lens.y + view.lead - shownY) > lens.height + 2 * view.padding &&
+      !resident(view)
+    )
+      setShown(false);
+    output.move(view);
+    schedulePump();
+    return true;
+  }
+
+  function resident(v: DocumentView) {
+    if (!strip || v.generation !== strip.generation) return false;
+    const need = sourceWindow(v);
+    const [a, b] = tileSpan(strip, need.y, need.y + need.height);
+    for (let k = a; k <= b; k++) if (owners[mod(k, strip.slots)] !== k) return false;
+    return true;
+  }
+
+  // ----- Tile supply -----
+  function schedulePump(delay = 0) {
+    if (!alive) return;
+    if (delay > 0) {
+      if (!pumpTimer)
+        pumpTimer = window.setTimeout(() => {
+          pumpTimer = 0;
+          schedulePump();
+        }, delay);
+      return;
+    }
+    if (pumpQueued) return;
+    pumpQueued = true;
+    channel.port2.postMessage(0);
+  }
+  /** Tiles the view needs, in priority order: under the lens, then ahead of travel, then behind. */
+  function wanted(s: Strip, v: DocumentView) {
+    const need = sourceWindow(v);
+    const [a, b] = tileSpan(s, need.y, need.y + need.height);
+    const spare = Math.max(0, s.slots - 1 - (b - a + 1));
+    const speed = Math.abs(velocity);
+    const ahead = speed
+      ? Math.min(spare, Math.max(Math.ceil(spare * 0.55), Math.ceil((speed * 500) / s.tile)))
+      : Math.ceil(spare / 2);
+    const behind = spare - ahead;
+    const order: number[] = [];
+    const mid = (a + b) / 2;
+    for (let k = a; k <= b; k++) order.push(k);
+    order.sort((p, q) => Math.abs(p - mid) - Math.abs(q - mid));
+    const forward = prefetch >= 0 ? 1 : -1;
+    for (let i = 1; i <= Math.max(ahead, behind); i++) {
+      if (i <= ahead) order.push(forward > 0 ? b + i : a - i);
+      if (i <= behind) order.push(forward > 0 ? a - i : b + i);
+    }
+    return order;
+  }
+  function documentList(s: Strip) {
+    if (list && listRevision === revision) return list;
+    const now = performance.now();
+    // Coalesce bursts of mutations; the resident tiles remain on screen meanwhile.
+    if (list && now - listAt < 80) {
+      schedulePump(80 - (now - listAt));
+      return;
+    }
+    const height = source.height();
+    // Past both ends far enough for a rubber band to show the page's background, not an empty texture.
+    const margin = s.tile * 4;
+    const area = { x: s.x, y: -margin, width: s.width, height: height + margin * 2 };
+    if (provideList) {
+      const provided = provideList(area);
+      list = provided.list;
+      if (provided.read) stats.sceneReads++;
+    } else {
+      list = readScene(root, area, sources, { skipFixed: true });
+      stats.sceneReads++;
+    }
+    listRevision = revision;
+    listAt = now;
+    return list;
+  }
+  function rasterTile(s: Strip, index: number, scene: DisplayList): TilePixels | undefined {
+    const before = scene.measurements,
+      started = performance.now();
+    raster(pixels, { x: s.x, y: index * s.tile, width: s.width, height: s.tile }, s.scale, scene, {
+      width: s.pixelWidth,
+      height: s.tilePixels,
+    });
+    stats.textMeasurements += scene.measurements - before;
+    stats.rasterMs += performance.now() - started;
+    stats.rasterizations++;
+    if (output.mode === 'main') return pixels;
+    if (pixels instanceof OffscreenCanvas) return pixels.transferToImageBitmap();
+  }
+  function pump() {
+    const s = strip,
+      v = view;
+    if (!alive || document.hidden || !s || !v || !output.live || v.generation !== s.generation) return;
+    const started = performance.now();
+    // While the page scrolls, prefetch gets a short slice and yields a frame between slices,
+    // so a burst after a reversal or a viewport resize never competes with page frames.
+    // Tiles under the lens always get the full slice.
+    const moving = started - lastChange < 120;
+    const need = sourceWindow(v);
+    const [first, last] = tileSpan(s, need.y, need.y + need.height);
+    for (const index of wanted(s, v)) {
+      const slot = mod(index, s.slots);
+      if (owners[slot] === index && current.get(index) === revision) continue;
+      if (output.inflight >= 6) return; // Resumed by the next stored acknowledgement.
+      const visible = index >= first && index <= last;
+      const spent = performance.now() - started;
+      if (spent > 6) return schedulePump();
+      if (moving && !visible && spent > 2) return schedulePump(8);
+      const scene = documentList(s);
+      if (!scene) return;
+      const evicted = owners[slot];
+      if (evicted !== undefined && evicted !== index) current.delete(evicted);
+      owners[slot] = index;
+      current.set(index, revision);
+      const gen = s.generation;
+      const image = rasterTile(s, index, scene);
+      if (image) output.tile(gen, index, image);
+      else {
+        // An HTML canvas needs an asynchronous copy before it can be transferred.
+        output.inflight++;
+        // createImageBitmap snapshots the canvas synchronously, so the next tile can reuse it.
+        createImageBitmap(pixels as HTMLCanvasElement).then(
+          (bitmap) => {
+            output.inflight--;
+            if (alive && gen === generation) output.tile(gen, index, bitmap);
+            else releasePixels(bitmap);
+          },
+          () => {
+            output.inflight--;
+            current.delete(index);
+          },
+        );
+      }
+    }
+  }
+
+  function invalidate() {
+    revision++;
+    geometryDirty = true;
+    sample();
+    schedulePump();
+  }
+  function placement() {
+    geometryDirty = true;
+    sample();
+    sampler.wake();
+  }
+  const resize = new ResizeObserver(placement);
+  resize.observe(host);
+  const position = new MutationObserver(placement);
+  for (let el: HTMLElement | null = host; el; el = el.parentElement)
+    position.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+  const passive = { signal: events.signal, passive: true };
+  window.addEventListener('wheel', sampler.wake, passive);
+  window.addEventListener('touchstart', sampler.wake, passive);
+  window.addEventListener('touchmove', sampler.wake, passive);
+  window.addEventListener('keydown', sampler.wake, passive);
+  window.visualViewport?.addEventListener('scroll', placement, passive);
+  window.visualViewport?.addEventListener('resize', placement, passive);
+  const scroller = source.element;
+  if (scroller)
+    // The page or an outer scroller carrying the element scroller moves its content under the lens.
+    document.addEventListener(
+      'scroll',
+      (event) => {
+        const target = event.target;
+        if (target === document || (target instanceof Element && target !== scroller && target.contains(scroller)))
+          placement();
+      },
+      { ...passive, capture: true },
+    );
+  let frameCounts: FrameReport | undefined;
+  output.measure(options.measureFrames);
+  output.start(options.worker);
+  return {
+    mode: () => output.mode,
+    /** Start or stop counting this lens's display frames. */
+    measure(on: boolean) {
+      if (!on) frameCounts = undefined;
+      output.measure(on);
+    },
+    /** This lens's frame counts, or undefined when not measuring or not observable. */
+    frames: (): (FrameReport & { lens: string }) | undefined =>
+      frameCounts && {
+        ...frameCounts,
+        lens: host.id || host.getAttribute('aria-label') || host.className.split(' ')[0] || 'lens',
+      },
+    invalidate,
+    handle: {
+      update(next: GlassMaterial) {
+        material = normalize({ ...material, ...next });
+        geometryDirty = true;
+        sample();
+      },
+      invalidate: placement,
+      /** Draw a pill, glyphs, and a refracting lens over the glass. Canvas-local CSS pixels. */
+      layers(next: Omit<LayerState, 'inset'> | null) {
+        layers = next ?? undefined;
+        layersChanged = true;
+        // A lens starting to lift is the moment the overflow is needed: restore it now.
+        const lifting = !!next?.lens && next.lens.presence > 0;
+        if (lifting && !lifted) {
+          geometryDirty = true;
+          growInsets = true;
+        }
+        lifted = lifting;
+        sample();
+      },
+      /** Set the glyph texture: red holds outline glyphs and green filled ones. */
+      glyphs(source: HTMLCanvasElement | OffscreenCanvas) {
+        glyphSource = source;
+        sendGlyphs();
+      },
+      dispose() {
+        if (!alive) return;
+        alive = false;
+        events.abort();
+        
+        resize.disconnect();
+        position.disconnect();
+        sampler.dispose();
+        clearTimeout(pumpTimer);
+        clearTimeout(restoreTimer);
+        channel.port1.close();
+        output.dispose();
+        pixels.width = 1;
+        pixels.height = 1;
+        list = undefined;
+        host.removeAttribute('data-glass-lens');
+        host.removeAttribute('data-glass');
+        onDispose();
+      },
+    },
+    /** Page show, hide, or visibility change: resample; resident tiles stay valid. */
+    hide() {
+      geometryDirty = true;
+      if (!document.hidden) placement();
+    },
+    scroll: sampler.wake,
+    live(source: SourceElement) {
+      const box = list?.liveBoxes.get(source);
+      if (!box || !strip || !view) return;
+      const need = sourceWindow(view);
+      const [a, b] = tileSpan(strip, box.y, box.y + box.height);
+      const [c, d] = tileSpan(strip, need.y, need.y + need.height);
+      const now = performance.now();
+      const all = now - liveAt > 500;
+      if (all) liveAt = now;
+      for (let k = a; k <= b; k++)
+        if ((k >= c - 1 && k <= d + 1) || all) if (current.has(k)) current.set(k, STALE);
+      schedulePump();
+    },
+  };
+}

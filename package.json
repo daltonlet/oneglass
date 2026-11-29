@@ -1,29 +1,18 @@
 {
-	"name": "dalton-liquid-glass",
-	"version": "0.1.0",
-	"private": true,
-	"scripts": {
-		"dev": "next dev",
-		"build": "next build",
-		"start": "next start",
-		"lint": "eslint",
-		"dev:vanilla": "node scripts/vanilla.mjs"
-	},
-	"dependencies": {
-		"babel-plugin-react-compiler": "^1.0.0",
-		"critters": "^0.0.23",
-		"framer-motion": "^11.18.2",
-		"next": "^15.3.3",
-		"react": "^19.1.0",
-		"react-dom": "^19.1.0"
-	},
-	"devDependencies": {
-		"@types/node": "^22.15.21",
-		"@types/react": "^19.1.4",
-		"@types/react-dom": "^19.1.5",
-		"eslint": "^9.27.0",
-		"eslint-config-next": "^15.3.3",
-		"sass": "^1.89.0",
-		"typescript": "^5.8.3"
-	}
+  "name": "oneglass-workspace",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build -w oneglass && npm run build -w site",
+    "dev": "npm run build -w oneglass && (npm run dev -w oneglass & npm run dev -w site)",
+    "playground": "node scripts/vanilla.mjs",
+    "typecheck": "npm run typecheck -w oneglass && tsc --noEmit -p . && npm run typecheck -w site"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.21",
+    "typescript": "^5.8.3"
+  }
 }

@@ -1,5 +1,4 @@
-import { createGlassEngine } from '../src/lib/liquid-glass/index';
-import { bindNavigation, bindSlider, bindSwitch, thumbRest } from '../src/lib/liquid-glass/controls';
+import { bindNavigation, bindSlider, bindSwitch, createGlassEngine, thumbRest } from 'oneglass';
 import { attachPrint } from './live-print';
 import { dragLens, names } from './interaction';
 const element = (id: string) => document.getElementById(id)!;

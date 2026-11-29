@@ -1,6 +1,7 @@
-import { createGlassEngine, createTabBar, presets } from '../src/lib/liquid-glass/index';
+import { createGlassEngine, createTabBar, presets } from 'oneglass';
 import { attachTuner } from './tuner';
 import { createMeter } from './meter';
+import { sections } from './tabbar-content';
 
 const query = new URLSearchParams(location.search);
 export const engine = createGlassEngine({
@@ -18,73 +19,15 @@ export const engine = createGlassEngine({
   // on an iPhone 17 Pro Max the difference was within run-to-run noise.
   transitionScale: Number(query.get('transitionscale')) || false,
 });
-const scene = engine.createScene({ root: document.body });
+// ?scroller runs the page inside a full-screen scroll container, an app shell's layout: on iOS,
+// Safari hands an element scroller's offset to the page on more frames than the document's.
+const appScroller = query.has('scroller') ? document.getElementById('app-scroller')! : null;
+if (appScroller) appScroller.classList.add('app-scroller');
+else document.getElementById('app-scroller')!.replaceWith(...document.getElementById('app-scroller')!.childNodes);
+const scene = engine.createScene({ root: appScroller ?? document.body });
 const feed = document.getElementById('feed')!;
 const title = document.getElementById('section-title')!;
 
-const palette = ['#ff5f45', '#ffb340', '#5fd38d', '#38b6ff', '#5b5bff', '#c85bff'];
-const art = [
-  'linear-gradient(135deg, #ff5f45, #ffb340)',
-  'radial-gradient(circle at 30% 25%, #b8f3ff, #38b6ff 45%, #1d3fb8)',
-  'linear-gradient(160deg, #2a1b5e, #c85bff 60%, #ffb3e6)',
-  'linear-gradient(180deg, #24205a, #6a3a8f 42%, #ef7a54 78%, #ffd38a)',
-];
-const people = [
-  'Maya Lin',
-  'Theo Park',
-  'Ines Duarte',
-  'Kofi Mensah',
-  'Ava Rossi',
-  'Jun Sato',
-  'Lena Novak',
-  'Omar Haddad',
-];
-const lines = [
-  'Shot this through a glass of water on the windowsill. The light did all the work.',
-  'New palette for the spring issue. Every swatch passes contrast on both backgrounds.',
-  'Field recording from the harbour: gulls, rigging, and one very patient ferry.',
-  'Prototype of the reading view. Type size follows the distance from the screen.',
-];
-const esc = (s: string) => s.replace(/[<&]/g, (c) => (c === '<' ? '&lt;' : '&amp;'));
-const avatar = (i: number) =>
-  `<span class="avatar" style="background:linear-gradient(135deg,${palette[i % 6]},${palette[(i + 2) % 6]})"></span>`;
-
-function home() {
-  // Long enough to scroll, fling, and reverse several times.
-  return Array.from({ length: 30 }, (_, i) => {
-    const media =
-      i % 3 === 1
-        ? `<div class="media stripes">Rules</div>`
-        : i % 5 === 4
-          ? ''
-          : `<div class="media" style="background:${art[i % art.length]}">${['Prism', 'Lagoon', 'Orchid', 'Dusk'][i % 4]}</div>`;
-    return `<article class="post"><div class="post-head">${avatar(i)}<div><b>${people[i % 8]}</b><small>@${people[i % 8].split(' ')[0].toLowerCase()} · ${i + 2}h</small></div></div>
-      <p>${esc(lines[i % lines.length])}</p>${media}<div class="actions"><span>♡ ${12 + i * 7}</span><span>↻ ${3 + i}</span><span>↗ Share</span></div></article>`;
-  }).join('');
-}
-function list(kind: 'messages' | 'activity') {
-  return Array.from({ length: 40 }, (_, i) => {
-    const text =
-      kind === 'messages'
-        ? esc(lines[i % lines.length])
-        : ['liked your post', 'started following you', 'replied to you', 'shared your photo'][i % 4];
-    const badge = kind === 'messages' && i % 3 === 0 ? `<span class="badge">${(i % 5) + 1}</span>` : '';
-    return `<div class="row">${avatar(i)}<div><b>${people[i % 8]}</b><small>${text}</small></div>${badge}</div>`;
-  }).join('');
-}
-function profile() {
-  return (
-    `<article class="post"><div class="post-head">${avatar(3)}<div><b>Glass studies</b><small>@glass</small></div></div>
-    <p>Notes on optics for interfaces. Refraction, frost, and the light along a rim.</p>
-    <div class="media" style="background:${art[3]}">Horizon</div></article>` + home()
-  );
-}
-const sections = [
-  { label: 'Home', icon: 'home', render: home },
-  { label: 'Messages', icon: 'messages', render: () => list('messages') },
-  { label: 'Activity', icon: 'bell', render: () => list('activity') },
-  { label: 'Profile', icon: 'person', render: profile },
-] as const;
 function show(index: number) {
   title.textContent = sections[index].label;
   feed.innerHTML = sections[index].render();
@@ -131,8 +74,9 @@ if (query.has('debug')) {
   const meter = createMeter(engine, {
     edge: tabbar,
     layout: { host: tabbar, surface: tabbar.querySelector('[data-glass-surface]') },
+    scroller: appScroller,
     extra: () => [
-      `sub-pixel recovery ${query.get('subpixel') === 'off' ? 'off' : 'on'} · touch assist ${query.get('touch') === 'off' ? 'off' : 'on'} · momentum assist ${query.get('momentum') === 'off' ? 'off' : 'on'}`,
+      `scrolls in ${appScroller ? 'an element (?scroller)' : 'the page'} · sub-pixel recovery ${query.get('subpixel') === 'off' ? 'off' : 'on'} · touch assist ${query.get('touch') === 'off' ? 'off' : 'on'} · momentum assist ${query.get('momentum') === 'off' ? 'off' : 'on'}`,
       ...(query.get('transitionscale')
         ? [`reduced to ${query.get('transitionscale')}× ${engine.stats().reducedScales} times`]
         : []),

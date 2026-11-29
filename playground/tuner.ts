@@ -1,5 +1,4 @@
-import { presets, type GlassMaterial, type Lens, type GlassEngine } from '../src/lib/liquid-glass/index';
-import { parameters, type ParameterSpec } from '../src/lib/liquid-glass/material';
+import { parameters, presets, type GlassEngine, type GlassMaterial, type Lens, type ParameterSpec } from 'oneglass';
 import { createMeter, type MeterOptions } from './meter';
 
 const groups = ['Shape', 'Refraction', 'Frost', 'Tone', 'Light'] as const;
