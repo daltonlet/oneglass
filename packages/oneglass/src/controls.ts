@@ -21,12 +21,13 @@ export interface ThumbOptions {
   /** Material at rest and fully lifted; the thumb morphs between them as it lifts. */
   rest?: GlassMaterial;
   held?: GlassMaterial;
-  /** Thumb scale when fully lifted. */
+  /** Thumb scale when fully lifted. Defaults to Rida's 37 × 24 → 59 × 39.3. */
   grow?: { x: number; y: number };
   lift?: LiftSpec;
 }
 
 /** An opaque white thumb, as in Rida's switch at rest. */
+// prettier-ignore
 export const thumbRest: GlassMaterial = {
   radius: 999, refraction: 0, bevel: 0, magnify: 1, magnifyY: 0, dispersion: 0, blur: 0,
   lift: 0, gain: 1, curve: 0, saturation: 1, tint: 1, tintColor: '#ffffff',
@@ -36,12 +37,16 @@ export const thumbRest: GlassMaterial = {
  * The lifted thumb from Rida's switch: 1.18 × 1.30 magnification, an 8 px inward pull in a thin
  * rim band, a 0.1 wash, side shade, and a glint along the top and bottom.
  */
+// prettier-ignore
 export const thumbHeld: GlassMaterial = {
   radius: 999, refraction: -8, bevel: 4, curvature: 2, magnify: 1.18, magnifyY: 1.3, dispersion: 0.6, blur: 0,
   lift: 0.1, gain: 0.9, curve: 0, saturation: 1.05, tint: 0, tintColor: '#ffffff',
   lightAngle: 0, specular: 0.6, specularWidth: 2.5, specularPower: 1, glint: 1, sheen: 0.04, sheenDepth: 4,
   rimLine: 0.18, rimLineWidth: 0.8, innerShadow: 0.09, innerShadowWidth: 5,
 };
+
+/** Rida's switch thumb grows from 37 × 24 at rest to 59 × 39.3 while held. */
+const HELD_GROWTH = { x: 59 / 37, y: 39.3 / 24 };
 
 const smoothstep = (a: number, b: number, x: number) => {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
@@ -55,7 +60,7 @@ const smoothstep = (a: number, b: number, x: number) => {
 function glassThumb(thumb: HTMLElement, options: ThumbOptions) {
   const rest = options.rest ?? thumbRest,
     held = options.held ?? thumbHeld,
-    grow = options.grow ?? { x: 1.55, y: 1.45 };
+    grow = options.grow ?? HELD_GROWTH;
   const lift = liftMachine(options.lift ?? switchLift),
     squash = deform();
   let x = 0,
@@ -118,7 +123,8 @@ export function bindSwitch(
   const events = new AbortController(),
     on = { signal: events.signal };
   const glass = glassThumb(thumb, options);
-  const travel = () => Math.max(1, button.clientWidth - thumb.offsetWidth - 8);
+  // The thumb's inset from the track's ends comes from CSS (2 px in Rida's switch).
+  const travel = () => Math.max(1, button.clientWidth - thumb.offsetWidth - thumb.offsetLeft * 2);
   const drive = animator((dt) => {
     // Rida moves the switch thumb by exponential smoothing (τ 78 ms), not a spring.
     const k = reducedMotion() ? 1 : 1 - Math.exp(-dt / 0.078);
@@ -235,7 +241,10 @@ export function bindSlider(
 ) {
   const events = new AbortController(),
     on = { signal: events.signal };
-  const glass = glassThumb(thumb, { grow: { x: 1.5, y: 1.5 }, ...options });
+  const glass = glassThumb(thumb, options);
+  // The filled part of the track ends under the thumb's centre.
+  const root = input.parentElement;
+  const fill = () => root?.style.setProperty('--lg-fill', `${(follow.value + thumb.offsetWidth / 2).toFixed(1)}px`);
   // Keyboard and programmatic changes glide (Rida's follow spring); a held thumb tracks the finger.
   const follow = new Spring(0, { dampingRatio: 0.75, response: 0.3 });
   let pointer: number | null = null,
@@ -252,6 +261,7 @@ export function bindSlider(
     else follow.to(target);
     const moving = follow.step(dt);
     glass.x = follow.value;
+    fill();
     const lifting = glass.lift.step(dt);
     const squashing = glass.squash.step(dt);
     glass.paint();
@@ -301,11 +311,13 @@ export function bindSlider(
   const resize = new ResizeObserver(() => {
     follow.snap(position());
     glass.x = follow.value;
+    fill();
     glass.paint();
   });
   resize.observe(input);
   follow.snap(position());
   glass.x = follow.value;
+  fill();
   glass.squash.reset();
   glass.refresh();
   return {
@@ -321,69 +333,170 @@ export function bindSlider(
     },
   };
 }
-export function bindNavigation(
-  button: HTMLButtonElement,
-  panel: HTMLElement,
-  onOpen?: (open: boolean) => void,
-) {
+/** Options for `bindMenu`. */
+export interface MenuOptions {
+  /** Called when the menu opens or closes. */
+  onOpenChange?: (open: boolean) => void;
+  /** Called with the item a press-and-drag or a click picked, before its own click runs. */
+  onSelect?: (item: HTMLElement) => void;
+}
+
+// Rida's contents menu: a panel that grows from the button over ζ0.75 r0.35 and shrinks back over
+// ζ0.8 r0.49. The CSS transitions in controls.css approximate those springs.
+const OPEN_MS = 420,
+  CLOSE_MS = 300,
+  // Opening starts from a square this size centred on the button.
+  SEED = 18,
+  // Panel distance from the button and from the viewport edges.
+  GAP = 8,
+  VIEWPORT_INSET = 16;
+
+/**
+ * A button that opens a panel of links or actions, after the iOS 26 contents menu. The panel is
+ * shown in the browser's top layer (the `popover` attribute) so no container can clip it, placed
+ * beside the button, and grown from the button's centre.
+ *
+ * Input: a click toggles it; press and hold (or press and drag) opens it, and releasing over an
+ * item picks it. Arrow keys move between items, Home and End jump, Escape closes and returns
+ * focus to the button, and a press outside closes it.
+ *
+ * Markup: a `button` and a panel element (any element; it gets `popover="manual"`) whose
+ * `a[href]` and `button` descendants are the items. See `GlassMenu` for the React version.
+ */
+export function bindMenu(button: HTMLButtonElement, panel: HTMLElement, options: MenuOptions = {}) {
   const events = new AbortController(),
-    options = { signal: events.signal };
+    on = { signal: events.signal };
   let opened = false,
     held = false,
     timer = 0,
+    hideTimer = 0,
     pointer: number | null = null,
+    startX = 0,
     startY = 0;
+  const popover = typeof panel.showPopover === 'function';
+  if (popover) panel.setAttribute('popover', 'manual');
+  button.setAttribute('aria-expanded', 'false');
+  if (panel.id) button.setAttribute('aria-controls', panel.id);
   const items = () => Array.from(panel.querySelectorAll<HTMLElement>('a[href],button:not([disabled])'));
+
+  /** Place the panel beside the button, inside the viewport, and aim its growth at the button. */
+  function place() {
+    const b = button.getBoundingClientRect(),
+      width = panel.offsetWidth,
+      height = panel.offsetHeight;
+    const vw = document.documentElement.clientWidth,
+      vh = window.innerHeight;
+    // Align the edge nearer the middle of the screen with the button's, so the panel opens inward.
+    let left = b.left + b.width / 2 < vw / 2 ? b.left : b.right - width;
+    left = Math.max(VIEWPORT_INSET, Math.min(vw - VIEWPORT_INSET - width, left));
+    const below = b.bottom + GAP + height <= vh - VIEWPORT_INSET || b.top - GAP - height < VIEWPORT_INSET;
+    const top = below ? b.bottom + GAP : b.top - GAP - height;
+    panel.style.left = `${Math.round(left)}px`;
+    panel.style.top = `${Math.round(Math.max(VIEWPORT_INSET, top))}px`;
+    // The seed square, as clip-path insets from each side of the panel.
+    const cx = b.left + b.width / 2 - left,
+      cy = b.top + b.height / 2 - top;
+    const clamp = (v: number, max: number) => Math.max(0, Math.min(max, v));
+    panel.style.setProperty('--lg-seed-top', `${clamp(cy - SEED / 2, height)}px`);
+    panel.style.setProperty('--lg-seed-right', `${clamp(width - cx - SEED / 2, width)}px`);
+    panel.style.setProperty('--lg-seed-bottom', `${clamp(height - cy - SEED / 2, height)}px`);
+    panel.style.setProperty('--lg-seed-left', `${clamp(cx - SEED / 2, width)}px`);
+    panel.style.setProperty('--lg-origin', `${clamp(cx, width)}px ${clamp(cy, height)}px`);
+    panel.dataset.side = below ? 'below' : 'above';
+  }
   function set(open: boolean, focus = false) {
-    const changed = opened !== open;
+    if (opened === open) {
+      if (focus) (open ? items()[0] : button)?.focus();
+      return;
+    }
     opened = open;
-    panel.hidden = !open;
+    clearTimeout(hideTimer);
     button.setAttribute('aria-expanded', String(open));
+    if (open) {
+      panel.hidden = false;
+      if (popover && !panel.matches(':popover-open')) panel.showPopover();
+      panel.dataset.state = 'closed';
+      place();
+      // Start from the seed, then grow on the next frame so the transition runs.
+      void panel.offsetWidth;
+      requestAnimationFrame(() => {
+        if (opened) panel.dataset.state = 'open';
+      });
+    } else {
+      panel.dataset.state = 'closed';
+      for (const item of items()) delete item.dataset.active;
+      hideTimer = window.setTimeout(
+        () => {
+          if (opened) return;
+          if (popover && panel.matches(':popover-open')) panel.hidePopover();
+          panel.hidden = true;
+        },
+        reducedMotion() ? 0 : CLOSE_MS,
+      );
+    }
     if (focus) (open ? items()[0] : button)?.focus();
-    if (changed) onOpen?.(open);
+    options.onOpenChange?.(open);
   }
   function cancel() {
     clearTimeout(timer);
     pointer = null;
     delete button.dataset.pressed;
   }
+  /** The item under a point, if it is in this panel. */
+  const itemAt = (x: number, y: number) => {
+    const hit = document.elementFromPoint(x, y)?.closest<HTMLElement>('a[href],button');
+    return hit && panel.contains(hit) ? hit : null;
+  };
+
   button.addEventListener(
     'pointerdown',
     (e) => {
       if (!e.isPrimary || e.button !== 0) return;
       pointer = e.pointerId;
+      startX = e.clientX;
       startY = e.clientY;
       held = false;
       button.setPointerCapture(pointer);
       button.dataset.pressed = 'true';
+      // Rida opens on a 0.16 s hold.
       timer = window.setTimeout(() => {
         held = true;
         set(true);
-      }, 320);
+      }, 160);
     },
-    options,
+    on,
   );
   button.addEventListener(
     'pointermove',
     (e) => {
-      if (pointer === e.pointerId && Math.abs(e.clientY - startY) > 7) {
+      if (pointer !== e.pointerId) return;
+      if (!held && Math.hypot(e.clientX - startX, e.clientY - startY) > 7) {
         held = true;
         set(true);
       }
+      if (!held) return;
+      // While dragging, highlight the item under the finger.
+      const hit = itemAt(e.clientX, e.clientY);
+      for (const item of items()) {
+        if (item === hit) item.dataset.active = 'true';
+        else delete item.dataset.active;
+      }
     },
-    options,
+    on,
   );
   button.addEventListener(
     'pointerup',
     (e) => {
       if (pointer !== e.pointerId) return;
       cancel();
-      if (held) {
-        const hit = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('button,a');
-        if (hit && panel.contains(hit)) hit.click();
+      if (!held) return;
+      const hit = itemAt(e.clientX, e.clientY);
+      if (hit) {
+        options.onSelect?.(hit);
+        hit.click();
       }
     },
-    options,
+    on,
   );
   button.addEventListener(
     'pointercancel',
@@ -392,71 +505,82 @@ export function bindNavigation(
       if (held) set(false);
       held = false;
     },
-    options,
+    on,
   );
   button.addEventListener(
     'click',
     (e) => {
+      // A press that opened the menu by holding has already done its work.
       if (held && e.detail) {
         held = false;
         return;
       }
       set(!opened, e.detail === 0);
     },
-    options,
+    on,
   );
   panel.addEventListener(
     'click',
     (e) => {
-      if ((e.target as Element).closest('a,button')) set(false);
+      const item = (e.target as Element).closest<HTMLElement>('a,button');
+      if (!item) return;
+      if (e.isTrusted) options.onSelect?.(item);
+      set(false);
     },
-    options,
+    on,
   );
   document.addEventListener(
     'pointerdown',
     (e) => {
       if (opened && !button.contains(e.target as Node) && !panel.contains(e.target as Node)) set(false);
     },
-    options,
+    on,
   );
   document.addEventListener(
     'keydown',
     (e) => {
       if (!opened) return;
       if (e.key === 'Escape') {
+        e.preventDefault();
         set(false, true);
         return;
       }
       if (!panel.contains(document.activeElement) && button !== document.activeElement) return;
-      const links = items(),
-        index = links.indexOf(document.activeElement as HTMLElement);
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        links[(index + (e.key === 'ArrowDown' ? 1 : -1) + links.length) % links.length]?.focus();
-      }
+      const list = items(),
+        index = list.indexOf(document.activeElement as HTMLElement);
+      const next =
+        e.key === 'ArrowDown'
+          ? (index + 1) % list.length
+          : e.key === 'ArrowUp'
+            ? (index - 1 + list.length) % list.length
+            : e.key === 'Home'
+              ? 0
+              : e.key === 'End'
+                ? list.length - 1
+                : -1;
+      if (next < 0) return;
+      e.preventDefault();
+      list[next]?.focus();
     },
-    options,
+    on,
   );
-  const progress = button.querySelector<HTMLElement>('.lg-progress');
-  const track = () => {
-    const root = document.scrollingElement;
-    if (progress && root) {
-      const extent = root.scrollHeight - root.clientHeight;
-      progress.style.transform =
-        'scaleX(' + (extent ? Math.max(0, Math.min(1, root.scrollTop / extent)) : 0) + ')';
-    }
-  };
-  document.addEventListener('scroll', track, { passive: true, signal: events.signal });
-  const resize = new ResizeObserver(track);
-  resize.observe(document.documentElement);
-  track();
-  set(false);
+  // Keep the panel beside the button while the page scrolls or resizes.
+  const follow = () => opened && place();
+  window.addEventListener('resize', follow, on);
+  document.addEventListener('scroll', follow, { ...on, passive: true, capture: true });
+  panel.hidden = true;
+  panel.dataset.state = 'closed';
   return {
+    /** Open or close; `focus` moves focus into the panel or back to the button. */
     set,
+    get open() {
+      return opened;
+    },
     dispose() {
       cancel();
-      resize.disconnect();
+      clearTimeout(hideTimer);
       events.abort();
+      if (popover && panel.matches(':popover-open')) panel.hidePopover();
     },
   };
 }

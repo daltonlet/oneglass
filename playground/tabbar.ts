@@ -1,4 +1,4 @@
-import { createGlassEngine, createTabBar, presets } from 'oneglass';
+import { createGlassEngine, createTabBar, isPresetName, presets } from 'oneglass';
 import { attachTuner } from './tuner';
 import { createMeter } from './meter';
 import { sections } from './tabbar-content';
@@ -34,8 +34,9 @@ function show(index: number) {
 }
 show(0);
 
+const requested = query.get('preset');
 const material = {
-  ...(presets[query.get('preset') ?? 'clear']?.material ?? presets.clear.material),
+  ...presets[isPresetName(requested) ? requested : 'clear'].material,
   radius: 999,
 };
 // A second fixed lens: each viewport-fixed lens gets its own surface and resident tiles.

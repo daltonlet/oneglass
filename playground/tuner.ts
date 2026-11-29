@@ -1,4 +1,4 @@
-import { parameters, presets, type GlassEngine, type GlassMaterial, type Lens, type ParameterSpec } from 'oneglass';
+import { isPresetName, parameters, presets, type GlassEngine, type GlassMaterial, type Lens, type ParameterSpec } from 'oneglass';
 import { createMeter, type MeterOptions } from './meter';
 
 const groups = ['Shape', 'Refraction', 'Frost', 'Tone', 'Light'] as const;
@@ -44,8 +44,8 @@ export function attachTuner(
   select.append(new Option('Custom', ''));
   for (const [id, preset] of Object.entries(presets)) select.append(new Option(preset.label, id));
   select.onchange = () => {
+    if (!isPresetName(select.value)) return;
     const preset = presets[select.value];
-    if (!preset) return;
     // A preset is a complete material: unspecified parameters return to their defaults.
     const full: GlassMaterial = { tintColor: '#ffffff' };
     for (const p of parameters) (full as Record<string, unknown>)[p.key] = p.default;
@@ -63,7 +63,7 @@ export function attachTuner(
   description.className = 'tuner-description';
   body.append(presetRow, description);
 
-  if (preset && presets[preset]) {
+  if (isPresetName(preset)) {
     select.value = preset;
     description.textContent = presets[preset].description;
   }

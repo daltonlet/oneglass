@@ -1,64 +1,219 @@
 /**
- * The glass material: every visual parameter, its default, the range a control should offer,
- * and the hard limit the renderer accepts. Lengths are CSS pixels and angles are degrees.
+ * The look of a piece of glass. Every field is optional: unset fields take the preset's value
+ * when a preset is used, and otherwise the default listed here. Lengths are CSS pixels, angles
+ * degrees. "Range" is the span a control should offer; the renderer accepts wider values (see
+ * `parameters` for the hard limits).
+ *
+ * @example
+ * <Glass preset="liquid" material={{ radius: 999, blur: 6, tint: 0.2, tintColor: '#ffd6e8' }} />
  */
 export interface GlassMaterial {
-  /** Draw the reconstructed backdrop without optics, to check registration. */
-  inspection?: boolean;
-  /** Corner radius. A value above half the short side makes a pill or circle. */
-  radius?: number;
-  /** Width of the curved rim. Zero follows the corner radius. */
-  bevel?: number;
-  /** Falloff exponent of the bend across the bevel: 1 is linear, 2.5 is Apple's bar, 8 hugs the edge. */
-  curvature?: number;
+  // ---- Shape ----
+
   /**
-   * Largest displacement at the rim. Negative samples inward, magnifying the edge into a rolled
-   * lip (Apple, Rida, Aave). Positive samples outward, drawing content in before it arrives.
+   * Corner radius of the glass, in CSS px. Match the element's CSS `border-radius`; the glass takes
+   * its shape from this value, not from CSS. A value above half the short side makes a pill or
+   * circle, so `999` works for both.
+   * @default 24
+   * @range 0–200
+   */
+  radius?: number;
+  /**
+   * Width of the curved rim, in CSS px. Refraction, light and shadow happen across this band; the
+   * face inside it is flat. `0` makes the rim as wide as the corner radius.
+   * @default 0
+   * @range 0–120
+   */
+  bevel?: number;
+  /**
+   * How sharply the bend falls off across the rim. `1` is linear, `2.5` matches Apple's bars, `8`
+   * concentrates the bend against the edge.
+   * @default 2.5
+   * @range 0.5–12
+   */
+  curvature?: number;
+
+  // ---- Refraction ----
+
+  /**
+   * Largest displacement at the rim, in CSS px. Negative samples inward, magnifying the edge into
+   * a rolled lip (the iOS look). Positive samples outward, drawing content in before it arrives
+   * under the glass.
+   * @default 11
+   * @range -80–120
    */
   refraction?: number;
-  /** Scale of the backdrop seen through the face; above 1 magnifies. */
+  /**
+   * Magnification of the backdrop seen through the face. Above 1 magnifies, below 1 shrinks.
+   * @default 1
+   * @range 0.5–2
+   */
   magnify?: number;
-  /** Vertical magnification when it differs (Rida's switch uses 1.18 across, 1.30 down). 0 follows `magnify`. */
+  /**
+   * Vertical magnification when it should differ from `magnify` (Rida's switch thumb uses 1.18
+   * across and 1.30 down). `0` follows `magnify`.
+   * @default 0
+   * @range 0–2
+   */
   magnifyY?: number;
-  /** Separation of red and blue along the rim normal at full refraction. */
+  /**
+   * Colour fringe: how far red and blue separate along the rim at full refraction, in CSS px.
+   * @default 0.9
+   * @range 0–24
+   */
   dispersion?: number;
-  /** Gaussian frost, as a standard deviation. */
+
+  // ---- Frost ----
+
+  /**
+   * Frost, as a Gaussian blur's standard deviation in CSS px. `0` is clear glass; around `10` is
+   * iOS regular glass.
+   * @default 1.4
+   * @range 0–40
+   */
   blur?: number;
-  /** Gamma the frost averages in: 2.2 is linear light, lower favours dark detail. */
+  /**
+   * Gamma the frost averages colours in. `2.2` blurs in linear light, as real frosted glass does;
+   * lower values keep dark detail, such as text, more visible.
+   * @default 2.2
+   * @range 0.5–3
+   */
   frostGamma?: number;
-  /** Tone curve on luminance, keeping chroma: L' = lift + gain·L − curve·L². */
+
+  // ---- Tone ----
+
+  /**
+   * Constant term of the tone curve applied to luminance, keeping chroma:
+   * `L' = lift + gain·L − curve·L²`. Raise it to milk the glass toward white.
+   * @default 0
+   * @range -0.5–1
+   */
   lift?: number;
+  /**
+   * Linear term of the tone curve (see `lift`). Below 1 flattens contrast.
+   * @default 1
+   * @range 0–2
+   */
   gain?: number;
+  /**
+   * Squared term of the tone curve (see `lift`). Positive values compress highlights.
+   * @default 0
+   * @range -1–1
+   */
   curve?: number;
+  /**
+   * Colour saturation of what is seen through the glass. `1` leaves it unchanged.
+   * @default 1.08
+   * @range 0–3
+   */
   saturation?: number;
-  /** Mix toward `tintColor` after the tone curve. */
+  /**
+   * How far to mix toward `tintColor` after the tone curve. `0` is untinted, `1` is solid colour.
+   * @default 0.08
+   * @range 0–1
+   */
   tint?: number;
-  /** Any CSS color. */
+  /**
+   * Colour to tint toward. Any CSS colour.
+   * @default '#ffffff'
+   */
   tintColor?: string;
-  /** Direction the light comes from, clockwise from the top. */
+
+  // ---- Light ----
+
+  /**
+   * Direction the light comes from, in degrees clockwise from the top.
+   * @default 0
+   * @range -180–180
+   */
   lightAngle?: number;
-  /** Gleam of the bevel's rolled edge facing the light. */
+  /**
+   * Brightness of the gleam along the rolled edge facing the light.
+   * @default 0.35
+   * @range 0–2
+   */
   specular?: number;
-  /** Width of the rolled edge that gleams. */
+  /**
+   * Width of the edge that gleams, in CSS px.
+   * @default 1.2
+   * @range 0.2–12
+   */
   specularWidth?: number;
-  /** Angular falloff of the gleam; higher concentrates it where the rim faces the light. */
+  /**
+   * Angular falloff of the gleam. Higher values concentrate it where the rim faces the light.
+   * @default 3
+   * @range 0.5–12
+   */
   specularPower?: number;
-  /** Gleam on the opposite rim, as a share of `specular`. */
+  /**
+   * Gleam on the rim opposite the light, as a share of `specular`.
+   * @default 0.5
+   * @range 0–1.5
+   */
   glint?: number;
-  /** Screen-blended sheen along both lit arcs. */
+  /**
+   * Strength of a soft, screen-blended sheen along both lit arcs.
+   * @default 0.06
+   * @range 0–0.6
+   */
   sheen?: number;
+  /**
+   * How far the sheen reaches in from the rim, in CSS px.
+   * @default 6
+   * @range 0.5–40
+   */
   sheenDepth?: number;
-  /** Broad highlight lobe on the corners along the light axis (Aave). */
+  /**
+   * Broad highlight on the corners along the light axis (the Aave look).
+   * @default 0
+   * @range 0–1
+   */
   glow?: number;
+  /**
+   * How far the corner glow spreads, as a share of the shape.
+   * @default 0.5
+   * @range 0.05–1
+   */
   glowSpread?: number;
-  /** Thin white line just inside the edge. */
+  /**
+   * Opacity of a thin white line just inside the edge.
+   * @default 0
+   * @range 0–1
+   */
   rimLine?: number;
+  /**
+   * Width of the rim line, in CSS px.
+   * @default 1
+   * @range 0.25–6
+   */
   rimLineWidth?: number;
-  /** Darkening of the rim facing away from the light. */
+  /**
+   * Darkening of the rim facing away from the light.
+   * @default 0
+   * @range 0–1
+   */
   innerShadow?: number;
+  /**
+   * Width of the inner shadow, in CSS px.
+   * @default 8
+   * @range 1–48
+   */
   innerShadowWidth?: number;
-  /** Highlights darken instead of lighten over bright backdrops, for legibility on white. */
+  /**
+   * Over bright backdrops, highlights darken instead of lighten, so the edge stays visible on white.
+   * @default 0
+   * @range 0–1
+   */
   adaptive?: number;
+
+  // ---- Debugging ----
+
+  /**
+   * Draw the reconstructed backdrop without any optics, to check that the glass lines up with the
+   * page beneath it.
+   * @default false
+   */
+  inspection?: boolean;
 }
 
 export interface ParameterSpec {
@@ -207,18 +362,36 @@ export function opticalReach(m: ResolvedMaterial, size?: { width: number; height
   return Math.ceil(Math.abs(m.refraction) + m.dispersion + m.blur * 3 + zoom + 3);
 }
 
+/** A named starting material. */
 export interface GlassPreset {
+  /** Display name, for menus. */
   label: string;
+  /** What the preset looks like and where it comes from. */
   description: string;
   /** Parameters that differ from the defaults. Presets leave `radius` to the element. */
   material: Omit<GlassMaterial, 'radius'>;
 }
 /**
- * Named glass types. Spread one into a lens's material and override freely:
- * `attachLens(el, { ...presets.liquid.material, radius: 999 })`. Displacements are tuned for
- * controls 40-70 CSS pixels tall; scale `refraction` and `bevel` with the lens for larger shapes.
+ * Named glass types. Pass a name as a lens's `preset`, or spread one into a material and override
+ * freely: `attachLens(el, { ...presets.liquid.material, radius: 999 })`. Displacements are tuned
+ * for controls 40–70 CSS px tall; scale `refraction` and `bevel` up for larger glass.
+ *
+ * | Name | Look |
+ * | --- | --- |
+ * | `liquid` | iOS regular glass, light: rolled rim, heavy frost, milky. Legible over anything. |
+ * | `liquidDark` | iOS regular glass, dark. |
+ * | `clear` | Untinted, unfrosted, light inward rim. |
+ * | `magnifier` | 1.107× magnification, wide rim that hugs the edge. |
+ * | `aaveSwitch` | A strong fold in a thin rim, corner glow. |
+ * | `aaveDome` | A gentle dome with a bright border. |
+ * | `studio` | Content bends in before it arrives; light frost, white veil. |
+ * | `frosted` | Heavy satin frost, lifted and saturated. |
+ * | `smoked` | Dark tinted glass for light text. |
+ * | `bubble` | Soap bubble: outward bend, 1.2× magnification, strong fringe. |
+ * | `crystal` | Thick cut crystal: deep fold, wide dispersion, corner glow. |
  */
-export const presets: Record<string, GlassPreset> = {
+export const presets = {
+  /** Liquid · light: Rida's fit of iOS regular glass in light mode: inward rolled rim, frost σ10, milky tone (black → 151, white → 253). */
   liquid: {
     label: 'Liquid · light',
     description:
@@ -230,6 +403,7 @@ export const presets: Record<string, GlassPreset> = {
       sheen: 0.075, sheenDepth: 6, innerShadow: 0.02, innerShadowWidth: 10,
     },
   },
+  /** Liquid · dark: Rida's dark-mode fit: L' = 0.157 + 0.85L − 0.34L², saturation 1.2, frost averaged in gamma 0.8. */
   liquidDark: {
     label: 'Liquid · dark',
     description: "Rida's dark-mode fit: L' = 0.157 + 0.85L − 0.34L², saturation 1.2, frost averaged in gamma 0.8.",
@@ -240,6 +414,7 @@ export const presets: Record<string, GlassPreset> = {
       sheen: 0.055, sheenDepth: 5.5, innerShadow: 0.02, innerShadowWidth: 10,
     },
   },
+  /** Clear: Rida's clear scroll-track glass: untinted and unfrosted, with a light inward rim and 0.22 aberration. */
   clear: {
     label: 'Clear',
     description: "Rida's clear scroll-track glass: untinted and unfrosted, with a light inward rim and 0.22 aberration.",
@@ -249,6 +424,7 @@ export const presets: Record<string, GlassPreset> = {
       lightAngle: 0, specular: 0.125, specularWidth: 1.2, specularPower: 3, glint: 1, sheen: 0.075, sheenDepth: 6,
     },
   },
+  /** Magnifier: Rida's lifted tab lens: 1.107× magnification, a 36 px bevel that hugs the rim (falloff 8), 2.6 px fringe. */
   magnifier: {
     label: 'Magnifier',
     description: "Rida's lifted tab lens: 1.107× magnification, a 36 px bevel that hugs the rim (falloff 8), 2.6 px fringe.",
@@ -259,6 +435,7 @@ export const presets: Record<string, GlassPreset> = {
       rimLine: 0.3, rimLineWidth: 0.9,
     },
   },
+  /** Aave · rolled rim: The Aave switch thumb: a strong fold confined to a thin rim band, full chroma, corner glow and edge band lit at 30°. */
   aaveSwitch: {
     label: 'Aave · rolled rim',
     description:
@@ -270,6 +447,7 @@ export const presets: Record<string, GlassPreset> = {
       glow: 0.4, glowSpread: 0.5, rimLine: 0.35, rimLineWidth: 1.5,
     },
   },
+  /** Aave · dome: The Aave demo lens: a gentle dome with a thin bright border and a faint corner glow. */
   aaveDome: {
     label: 'Aave · dome',
     description: 'The Aave demo lens: a gentle dome with a thin bright border and a faint corner glow.',
@@ -280,6 +458,7 @@ export const presets: Record<string, GlassPreset> = {
       glow: 0.1, glowSpread: 0.5, rimLine: 0.45, rimLineWidth: 1,
     },
   },
+  /** Studio: The original studio pill: content bends into the rim before it arrives, light frost and a white veil. */
   studio: {
     label: 'Studio',
     description: 'The original studio pill: content bends into the rim before it arrives, light frost and a white veil.',
@@ -289,6 +468,7 @@ export const presets: Record<string, GlassPreset> = {
       lightAngle: -24, specular: 0.37, specularWidth: 1.1, specularPower: 1, glint: 0.45, sheen: 0.06, sheenDepth: 30,
     },
   },
+  /** Frosted: Heavy satin frost with a lifted, saturated body. Legible over any content. */
   frosted: {
     label: 'Frosted',
     description: 'Heavy satin frost with a lifted, saturated body. Legible over any content.',
@@ -299,6 +479,7 @@ export const presets: Record<string, GlassPreset> = {
       innerShadow: 0.04, innerShadowWidth: 12,
     },
   },
+  /** Smoked: Dark tinted glass for light text: deep tint, vivid colour, crisp rim highlight. */
   smoked: {
     label: 'Smoked',
     description: 'Dark tinted glass for light text: deep tint, vivid colour, crisp rim highlight.',
@@ -309,6 +490,7 @@ export const presets: Record<string, GlassPreset> = {
       rimLine: 0.12, rimLineWidth: 1,
     },
   },
+  /** Bubble: A soap-bubble lens: outward bend, 1.2× magnification, strong fringe, bright sheen. */
   bubble: {
     label: 'Bubble',
     description: 'A soap-bubble lens: outward bend, 1.2× magnification, strong fringe, bright sheen.',
@@ -319,6 +501,7 @@ export const presets: Record<string, GlassPreset> = {
       rimLine: 0.25, rimLineWidth: 1,
     },
   },
+  /** Crystal: Thick cut crystal: a deep inward fold across the whole face, wide dispersion and a corner glow. */
   crystal: {
     label: 'Crystal',
     description: 'Thick cut crystal: a deep inward fold across the whole face, wide dispersion and a corner glow.',
@@ -329,4 +512,12 @@ export const presets: Record<string, GlassPreset> = {
       glow: 0.3, glowSpread: 0.45, adaptive: 0.5,
     },
   },
-};
+} satisfies Record<string, GlassPreset>;
+
+/** The name of a preset in `presets`. */
+export type PresetName = keyof typeof presets;
+/** Every preset name, in display order. */
+export const presetNames = Object.keys(presets) as PresetName[];
+/** Whether a string, for example from a URL, names a preset. */
+export const isPresetName = (name: string | null | undefined): name is PresetName =>
+  name != null && Object.prototype.hasOwnProperty.call(presets, name);

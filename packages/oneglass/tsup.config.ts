@@ -42,19 +42,15 @@ const common: Options = {
 
 export default defineConfig([
   {
+    // The core and its workers in one build, so a rebuild always writes them together. Each
+    // entry is bundled on its own (no splitting): the workers are self-contained module scripts.
     ...common,
-    entry: { index: 'src/index.ts' },
-    dts: true,
-    clean: true,
+    entry: { index: 'src/index.ts', 'render.worker': 'src/render.worker.ts', 'document.worker': 'src/document.worker.ts' },
+    dts: { entry: { index: 'src/index.ts' } },
     esbuildPlugins: [workerUrls],
     async onSuccess() {
       await copyFile('src/controls.css', 'dist/controls.css');
     },
-  },
-  {
-    // Workers are self-contained module scripts.
-    ...common,
-    entry: { 'render.worker': 'src/render.worker.ts', 'document.worker': 'src/document.worker.ts' },
   },
   {
     ...common,

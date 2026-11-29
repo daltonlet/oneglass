@@ -1,8 +1,8 @@
-import { createGlassEngine, presets } from 'oneglass';
+import { createGlassEngine, isPresetName, presets } from 'oneglass';
 import { navbarPreset } from './publication.mjs';
 import { attachTuner } from './tuner';
 const query = new URLSearchParams(location.search);
-const preset = presets[query.get('preset') ?? ''] ? query.get('preset')! : navbarPreset;
+const preset = [query.get('preset'), navbarPreset].find(isPresetName) ?? 'studio';
 const navbarMaterial = { ...presets[preset].material, radius: 999 };
 const latency = query.has('latency') ? Number(query.get('latency')) : 0;
 export const engine = createGlassEngine({
