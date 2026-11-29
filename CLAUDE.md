@@ -8,7 +8,7 @@ The user's inspiration for the library:
 
 - [Building glass for the web](https://aave.com/design/building-glass-for-the-web) (Aave's design write-up). The origin of the `aaveSwitch`/`aaveDome` presets and the old aave-glass port; see `reference/` and `docs/glass-components.md`.
 - [Bypassing iOS Safari's 60 fps limit](https://rida.dev/blog/bypassing-ios-safari-60-fps-limit) (Rida). The source of the ProMotion work: `touchDisplayBoost`, `refreshBoost` and the native scroll controllers in the tab bar.
-- [lucaperullo/simple-liquid-glass](https://github.com/lucaperullo/simple-liquid-glass). Performance-optimised but opinionated, with tacky looks and animations that distract from what it does. Still to review for engine techniques worth adopting (see To do). Take its mechanics, not its aesthetics.
+- [lucaperullo/simple-liquid-glass](https://github.com/lucaperullo/simple-liquid-glass). Performance-optimised but opinionated, with tacky looks and animations that distract from what it does. Reviewed in `docs/simple-liquid-glass-review.md` (at 6.0.0): what to adopt, consider and skip, in order. Take its mechanics, not its aesthetics.
 
 ## Status (update when it changes)
 
@@ -39,6 +39,7 @@ playground/              vanilla TS demos served from package source by scripts/
 tests/                   Playwright (Python) suites
 docs/fixed-navbar-audit.md   measurements and design history for fixed glass, iOS, bounce, meter
 docs/glass-components.md     Rida's and Aave's control mechanics, what's built
+docs/simple-liquid-glass-review.md   what to take from simple-liquid-glass, in order
 docs/images/                 README images (hero, presets; light and dark), captured from /showcase
 reference/               Rida's and Aave's original bundles, for comparison only
 ```
@@ -199,7 +200,9 @@ reference/               Rida's and Aave's original bundles, for comparison only
 
 ## To do
 
-- [ ] **Draggable lenses.** Dragging a lens that moves with the page lags badly: every move re-reads geometry and redraws through the shared backend. Removed from the showcase and sandbox until it is optimised; the engine fixtures in `/studies` and the vanilla playground still have one, and the compositor test drives it. Likely direction: move the lens on the compositor with a transform and resample from resident tiles, as fixed lenses do.
+- [ ] **Multi-lens benchmark.** A playground fixture of N flowing lenses scrolled by script, with a Copy report (display rate held, main-thread ms/s, `stats()` deltas, long tasks), plus `uploads`, `uploadBytes`, `frameMs` and a per-lens list in `stats()`. Measure every optimisation below on it. See the review, items 1 and 6.
+- [ ] **Flowing-lens performance.** Zero-copy presentation (`bitmaprenderer` + `transferFromImageBitmap` on the worker path); measure every lens before any lens writes, and memoise `geometry(root)` per frame; one shared display list per content version for flowing lenses, as fixed lenses have. See the review, items 2–4.
+- [ ] **Draggable lenses.** Dragging a lens that moves with the page lags badly: every move re-reads geometry and redraws through the shared backend. Removed from the showcase and sandbox until it is optimised; the engine fixtures in `/studies` and the vanilla playground still have one, and the compositor test drives it. Likely direction: move the lens on the compositor with a transform and resample from resident tiles, as fixed lenses do, and move the element with compositor (Web Animations) keyframes so it keeps pace with the glass (simple-liquid-glass's `ContentFollower`; review item 5).
 - [x] **Scene reader: `background-position` / `background-repeat`.** Done; the showcase's "Patterns" tile checks it.
 - [ ] **Scene reader: pseudo-elements, box shadows, transforms, filters, `conic-gradient`, URL background images.**
 - [ ] **Glass over glass.** Lenses don't refract each other.
@@ -208,5 +211,5 @@ reference/               Rida's and Aave's original bundles, for comparison only
 - [ ] **Touch assist in element scrollers.** On an iPhone the touch estimate ran 6.5 px from reads in `?scroller` mode; compare with page mode and tune if it's worse.
 - [ ] **Controls on device.** The rebuilt switch, slider and menu were checked in the iOS Simulator only. Confirm feel and frame rate on a phone; the switch still uses pointer events, while Rida gives it a native scroll controller.
 - [x] **Bundlers.** Workers load from webpack (Next dev), Turbopack (`next build --turbopack`, Next 15.5) and Vite 6 builds, in Chromium and WebKit, installed from an `npm pack` tarball. Turbopack dev (`next dev --turbopack`) isn't checked yet.
-- [ ] **Review simple-liquid-glass.** Read [its source](https://github.com/lucaperullo/simple-liquid-glass) for performance techniques the engine could adopt (rendering, update scheduling, how it avoids redraws), and measure against ours before adopting anything. Ignore its visual and motion choices.
+- [x] **Review simple-liquid-glass.** Done: `docs/simple-liquid-glass-review.md`. The benchmark, flowing-lens performance and draggable-lens items above come from it.
 - [ ] **Release.** Choose a license, add one to `packages/oneglass/package.json`, and publish `oneglass` to npm. The package README links images at `../../docs/images/`; check that npm resolves them through `repository.directory`, or switch to absolute raw GitHub URLs on `main`.
