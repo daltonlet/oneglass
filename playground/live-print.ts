@@ -1,4 +1,4 @@
-import type { GlassScene } from '../src/lib/liquid-glass/index';
+import type { GlassScene } from 'oneglass';
 
 export function attachPrint(scene: GlassScene, canvas: HTMLCanvasElement, playing: boolean) {
   const ctx = canvas.getContext('2d')!,

@@ -23,6 +23,13 @@ html:has(.tab-demo) {
 .tab-demo-header {
   padding-top: 84px;
 }
+/* ?scroller: the content scrolls in this element instead of the page. */
+.app-scroller {
+  position: fixed;
+  inset: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .tab-top {
   position: fixed;
   z-index: 40;

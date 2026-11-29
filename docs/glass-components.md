@@ -84,16 +84,16 @@ The Aave port's slider thumb is a lens:
 ## Status in this library
 
 **Done**
-- **[motion.ts](../src/lib/liquid-glass/motion.ts):**
+- **[motion.ts](../packages/oneglass/src/motion.ts):**
   - `Spring`: Rida's model, integrated in closed form, with an optional clamp.
   - `liftMachine` with the `tabLift` and `switchLift` specs (peak wait and dwell).
   - `deform`, his velocity squash and stretch.
   - `rubberBand` and the switch's `softLimit`.
   - `animator`, which drives any of these from animation frames.
-- **[material.ts](../src/lib/liquid-glass/material.ts):**
+- **[material.ts](../packages/oneglass/src/material.ts):**
   - `magnifyY`, for magnification that differs per axis.
   - `mixMaterial(from, to, t)`: numbers interpolate linearly and the tint colour interpolates in RGB.
-- **[controls.ts](../src/lib/liquid-glass/controls.ts):** `bindSwitch` and `bindSlider` take an optional `{ lens, rest, held, grow, lift }`.
+- **[controls.ts](../packages/oneglass/src/controls.ts):** `bindSwitch` and `bindSlider` take an optional `{ lens, rest, held, grow, lift }`.
   - On press the thumb lifts: switch lift springs, about 1.5× growth, and a stronger shadow through the `--lift` custom property.
   - As it lifts, it clears from `thumbRest` (opaque white) to `thumbHeld` (Rida's 1.18 × 1.30 magnifying lens with an inward rim pull).
   - It squashes with speed.
@@ -101,8 +101,8 @@ The Aave port's slider thumb is a lens:
   - The slider glides between keyboard steps on his follow spring, tracks the pointer while held, and rubber-bands past either end.
   - The React `GlassSwitch` and `GlassSlider` pass their lens through the new `GlassLens` `lensRef` prop.
 
-- **Layered surface** ([optics.ts](../src/lib/liquid-glass/optics.ts)): a fixed lens with `overflow` renders its glass into a layer. A composite pass draws the platter and the RG glyph texture over it. Inside the lifted lens it re-evaluates all of that at refracted coordinates: magnification, inward rim pull, and dispersion. It switches to the filled glyphs and casts a soft shadow. Shared GLSL chunks (`roundedBox`, `applyTone`, `applyFinish`) keep the bar and the lens on one material model.
-- **Tab bar** ([tab-bar.ts](../src/lib/liquid-glass/tab-bar.ts)):
+- **Layered surface** ([optics.ts](../packages/oneglass/src/optics.ts)): a fixed lens with `overflow` renders its glass into a layer. A composite pass draws the platter and the RG glyph texture over it. Inside the lifted lens it re-evaluates all of that at refracted coordinates: magnification, inward rim pull, and dispersion. It switches to the filled glyphs and casts a soft shadow. Shared GLSL chunks (`roundedBox`, `applyTone`, `applyFinish`) keep the bar and the lens on one material model.
+- **Tab bar** ([tab-bar.ts](../packages/oneglass/src/tab-bar.ts)):
   - Geometry: Rida's 66-point bar, a 57-point platter, 1.102 platter-to-slot ratio, and 25-point icons over 10.5-point labels.
   - Glyphs rasterised at 1.5× device scale.
   - Springs: tap ζ0.8 r0.45, snap ζ1 r0.3, follow ζ0.75 r0.3.
@@ -112,7 +112,7 @@ The Aave port's slider thumb is a lens:
 
 - **Native-scroll input for the tab bar:** a transparent `overflow-x` scroll-snap controller covers the bar. It has one stop per tab pitch, either side of a central base. Touch scrolls it natively, and the lens follows `slotLeft(origin) + (scrollAtStart − scrollLeft)` on Rida's follow spring. When the scroller settles, the tab under the lens is selected and the controller returns to its base. Touch events track the gesture, because WebKit cancels the pointer once native scrolling begins. Updates run on the phase-locked sampler and are deduplicated and capped at 120 per second. In macOS Safari, layer updates went out every 7–9 ms while `requestAnimationFrame` ran at 64 Hz.
 - **Multiple fixed lenses per engine,** each with its own surface and tiles and a shared display list.
-- **`refreshBoost`** ([motion.ts](../src/lib/liquid-glass/motion.ts)): a one-pixel compositor animation, reference-counted, held while a control animates.
+- **`refreshBoost`** ([motion.ts](../packages/oneglass/src/motion.ts)): a one-pixel compositor animation, reference-counted, held while a control animates.
 
 **Still open**
 1. **Device measurement.** The 120 Hz path needs confirming on a ProMotion iPhone with real touch: Low Power Mode off, and Limit Frame Rate off. Programmatic smooth scrolling of an element in macOS Safari advances at about 60 Hz, so this Mac can't show it. The switch still uses pointer events; Rida gives it a scrollable controller too.

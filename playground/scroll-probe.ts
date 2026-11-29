@@ -1,5 +1,5 @@
-import { touchDisplayBoost } from '../src/lib/liquid-glass/motion';
-import { scrollSampler } from '../src/lib/liquid-glass/scroll-sampler';
+import { touchDisplayBoost } from '../packages/oneglass/src/motion';
+import { scrollSampler } from '../packages/oneglass/src/scroll-sampler';
 import { copyLegacy } from './meter';
 
 /**

@@ -15,12 +15,12 @@ Rida's article describes a texture resident under each lens, scroll offsets read
 
 ## Current pipeline
 
-1. **Resident tile ring.** The worker holds the document under the lens's horizontal span as 128 CSS pixel tiles. Tile *k* lives in slot *k* mod *N* of one texture, and the shader samples absolute document coordinates with repeat addressing, so wrapping costs nothing. The default 48 MB budget holds about 2,100 CSS pixels at 2× density for a 1,180 pixel pill. [Surface](../src/lib/liquid-glass/document-surface.ts)
-2. **One tile at a time.** The main thread paints tiles into an `OffscreenCanvas` and transfers each one with `transferToImageBitmap`. It works in 6 ms slices with at most six uploads in flight. Tiles under the lens come first, then tiles ahead of travel (more of them as speed rises), then tiles behind. Scrolling itself sends only a view message. [Controller](../src/lib/liquid-glass/fixed-document.ts)
-3. **Lazy layout.** A content change reads element boxes and styles once. Text is measured the first time a tile that intersects its block is painted, and a node on one line takes one measurement instead of one per word. Bursts of mutations are coalesced, and the stale tiles stay on screen until their replacements arrive. [Scene reader](../src/lib/liquid-glass/scene-reader.ts)
+1. **Resident tile ring.** The worker holds the document under the lens's horizontal span as 128 CSS pixel tiles. Tile *k* lives in slot *k* mod *N* of one texture, and the shader samples absolute document coordinates with repeat addressing, so wrapping costs nothing. The default 48 MB budget holds about 2,100 CSS pixels at 2× density for a 1,180 pixel pill. [Surface](../packages/oneglass/src/document-surface.ts)
+2. **One tile at a time.** The main thread paints tiles into an `OffscreenCanvas` and transfers each one with `transferToImageBitmap`. It works in 6 ms slices with at most six uploads in flight. Tiles under the lens come first, then tiles ahead of travel (more of them as speed rises), then tiles behind. Scrolling itself sends only a view message. [Controller](../packages/oneglass/src/fixed-document.ts)
+3. **Lazy layout.** A content change reads element boxes and styles once. Text is measured the first time a tile that intersects its block is painted, and a node on one line takes one measurement instead of one per word. Bursts of mutations are coalesced, and the stale tiles stay on screen until their replacements arrive. [Scene reader](../packages/oneglass/src/scene-reader.ts)
 4. **Prediction (opt-in).** The lead is a least-squares velocity over the last 64 ms, multiplied by `scrollLatency`. It is smoothed between samples, reset on reversal, eased out at rest, clamped to the document bounds, and snapped to output pixels. The default `scrollLatency` is 0, so the glass presents the sampled offset as is. Until a later fix, a reversal check cleared the velocity history whenever the velocity was zero, which kept the lead at zero; the build that looked right on a Mac therefore ran without prediction. `engine.tune({scrollLatency})` changes the lead at run time.
 5. **Presentation.** A frame that cannot be drawn keeps the previous frame during continuous motion. Only a discontinuity (an anchor jump, `behavior: 'instant'`, or a restoration) withdraws it, and the controller withdraws it synchronously before the new tiles exist. The host carries `data-glass="pending"` or `data-glass="live"`, so CSS can show a `backdrop-filter` fallback until the first frame. The drawing buffer is preserved, so WebKit never re-presents a cleared placeholder.
-6. **Optics.** The rim is a circular bevel that bends rays outward, so content beyond the edge appears compressed into the rim before it reaches the glass. Dispersion splits the channels along the rim normal, and a directional highlight lights the rim. `bevel` sets the rim width. [Shader](../src/lib/liquid-glass/optics.ts)
+6. **Optics.** The rim is a circular bevel that bends rays outward, so content beyond the edge appears compressed into the rim before it reaches the glass. Dispersion splits the channels along the rim normal, and a directional highlight lights the rim. `bevel` sets the rim width. [Shader](../packages/oneglass/src/optics.ts)
 7. **Frost.** `blur` is a Gaussian standard deviation in CSS pixels. Following Rida's frost passes (`frostSource`, `frostBlur`, and the kernel builder in his `glass.worker`), each frame resamples the backdrop around the lens into a grid with 2 × 2 supersampling. The grid is coarser for wide blurs, at about 2.5 texels per sigma. Separable horizontal and vertical passes follow. Each pass pairs neighbouring taps into one bilinear fetch, up to 32 taps a side. Averaging happens in linear light (gamma 2.2), so bright colour blooms instead of turning grey. The lens samples the blurred grid, including the dispersion offsets. [Supplied glass worker](../reference/rida/glass.worker-n1Xv3PKW.js)
 
 ## Measurements
@@ -93,7 +93,7 @@ On an iPhone 17 Pro Max the page scrolled at 120 Hz, but the glass visibly moved
 Our refresh boost only ran while a control animated, never while the page scrolled.
 
 **Now.**
-- `touchDisplayBoost` in [motion.ts](../src/lib/liquid-glass/motion.ts) does the same. It also holds on while the page is still scrolling, since momentum can outlast one second.
+- `touchDisplayBoost` in [motion.ts](../packages/oneglass/src/motion.ts) does the same. It also holds on while the page is still scrolling, since momentum can outlast one second.
 - The engine holds it while a fixed lens exists (`displayBoost`, default true).
 - The pacer is marked `data-glass-exclude`, so its scrolls don't trigger scene reads.
 - The tab bar demo accepts `?boost=off` for comparison.
@@ -188,7 +188,7 @@ On an iPhone 17 Pro Max:
 | Drag frames with a fresh scroll read | 53% | 81% |
 | Momentum frames with a fresh scroll read | 69–75% | 69–75% |
 
-Most scrolling time is momentum. That led to two estimates in [scroll-assist.ts](../src/lib/liquid-glass/scroll-assist.ts):
+Most scrolling time is momentum. That led to two estimates in [scroll-assist.ts](../packages/oneglass/src/scroll-assist.ts):
 
 - **Touch** (`touchAssist`, default on; `?touch=off`). iOS moves the page one-to-one with a single finger, so between reads the offset is a constant minus the finger's y.
   - **Calibration:** the constant follows real reads at 25% a read, which keeps the estimate on the reads' timeline while it moves every frame.
@@ -263,7 +263,7 @@ What each browser shows the page during a bounce, from the [bounce probe](../pla
 
 The clamp now applies only towards the document's range, and never undoes an overscroll the browser reports. Checked in Chromium by overriding `scrollY` to −189 and to 100 px past the end: the lead was +189 and −100 before the fix, and 0 after. The scene now paints the page's background 512 px past both ends (it was 256 px), so a deep bounce shows the background rather than an empty texture.
 
-**Chrome's rubber band, rerun from wheel events** ([scroll-elastic.ts](../src/lib/liquid-glass/scroll-elastic.ts)). Chrome stretches the content in the compositor; fixed elements stay put and the page sees nothing. The page does still get the trackpad's wheel events, so the engine reruns Blink's model, from `third_party/blink/renderer/platform/widget/input/elastic_overscroll_controller{,_exponential}.cc`, which every platform but Windows uses:
+**Chrome's rubber band, rerun from wheel events** ([scroll-elastic.ts](../packages/oneglass/src/scroll-elastic.ts)). Chrome stretches the content in the compositor; fixed elements stay put and the page sees nothing. The page does still get the trackpad's wheel events, so the engine reruns Blink's model, from `third_party/blink/renderer/platform/widget/input/elastic_overscroll_controller{,_exponential}.cc`, which every platform but Windows uses:
 - **Stretch:** scroll delta the page can't use at an edge accumulates as a force once it reaches 10 px; stretch = force ÷ 20.
 - **Return:** when the gesture ends, or a momentum scroll reaches the edge while stretched, the stretch animates as (s₀ + v·t·0.31)·e^(−20t/1.6), with v the latest scroll velocity in px/s and t in seconds, until it is under 1 px.
 
@@ -304,7 +304,7 @@ The tuner's fps used to divide `presented` by time. That number counted draws, n
 
 It read 300+ on an iPhone while the glass ran visibly below 120.
 
-`engine.measureFrames(true)` now counts per lens. The [frame meter](../src/lib/liquid-glass/frame-meter.ts) sorts the glass's movements into display refreshes. It uses the page's display clock: the scroll sampler's phase and interval from `requestAnimationFrame`, sent with each view on the shared `timeOrigin` timeline.
+`engine.measureFrames(true)` now counts per lens. The [frame meter](../packages/oneglass/src/frame-meter.ts) sorts the glass's movements into display refreshes. It uses the page's display clock: the scroll sampler's phase and interval from `requestAnimationFrame`, sent with each view on the shared `timeOrigin` timeline.
 - **Moved frames** are refreshes in which a draw showed the page at a new offset. Redraws at the same offset don't count. An earlier version counted any draw, which hid stale scroll reads.
 - **Skipped** counts refreshes without a move between two that had one, less than 100 ms apart. Each one showed the glass in place while the page moved on.
 - **Tuner fps** is the display rate × the share of refreshes in the last scroll where the glass moved, over the whole gesture.
@@ -332,6 +332,22 @@ Checks, using scripted scrolls on the tab bar:
 Limits:
 - The meter can't see whether the compositor displayed a frame.
 - If the page's animation frames run below the display rate (Safari's "Prefer Page Rendering Updates near 60fps" setting), the meter measures against that rate.
+
+## Element scrollers
+
+A fixed lens can follow an element scroller as well as the page: create the scene with the scroller as its root. Every scroll read goes through a `ScrollSource` (`scroll-source.ts`), which gives the offset, the largest offset, the content height, where content coordinates start on screen, and the visible port. The page's source reads `scrollY` and the visual viewport; an element's reads `scrollTop` and its client box. Everything downstream (the phase-locked sampler, sub-pixel recovery, touch and momentum assist, the lead clamp, and Chrome's rubber-band model, which listens only to wheel events over the scroller and honours its own `overscroll-behavior`) is shared.
+
+Why bother: on an iPhone 17 Pro Max the scroll probe measured fresh reads on 66% of frames for the document and 83% for an overflow element (77 against 103 distinct positions a second). An app shell that scrolls inside a full-screen element gives the glass about a third more positions to draw.
+
+What changed to support it:
+- A lens takes the fixed path when its host is `position: fixed`, or when `attachLens(host, material, { fixed: true })` says it stays put while the root scrolls (a tab bar positioned in a fixed frame beside its scroller).
+- The scene reader no longer skips the root when the root is itself fixed (a full-screen scroller usually is), doesn't paint the scroller's own box into tiles (it sits at the current offset), and fills the ground with the nearest opaque background behind a transparent scroller.
+- The scroll keepalive puts a keeper inside the scroller on a named scroll timeline (`--lg-keepalive-N`, set inline on the scroller and restored on release), reference-counted per scroller.
+- The page or an outer scroller moving the element scroller re-measures the lens.
+
+The tab bar demo's `?scroller` flag runs the same page inside a `position: fixed; inset: 0` scroller. In WebKit and Chromium the glass matches the page mode pixel for pixel at several offsets.
+
+**Trade-offs on iOS Safari.** It doesn't draw a full-screen fixed element beneath its floating toolbar (a large-viewport height didn't change that), so the content stops at the toolbar's top. It also doesn't minimise the toolbars when an element scrolls. Page scrolling stays the default; an element scroller is for app shells that already accept those.
 
 ## Remaining limits
 

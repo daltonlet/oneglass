@@ -1,4 +1,4 @@
-import { createGlassEngine, presets } from '../src/lib/liquid-glass/index';
+import { createGlassEngine, presets } from 'oneglass';
 import { navbarPreset } from './publication.mjs';
 import { attachTuner } from './tuner';
 const query = new URLSearchParams(location.search);

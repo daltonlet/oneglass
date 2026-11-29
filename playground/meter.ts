@@ -1,4 +1,4 @@
-import type { GlassEngine } from '../src/lib/liquid-glass/index';
+import type { GlassEngine } from 'oneglass';
 
 /**
  * A frame meter that answers one question first: does the glass keep up with the page while it
@@ -24,6 +24,8 @@ export interface MeterOptions {
   summary?: (text: string) => void;
   /** Extra diagnostic lines. */
   extra?: () => string[];
+  /** The element the content scrolls in, when it isn't the page. */
+  scroller?: HTMLElement | null;
 }
 
 type Pair = [good: number, bad: number];
@@ -95,6 +97,8 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
     <div class="lgm-env"></div>
     <details><summary>Details</summary><pre></pre></details>`;
   const $ = <T extends Element>(selector: string) => root.querySelector(selector) as T;
+  const scroller = options.scroller;
+  const readY = () => (scroller ? scroller.scrollTop : scrollY);
   const dot = $<HTMLElement>('.lgm-dot'),
     verdict = $<HTMLElement>('.lgm-verdict'),
     cause = $<HTMLElement>('.lgm-cause'),
@@ -114,7 +118,7 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
     scrolled = false;
   let previous = 0,
     interval = 1000 / 60,
-    lastY = scrollY,
+    lastY = readY(),
     movedAt = -1e9,
     edgeKey = '',
     edgeAt = -1e9,
@@ -154,7 +158,7 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
       if (edgeKey && key !== edgeKey) ((edgeAt = now), (sawToolbar = true));
       edgeKey = key;
     }
-    const y = scrollY,
+    const y = readY(),
       moved = y !== lastY;
     if (moved && now - movedAt > 400) {
       // A new scroll gesture: its figures start from zero.
@@ -415,7 +419,7 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
       );
     }
     lines.push(
-      `stale reads since reset: ${staleKinds.subPixel} sub-pixel (rounding) · ${staleKinds.throttled} throttled · scrollY ${fractional ? 'fractional' : 'whole pixels only'}`,
+      `stale reads since reset: ${staleKinds.subPixel} sub-pixel (rounding) · ${staleKinds.throttled} throttled · ${scroller ? 'scrollTop' : 'scrollY'} ${fractional ? 'fractional' : 'whole pixels only'}`,
     );
     lines.push(
       `finger down: reads fresh ${percent(share(phases.drag))} · new touchmove position on ${touch.frames ? percent(touch.fresh / touch.frames) : '–'} of frames · ${touch.ms ? Math.round(touch.moves / (touch.ms / 1000)) : 0} touchmoves/s`,
