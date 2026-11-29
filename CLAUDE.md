@@ -1,38 +1,184 @@
 # OneGlass
 
-Liquid glass for the web: a WebGL engine that rebuilds the DOM under a glass element and refracts it, with React bindings. Published as the `oneglass` npm package (not yet released).
+Liquid glass for the web: a WebGL engine that rebuilds the DOM under a glass element and refracts it, with React bindings. It is to be published as the npm package `oneglass` (the name was free at last check; not yet released). The visual and motion reference throughout is Rida's iOS 26-style web demo (bundles in `reference/rida`). An older engine ported from Aave's site ("aave-glass") was deleted when the repo became this library.
+
+## Status (update when it changes)
+
+- Everything is on `main`, as of 2026-11-29. Two PRs were merged there:
+  - daltonlet/dalton-liquid-glass#1 (`scroll-containers`): element-scroller support, and the restructure into this workspace with the new React bindings.
+  - daltonlet/dalton-liquid-glass#2 (`react-showcase`): `/showcase` and `/sandbox`, the rebuilt controls, typing and JSDoc, and engine fixes.
+- There are no open PRs, and the repo has no CI. Work on feature branches unless the user says a change can go straight to `main`. Commit, push or open PRs only when the user asks, and end commit messages with the Co-Authored-By line.
+- The tracked root `.DS_Store` and untracked `.DS_Store` files are Finder noise: leave them out of commits.
+
+## Working with the user
+
+- They test on an iPhone 17 Pro Max (ProMotion, Safari), macOS Safari and macOS Chrome. On-device numbers come from the `?debug` frame meter in the playground tab bar demo, whose **Copy** button puts a plain-text report (device, user agent, frame and scroll-read stats) on the clipboard; they paste those reports back.
+- Before asking for a device check, verify in the iOS Simulator (iPhone 17 Pro Max, Safari). Use short pulls when testing bounces: long top pulls trigger pull-to-refresh. Simulator frame rates aren't meaningful. The first swipe after a page load is often dropped.
+- They want honest measurement over claims. If a meter or test could be fooling you, check that first (several "regressions" turned out to be meter artifacts).
 
 ## Layout
 
-- `packages/oneglass` — the library. `src/index.ts` is the engine entry (`oneglass`), `src/react/` the React bindings (`oneglass/react`), `src/controls.css` the control styles. Built with tsup to `dist/`.
-- `apps/site` — Next.js 15 demo site on the built package: `/showcase`, `/sandbox`, and engine demos (`/navbar`, `/tab-bar`, `/studies`).
-- `playground` — plain TypeScript demos served straight from the package source by `scripts/vanilla.mjs`, with an import map for `oneglass`.
-- `tests` — Playwright suites (Python).
-- `docs` — measurements and design notes. `reference/` holds Rida's and Aave's original bundles for comparison; nothing imports them.
+```
+packages/oneglass/       the library
+  src/index.ts           engine entry (`oneglass`): createGlassEngine, presets, controls, tab bar, motion
+  src/react/             `oneglass/react`: index.tsx (components, hooks), runtime.ts (engine lifecycle)
+  src/controls.css       `oneglass/controls.css`
+  tsup.config.ts         two builds; see Build
+apps/site/               Next.js 15 (App Router) demo site on the *built* package, port 4174
+playground/              vanilla TS demos served from package source by scripts/vanilla.mjs, port 4173
+tests/                   Playwright (Python) suites
+docs/fixed-navbar-audit.md   measurements and design history for fixed glass, iOS, bounce, meter
+docs/glass-components.md     Rida's and Aave's control mechanics, what's built
+reference/               Rida's and Aave's original bundles, for comparison only
+```
 
 ## Commands
 
-- `npm run dev` — build the package, then watch it and run the site at localhost:4174.
-- `npm run playground` — the vanilla playground at 127.0.0.1:4173 (`PORT=` and `HOST=0.0.0.0` for a phone).
-- `npm run build`, `npm run typecheck` — all workspaces.
-- Tests use Playwright 1.58 to match the cached browsers: `uv run --with playwright==1.58.0 python tests/<suite>.py`. Suites: `site_browser.py` (site), `tabbar_browser.py` (add `--url '…/playground/tabbar.html?tuner=off&scroller'` for element scrollers), `navbar_browser.py`, `compositor_browser.py` (needs both servers).
+- `npm install` at the root (npm workspaces).
+- `npm run dev`: build the package, then watch it (`tsup --watch`) and run the site at localhost:4174.
+- `npm run playground`: the vanilla playground at 127.0.0.1:4173. Use `PORT=` to change the port and `HOST=0.0.0.0` to reach it from a phone. The user often keeps their own instance on 4173 with `HOST=0.0.0.0`; run yours on another port (4183 has been used) and pass it to the tests.
+- `npm run build`, `npm run typecheck`: all workspaces.
+- **Tests:** use Playwright 1.58, matching the cached browsers in `~/Library/Caches/ms-playwright`. System Python has no Playwright, so run `uv run -q --with playwright==1.58.0 python tests/<suite>.py`.
+  - `site_browser.py [--url http://127.0.0.1:4174]`: client navigation across the home page, showcase, sandbox and tab bar demos; hydration warnings; theme toggle; controls; scroller alignment.
+  - `tabbar_browser.py --url 'http://127.0.0.1:4183/playground/tabbar.html?tuner=off'`, and again with `&scroller`.
+  - `navbar_browser.py --url http://127.0.0.1:4183/ --browsers webkit chromium`: pixel alignment of the fixed navbar.
+  - `compositor_browser.py --vanilla http://127.0.0.1:4183 [--react http://127.0.0.1:4174]`: shared-backend lenses, the controls, and the navbar on both stacks.
+  - Default browsers include Firefox, which isn't routinely run; pass `--browsers webkit chromium`.
+- **Production build:** `cd apps/site && NODE_ENV=production npx next build`. It shares `.next` with `next dev`, so stop the dev server first.
 
-## Conventions
+## Architecture
 
-- Prettier: single quotes, 120 columns (`.prettierrc.json`). Format only files you touch.
-- Check iOS behaviour in the iOS Simulator (iPhone 17 Pro Max, Safari) before asking for a device test. The simulator's frame rate isn't meaningful; the playground's `?debug` meter on a real phone is.
-- Lenses that move with the page draw only while on screen; tests must scroll them into view before waiting for them.
-- `next build` fails prerendering `/404` if the shell's `NODE_ENV` isn't `production`; build with `NODE_ENV=production`.
-- Stopping a background `npm run dev -w oneglass` can leave its `tsup --watch` child running with an old config; check `ps` if `dist/` files vanish.
+### Engine (`packages/oneglass/src`)
+
+- `createGlassEngine(options)` creates scenes, `engine.createScene({ root })`. A root is the page (`document` or `document.body`) or an element scroller. `scene.attachLens(element, material, { fixed?, overflow? })` returns a `Lens` (`update`, `invalidate`, `dispose`). `engine.stats()`, `engine.tune()` and `engine.measureFrames()` support debugging.
+- **Two kinds of lens.**
+  - **Fixed lens** (`fixed-document.ts`, `document-output.ts`, `document-surface.ts`, `document.worker.ts`): glass that stays put while content scrolls beneath it. It is chosen for `position: fixed` hosts with no transformed or filtered ancestor (`isViewportFixed`), or when you pass `{ fixed: true }`.
+    - Each fixed lens has its own canvas, transferred to a worker (OffscreenCanvas) where possible.
+    - A ring of 128 CSS px tiles covers the lens's horizontal span of the document, painted ahead of travel.
+    - A phase-locked sampler (`scroll-sampler.ts`) reads the scroll offset twice per display frame, 1 ms before each half-frame (Rida's schedule), and draws from resident tiles. Ordinary scrolling sends positions, not pixels.
+    - The scroll lead is clamped so it never cancels overscroll.
+  - **Shared-backend lens** (`backend.ts`, `render.worker.ts`): every other lens (cards, buttons, control thumbs). It redraws when it or its backdrop changes, and only while on screen.
+- **Scene reader** (`scene-reader.ts`): walks the DOM into a display list, which is rasterised into tiles.
+  - It reads text at browser-measured positions, solid and linear/radial/repeating gradients (with `background-size`), borders, per-corner radii, opacity, same-origin images, and *registered* canvas and video (`scene.registerSource`).
+  - It skips `[data-glass-exclude]`, other lenses (`[data-glass-lens]`), pseudo-elements, shadows, transforms, filters, `conic-gradient`, URL backgrounds, `background-position`/`-repeat` on gradients, and closed `<details>` content.
+  - For fixed lenses it skips fixed elements other than the root.
+  - The ground (fill behind everything) is the nearest opaque background up the tree.
+  - Gradient stops to `transparent` take their neighbours' colour at zero alpha, as CSS's premultiplied interpolation does.
+  - A `MutationObserver` on the root invalidates the scene on DOM changes; anything that rewrites its own text often should be `data-glass-exclude`.
+- **Scroll sources** (`scroll-source.ts`): `pageScroll()` and `elementScroll(el)` give the offset, maximum, height, content origin and port. All fixed-lens scroll handling goes through these.
+- **Materials** (`material.ts`):
+  - `GlassMaterial`: every field optional, with JSDoc giving default and range.
+  - `parameters`: the table of key, label, group, default, comfortable range, hard limit and unit; the UIs are generated from it.
+  - `presets`: literal-keyed, with `PresetName`, `presetNames`, `isPresetName`. There are 11: liquid, liquidDark, clear, magnifier, aaveSwitch, aaveDome, studio, frosted, smoked, bubble, crystal. Presets leave `radius` to the element.
+  - `mixMaterial`. The glass shape comes from material `radius`, not CSS `border-radius`.
+- **Optics** (`optics.ts`): WebGL 2 shaders. They cover the rim (bevel, curvature, refraction, dispersion), magnification, frost (separable Gaussian in a chosen gamma), tone curve and tint, and the light terms. A layered surface (bar plus platter plus glyph texture) is used by the tab bar.
+- **Motion** (`motion.ts`):
+  - `Spring` (Rida's ζ/response model, closed form), `liftMachine` (`tabLift`, `switchLift`), `deform` (velocity squash), `rubberBand`, `softLimit`, `animator`.
+  - `scrollKeepalive(scroller?)`: a scroll-driven animation that keeps WebKit delivering fresh offsets. It is per scroller, using a named `scroll-timeline` for element scrollers.
+  - `touchDisplayBoost` keeps ProMotion at full rate while touching; `refreshBoost` likewise.
+- **Controls** (`controls.ts`, `controls.css`): `bindSwitch`, `bindSlider`, `bindMenu` and `thumbRest`/`thumbHeld`. `tab-bar.ts` holds `createTabBar`: a fixed layered lens, a transparent native scroll-snap controller for touch, and glyphs rasterised to an RG texture.
+- `frame-meter.ts`: per-lens frame counting on the sampler clock. A skip counts only when the page had a device or output pixel to move.
+
+### React (`src/react`)
+
+- `GlassRuntime` (runtime.ts) owns one engine per `GlassProvider`; there is a module default when no provider exists.
+  - The engine is created lazily on first use in the browser, never on the server.
+  - Engine and scenes are reference-counted and released **250 ms after** the last user, so Strict Mode's double effects and client navigations that swap a page's lenses keep the engine and its tiles.
+- `useSceneEffect` attaches in a **microtask** at the end of the commit, so every `GlassScroller` in that commit has mounted first, whatever the tree order.
+  - A lens follows, in order: an explicit `scroller` ref, the nearest `GlassScroller` (context holds a ref), the runtime's primary scroller, then the page.
+  - `GlassScroller` registers itself as primary in its ref callback; lenses subscribe and move if it changes.
+- **Exports:**
+  - Components: `Glass` (polymorphic `as`, `preset`, `material`, `fixed`, `overflow`, `scroller`, `lensRef` as object or callback), `GlassProvider`, `GlassScroller` (`primary`), `GlassTabBar`.
+  - Controls: `GlassSwitch` and `GlassSlider` (controlled or uncontrolled), `GlassMenu` (`items: { label, href?, onSelect?, separator? }`, `preset`).
+  - Hooks: `useLens`, `useGlassEngine`, `useGlassScene`, `useGlassSource`.
+- **Server-rendering rules:** nothing touches `window` or `document` at import or during render. Components render plain markup and attach glass in layout effects or microtasks. `useClientLayoutEffect` falls back to `useEffect` on the server.
+- Material changes apply in place via a JSON key; changing `fixed`, `overflow` or the scroller reattaches the lens.
+
+### Build (`packages/oneglass/tsup.config.ts`)
+
+- **Config 1:** the core and both workers as separate self-contained entries (no splitting). The `worker-urls` plugin rewrites `new URL('./x.worker.ts', import.meta.url)` to `.js`, so app bundlers (verified with Next's webpack) bundle the workers. `onSuccess` copies `controls.css`.
+- **Config 2:** the React entry.
+  - React and `oneglass` are external. The `shared-core` plugin maps the `oneglass` import to `./index.js` in the JS, so there is one engine module, while the types keep `import … from 'oneglass'`.
+  - Its `'use client'` banner needs `treeshake: false`, or Rollup strips it.
+- `clean` is only in the `build` script, never in the watch configs.
+- Source imports inside `src/react` use the package name `oneglass`, mapped via tsconfig `paths`.
+
+### Site (`apps/site`)
+
+- `next.config.ts` sets `experimental.externalDir`, because the engine demos import playground files (`publication.mjs`, `tuner.ts`, `tabbar-content.ts`, CSS) from the repo root.
+- `app/layout.tsx` wraps everything in `GlassProvider`. `/` has glass cards rendered from a server component.
+- `/showcase` (`app/showcase/`):
+  - `showcase.tsx` holds the sections plus a `GlassTabBar` that follows the section in view.
+  - `material-lab.tsx`, `art.tsx` (backdrops as real elements, since glass can't read pseudo-elements or background images), `code.tsx` (tiny highlighter), `theme.ts` (Light/System/Dark; `data-theme` and `color-scheme` on `.sc`; remembered in localStorage).
+  - Chrome glass switches between `liquid` and `liquidDark` with the theme.
+- `/sandbox`: one server-component file with inline styles, meant for editing in the IDE.
+- `/navbar`, `/studies` and `/tab-bar` (`?scroller`) are the engine demos, the React twins of the playground pages.
+
+### Playground
+
+- `index.html` is the fixed navbar over a long publication, with the tuner. `studies.html` has a draggable lens, a scroll panel, the controls and a live canvas. `tabbar.html` is the tab bar demo, the main device-test page.
+- **Tab bar flags:**
+  - `?debug`: meter overlay with Copy.
+  - `?scroller`: content in a full-screen element scroller.
+  - Features off, for A/B: `?keepalive=off`, `?boost=off`, `?subpixel=off`, `?touch=off`, `?momentum=off`.
+  - `?transitionscale=N`, `?preset=`, `?tuner=off`, `?worker=off`.
+- **Probes:** `scroll-probe.html` (`?mode=element`) measures how often the page sees a new scroll offset. `bounce-probe.html` records what the page sees during rubber-band overscroll. Both have Copy.
+
+## Browser findings (details in docs/fixed-navbar-audit.md)
+
+- **iOS Safari scroll reads.** The page gets a new document scroll offset on only about 66% of frames (around 77 positions a second at 120 Hz). An overflow element gets about 83% (around 103 a second) in the probe. In the tab bar demo with `?scroller`, the meter showed 71% fresh reads and glass on time on 93–96% of frames at 111–115 fps.
+- **Mitigations in fixed lenses:**
+  - **Sub-pixel recovery:** WebKit rounds `scrollY` to whole pixels; this is disabled after the first fractional read.
+  - **Touch assist:** while one finger drags, position = constant − fingerY, calibrated against reads and never behind the latest read.
+  - **Momentum assist:** a one-frame fill at the latest read speed after release.
+  - **Keepalive:** during iOS toolbar transitions, offsets otherwise arrive about 10 times a second.
+  - **Display boost.**
+- **iOS toolbars:** Safari treats a fixed element ending within about 3 px of the viewport bottom as a toolbar, so canvases stay at least 8 px clear. Canvas insets shrink past what's needed by 12 px and regrow only when a tab lens lifts, to avoid reallocations. A full-screen fixed element scroller isn't drawn beneath Safari's floating toolbar, and element scrolling doesn't minimise the toolbars.
+- **Rubber band:**
+  - iOS: the top bounce is invisible to the page; the bottom shows in `scrollY` and `visualViewport.offsetTop`.
+  - macOS Safari: `scrollY` goes negative or past the maximum.
+  - Chrome on macOS: compositor-only and invisible, so `scroll-elastic.ts` re-runs Blink's model from wheel events:
+    - stretch = force / 20, with a 10 px threshold;
+    - return (s₀ + v·t·0.31)·e^(−20t/1.6);
+    - the rest of a gesture after its bounce is ignored;
+    - a new gesture is detected by a gap over 120 ms, a reversal of at least 2 px, growth above 2×max(last 3) + 4, or not being pinned.
+- **WebKit noise:** it reports loads cancelled by navigation (module workers, Next.js prefetches) as page errors. `compositor_browser.py` filters exactly those two messages.
+
+## Control specs (from Rida's bundles)
+
+- **Switch:**
+  - 64 × 28 capsule track. The 28 is inferred from the 2 px inset; Rida's CSS isn't in `reference/`.
+  - White thumb 37 × 24, 2 px from the ends, growing to 59 × 39.3 while held and clearing to glass over lift 0.05→0.6.
+  - Track off/on: light rgb(197,197,199)/rgb(52,199,89), dark rgb(90,90,94)/rgb(48,209,88).
+  - Held shadow: light 0.1 / 4.5 / 6, dark 0.4 / 5 / 5.
+  - Lift springs: rise ζ0.5 r0.19, fall ζ1 r0.35. Flip at 18 px, back at 13 px. Thumb follows with τ 78 ms. Hit area +10 px.
+- **Slider** (Rida has none; modelled on his scroll tracker): 6 px groove, rgb(120 120 128/.2) light and rgb(235 235 245/.2) dark; accent fill rgb(0 136 255); the switch's thumb.
+- **Menu** (his contents menu):
+  - Button: 48 px.
+  - Panel: 264 wide, radius 32, padding 10; rows 42 tall, 18 px inline padding, 16.4 px text at line-height 20.33; highlight pill radius 21 at rgb(0 0 0/.11) light and rgb(255 255 255/.12) dark; separators 1 px, inset 14.
+  - Open ζ0.75 r0.35 from an 18 px seed on the button; close ζ0.8 r0.49; content settles from 1.3× with a blur; panel shadow 0 8px 48px rgb(0 0 0/.12). Hold to open after 0.16 s.
+  - `bindMenu` shows the panel with the `popover` attribute (top layer) and animates `clip-path`, not the glass element's size.
+- **Tab bar:** 66 bar, 57 platter, platter 1.102 × slot pitch. The lens grows to 1.5× and uses the `magnifier` material. Springs: tap ζ0.8 r0.45, snap ζ1 r0.3, follow ζ0.75 r0.3.
+
+## Gotchas
+
+- Lenses that move with the page draw only on screen; in tests, scroll them into view before waiting. At 430 px wide, only the on-screen preset tiles draw.
+- The showcase's fixed tab bar covers its footer links. Tests use `locator.dispatch_event('click')` for them.
+- `next build` fails prerendering `/404` with "<Html> should not be imported" when the shell's `NODE_ENV` isn't `production`. The user's shell sets `development`.
+- Stopping a background `npm run dev -w oneglass` (or `tsup --watch`) can orphan the watcher, still running an old config. If `dist/` files vanish, check `ps aux | grep "tsup --watch"`.
+- Prettier on older engine files (`index.ts`, `material.ts`) reformats far more than you touched, because they weren't Prettier-clean. Format only new or touched files, and keep compact material objects under `// prettier-ignore`.
+- A grid column containing a code sample needs `minmax(0, 1fr)`, or it widens the page on phones and pushes fixed bars off-screen.
+- Transforms are fine on a lens host (the bounds include them), but not on an ancestor of a fixed lens; that turns off the fixed path.
 
 ## To do
 
-- [ ] **Draggable lenses.** Dragging a lens that moves with the page lags badly: every move re-reads geometry and redraws through the shared backend. Removed from the showcase and sandbox until it is optimised (the engine fixtures in `/studies` and the vanilla playground still have one). Likely direction: move the lens on the compositor with a transform and resample from resident tiles, as fixed lenses do.
+- [ ] **Draggable lenses.** Dragging a lens that moves with the page lags badly: every move re-reads geometry and redraws through the shared backend. Removed from the showcase and sandbox until it is optimised; the engine fixtures in `/studies` and the vanilla playground still have one, and the compositor test drives it. Likely direction: move the lens on the compositor with a transform and resample from resident tiles, as fixed lenses do.
 - [ ] **Scene reader: `background-position` / `background-repeat`.** A gradient layer sized and positioned into part of an element is drawn across the whole box.
 - [ ] **Scene reader: pseudo-elements, box shadows, transforms, filters, `conic-gradient`, URL background images.**
 - [ ] **Glass over glass.** Lenses don't refract each other.
 - [ ] **`prefers-reduced-transparency`.** Not read yet.
 - [ ] **iOS top bounce.** Invisible to the page; Rida's rubber-band model (coefficient 0.55, spring response 0.4 s) isn't built.
 - [ ] **Touch assist in element scrollers.** On an iPhone the touch estimate ran 6.5 px from reads in `?scroller` mode; compare with page mode and tune if it's worse.
+- [ ] **Controls on device.** The rebuilt switch, slider and menu were checked in the iOS Simulator only. Confirm feel and frame rate on a phone; the switch still uses pointer events, while Rida gives it a native scroll controller.
 - [ ] **Bundlers.** Worker loading is tested with Next.js's webpack build only; check Turbopack and Vite.
-- [ ] **Release.** Choose a license and publish `oneglass` to npm.
+- [ ] **Release.** Choose a license, add one to `packages/oneglass/package.json`, and publish `oneglass` to npm.
