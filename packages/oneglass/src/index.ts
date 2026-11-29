@@ -87,6 +87,12 @@ interface Stats {
   readMs: number;
   /** Main-thread milliseconds flowing lenses spent painting their backdrop sheets (part of `flowingMs`). */
   flowingRasterMs: number;
+  /** Full invalidations, by cause: every lens repaints after one. */
+  invalidations: Record<string, number>;
+  /** Changes confined to a region: only lenses over it repaint. */
+  damages: number;
+  /** Times a fixed lens planned its tile strip afresh, which repaints every tile. */
+  stripPlans: number;
 }
 export interface Lens {
   /** Merge fields into the material: `lens.update({ blur: 6 })` keeps everything else. */
@@ -278,6 +284,9 @@ export function createGlassEngine({
     flowingPresented: 0,
     readMs: 0,
     flowingRasterMs: 0,
+    invalidations: {},
+    damages: 0,
+    stripPlans: 0,
   };
   // Every attached lens, for `stats().attached`.
   const hosts = new Map<HTMLElement, 'fixed' | 'flowing'>();
@@ -491,7 +500,9 @@ export function createGlassEngine({
       if (fullAt > since || loggedFrom > since) return true;
       return damages.some((d) => d.version > since && intersects(d.rect, area));
     }
-    function invalidate() {
+    /** Everything may have changed; every lens repaints. `reason` is counted in `stats()`. */
+    function invalidate(reason: string) {
+      counters.invalidations[reason] = (counters.invalidations[reason] ?? 0) + 1;
       version++;
       fullAt = version;
       boxes.clear();
@@ -499,6 +510,7 @@ export function createGlassEngine({
       wake();
     }
     function damage(rect: Rect) {
+      counters.damages++;
       version++;
       damages.push({ version, rect });
       if (damages.length > 128) loggedFrom = damages.shift()!.version;
@@ -581,7 +593,7 @@ export function createGlassEngine({
       if (w !== rootWidth || h !== rootHeight) {
         rootWidth = w;
         rootHeight = h;
-        invalidate();
+        invalidate('root-resize');
       }
     });
     resize.observe(element);
@@ -595,7 +607,7 @@ export function createGlassEngine({
       if (!relevant.length) return wake();
       const region = damageRegion(relevant);
       if (region) damage(region);
-      else invalidate();
+      else invalidate('mutation');
     });
     mutations.observe(element, { subtree: true, attributes: true, childList: true, characterData: true });
     function syncScroll(event: Event) {
@@ -610,7 +622,7 @@ export function createGlassEngine({
       } else if (event.target instanceof Node && element.contains(event.target) && !ignored(event.target)) {
         // A nested scroller moved its content. Scrolling inside a lens or excluded content (a
         // control's own native scroller, for example) changes nothing the glass samples.
-        invalidate();
+        invalidate('nested-scroll');
       }
       wake();
     }
@@ -626,15 +638,15 @@ export function createGlassEngine({
     window.visualViewport?.addEventListener('scroll', wake, { signal });
     function resync() {
       for (const lens of lenses.values()) lens.hide();
-      invalidate();
+      invalidate('visibility');
     }
     window.addEventListener('pageshow', resync, { signal });
     window.addEventListener('pagehide', resync, { signal });
     document.addEventListener('visibilitychange', resync, { signal });
-    document.fonts?.addEventListener('loadingdone', invalidate, { signal });
-    element.addEventListener('load', invalidate, { capture: true, signal });
+    document.fonts?.addEventListener('loadingdone', () => invalidate('fonts'), { signal });
+    element.addEventListener('load', () => invalidate('load'), { capture: true, signal });
     const scene: GlassScene = {
-      invalidate,
+      invalidate: () => invalidate('api'),
       registerSource(source) {
         if (dead || sources.has(source)) throw Error('Source unavailable or already registered');
         sources.add(source);
@@ -659,10 +671,10 @@ export function createGlassEngine({
           events.abort();
           if (videoFrame && source instanceof HTMLVideoElement) source.cancelVideoFrameCallback(videoFrame);
           sourceStops.delete(source);
-          invalidate();
+          invalidate('source');
         }
         sourceStops.set(source, stop);
-        invalidate();
+        invalidate('source');
         return { invalidate: changed, dispose: stop };
       },
       attachLens(host, initial = {}, lensOptions = {}) {
@@ -687,7 +699,7 @@ export function createGlassEngine({
               lenses.delete(host);
               fixedLenses.delete(fixed);
               fixedChanged();
-              invalidate();
+              invalidate('lens');
             },
             Math.max(0, lensOptions.overflow ?? 0),
             documentList,
@@ -983,7 +995,7 @@ export function createGlassEngine({
             sheet.width = 1;
             sheet.height = 1;
             list = undefined;
-            invalidate();
+            invalidate('lens');
           },
         };
         lenses.set(host, {
@@ -1004,7 +1016,7 @@ export function createGlassEngine({
           },
         });
         frames.add(flow);
-        invalidate();
+        invalidate('lens');
         return handle;
       },
       dispose() {
@@ -1025,6 +1037,7 @@ export function createGlassEngine({
     createScene,
     stats: () => ({
       ...counters,
+      invalidations: { ...counters.invalidations },
       backend: fixedLenses.values().next().value?.mode() ?? shared?.mode ?? 'pending',
       /**
        * Per fixed lens while `measureFrames(true)`: cumulative draws, display frames that carried

@@ -49,7 +49,9 @@ for (let r = 0; r < rows; r++) {
 const clock = document.createElement('p');
 clock.className = 'bench-clock';
 clock.textContent = '00:00.0';
-field.children[Math.min(1, rows - 1)]?.append(clock);
+// Placed in the band behind its panel (below), so the band's overflow can't clip it.
+const clockPanel = Math.min(count - 1, columns + 1);
+field.children[Math.floor(clockPanel / columns)]?.append(clock);
 const grid = document.createElement('div');
 grid.className = 'bench-grid';
 const cards = Array.from({ length: count }, (_, i) => {
@@ -62,7 +64,7 @@ const cards = Array.from({ length: count }, (_, i) => {
 field.append(grid);
 // Under the second panel of the second row, so glass refracts the live counter.
 {
-  const under = cards[Math.min(count - 1, columns + 1)].getBoundingClientRect(),
+  const under = cards[clockPanel].getBoundingClientRect(),
     band = clock.parentElement!.getBoundingClientRect();
   clock.style.left = `${under.left - band.left + 30}px`;
   clock.style.top = `${under.top - band.top + 40}px`;
@@ -72,8 +74,7 @@ grid.style.rowGap = `${ROW - 120}px`;
 // ---- Glass.
 const engine: GlassEngine = createGlassEngine({ worker: params.get('worker') !== 'off' });
 const scene = engine.createScene();
-if (params.get('fixed') !== 'off') scene.attachLens(bar, { preset: 'liquid' });
-else bar.remove();
+const barLens = params.get('fixed') !== 'off' ? scene.attachLens(bar, { preset: 'liquid' }) : (bar.remove(), undefined);
 for (const card of cards) scene.attachLens(card, { preset });
 
 type Stats = ReturnType<GlassEngine['stats']>;
@@ -87,6 +88,8 @@ const pick = (s: Stats) => ({
   flowingMs: s.flowingMs,
   flowingRasterMs: s.flowingRasterMs,
   readMs: s.readMs,
+  damages: s.damages,
+  stripPlans: s.stripPlans,
   rasterMs: s.rasterMs,
   discarded: s.discarded,
 });
@@ -122,6 +125,7 @@ async function run(): Promise<string> {
       : 0;
 
   const before = pick(engine.stats());
+  const invalidatedBefore = engine.stats().invalidations;
   const stamps: number[] = [];
   const max = document.documentElement.scrollHeight - innerHeight;
   const started = performance.now();
@@ -147,6 +151,11 @@ async function run(): Promise<string> {
   clearInterval(mutator);
   observer?.disconnect();
   const after = engine.stats();
+  const invalidated = Object.entries(after.invalidations)
+    .map(([reason, n]) => [reason, n - (invalidatedBefore[reason] ?? 0)] as const)
+    .filter(([, n]) => n > 0)
+    .map(([reason, n]) => `${reason} ${n}`)
+    .join(', ');
   const delta = Object.fromEntries(
     Object.entries(pick(after)).map(([key, value]) => [key, value - before[key as keyof typeof before]]),
   ) as ReturnType<typeof pick>;
@@ -171,6 +180,7 @@ async function run(): Promise<string> {
     `page frames ${intervals.length} · ${(intervals.length / elapsed).toFixed(1)} fps · interval p50 ${median.toFixed(1)} ms, p95 ${percentile(sorted, 0.95).toFixed(1)} ms, max ${(sorted.at(-1) ?? 0).toFixed(1)} ms · slow (>1.5×p50) ${((100 * slow) / Math.max(1, intervals.length)).toFixed(1)}%`,
     `main thread: flowing glass ${perSecond(delta.flowingMs)} ms/s (painting sheets ${perSecond(delta.flowingRasterMs)}) · scene reads ${perSecond(delta.readMs)} ms/s (all lenses) · fixed tiles ${perSecond(delta.rasterMs)} ms/s · long tasks ${observer ? `${longTasks.length}, ${longTasks.reduce((a, b) => a + b, 0).toFixed(0)} ms` : 'n/a'}`,
     `engine: flowing draws ${delta.flowingPresented} (${perSecond(delta.flowingPresented)}/s), all ${delta.presented} · ${delta.sceneReads} scene reads · ${delta.rasterizations} rasters · ${delta.uploads} uploads, ${(delta.uploadBytes / 1048576).toFixed(1)} MB · ${delta.discarded} discarded${mutations ? ` · ${mutations} mutations` : ''}`,
+    `changes: full invalidations ${invalidated || 'none'} · damage regions ${delta.damages} · fixed strip plans ${delta.stripPlans}`,
   ].join('\n');
   output.textContent = report;
   summary.textContent = `${(intervals.length / elapsed).toFixed(0)} fps · glass ${perSecond(delta.flowingMs)} ms/s`;
@@ -215,4 +225,4 @@ void ready().then(() => {
   summary.textContent = `${count} panels ready · ${engine.stats().backend} renderer`;
   if (params.has('auto')) void run();
 });
-(window as unknown as { __bench: unknown }).__bench = { run, ready, engine, scene };
+(window as unknown as { __bench: unknown }).__bench = { run, ready, engine, scene, bar: barLens };

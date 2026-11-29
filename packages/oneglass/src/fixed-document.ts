@@ -16,7 +16,7 @@ import { isPageRoot } from './scene-reader';
 import type { FrameReport } from './frame-meter';
 import { lensMaterial } from './lens-material';
 import { opticalReach, type GlassMaterial } from './material';
-import type { LayerState, Rect, SceneRoot, SourceElement } from './types';
+import { intersects, type LayerState, type Rect, type SceneRoot, type SourceElement } from './types';
 
 interface Counters {
   sceneReads: number;
@@ -37,6 +37,7 @@ interface Counters {
   uploads: number;
   uploadBytes: number;
   readMs: number;
+  stripPlans: number;
 }
 export interface FixedDocumentOptions {
   worker: boolean;
@@ -215,8 +216,10 @@ export function fixedDocumentLens(
     revision = 0,
     list: DisplayList | undefined,
     listRevision = -1,
-    // Content changed inside a known region: read the list again, repaint only the tiles it touched.
+    // Too many regions changed since the list was read: read it all again.
     listDamaged = false,
+    // Regions changed since the list was read; tiles touching them read their own area afresh.
+    patches: Rect[] = [],
     listAt = -Infinity;
   let owners: (number | undefined)[] = [];
   const current = new Map<number, number>();
@@ -371,6 +374,7 @@ export function fixedDocumentLens(
     const next = planStrip(v.lens, v.padding);
     if (!next) return;
     strip = next;
+    stats.stripPlans++;
     plannedScale = preferredScale();
     owners = new Array(next.slots);
     current.clear();
@@ -609,8 +613,17 @@ export function fixedDocumentLens(
     }
     listRevision = revision;
     listDamaged = false;
+    patches = [];
     listAt = now;
     return list;
+  }
+  /** A display list for one tile's area, for a tile that changed since the document was read. */
+  function readTile(area: Rect) {
+    const started = performance.now();
+    const tile = readScene(root, area, sources, { skipFixed: true });
+    stats.readMs += performance.now() - started;
+    stats.sceneReads++;
+    return tile;
   }
   function rasterTile(s: Strip, index: number, scene: DisplayList): TilePixels | undefined {
     const before = scene.measurements,
@@ -644,8 +657,10 @@ export function fixedDocumentLens(
       const spent = performance.now() - started;
       if (spent > 6) return schedulePump();
       if (moving && !visible && spent > 2) return schedulePump(8);
-      const scene = documentList(s);
-      if (!scene) return;
+      const full = documentList(s);
+      if (!full) return;
+      const area = { x: s.x, y: index * s.tile, width: s.width, height: s.tile };
+      const scene = patches.some((rect) => intersects(rect, area)) ? readTile(area) : full;
       const evicted = owners[slot];
       if (evicted !== undefined && evicted !== index) current.delete(evicted);
       owners[slot] = index;
@@ -677,8 +692,14 @@ export function fixedDocumentLens(
   }
 
   /** Content changed inside `rect` (scene space) and nowhere else. */
+  /**
+   * Content changed inside `rect` (scene space) and nowhere else. The document list stays valid
+   * outside it, so only tiles touching it repaint, each from a fresh read of its own area,
+   * instead of reading the whole document again.
+   */
   function damage(rect: Rect) {
-    listDamaged = true;
+    patches.push(rect);
+    if (patches.length > 64) listDamaged = true; // Many scattered changes: read it all again.
     // A container's attribute (a theme) can change the host's color scheme; a page has a fixed
     // lens or two, so re-reading their style on any damage costs little.
     styleDirty = true;
