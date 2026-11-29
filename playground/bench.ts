@@ -92,6 +92,7 @@ const pick = (s: Stats) => ({
   stripPlans: s.stripPlans,
   tilesFirst: s.tilesFirst,
   tilesAgain: s.tilesAgain,
+  prefetchFlips: s.prefetchFlips,
   rasterMs: s.rasterMs,
   discarded: s.discarded,
 });
@@ -187,6 +188,8 @@ async function run(): Promise<string> {
     `engine: flowing draws ${delta.flowingPresented} (${perSecond(delta.flowingPresented)}/s), all ${delta.presented} · ${delta.sceneReads} scene reads · ${delta.rasterizations} rasters · ${delta.uploads} uploads, ${(delta.uploadBytes / 1048576).toFixed(1)} MB · ${delta.discarded} discarded${mutations ? ` · ${mutations} mutations` : ''}`,
     `changes: full invalidations ${invalidated || 'none'} · damage regions ${delta.damages} · fixed strip plans ${delta.stripPlans}`,
     `fixed ring: ${after.ringSlots} slots at ${after.ringScale}× (max texture ${after.maxTextureSize}) · tiles painted ${delta.tilesFirst} first, ${delta.tilesAgain} again · scrolled ${(travelled / 128).toFixed(0)} tile heights`,
+    `prefetch flips ${delta.prefetchFlips} · last repeat paints:`,
+    ...after.tileTrace.slice(-8).map((entry) => `  ${entry}`),
   ].join('\n');
   output.textContent = report;
   summary.textContent = `${(intervals.length / elapsed).toFixed(0)} fps · glass ${perSecond(delta.flowingMs)} ms/s`;

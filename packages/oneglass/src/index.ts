@@ -96,6 +96,10 @@ interface Stats {
   /** Fixed-lens tiles painted for the first time under their strip, and painted again (evicted from the ring and back, or stale). */
   tilesFirst: number;
   tilesAgain: number;
+  /** The last 24 repeat tile paints, with why each tile wasn't resident: for device diagnosis. */
+  tileTrace: string[];
+  /** Times a fixed lens's prefetch switched direction. */
+  prefetchFlips: number;
   /** The last planned fixed-lens ring: tile slots, texture pixels per CSS pixel, and the GPU's texture size limit. */
   ringSlots: number;
   ringScale: number;
@@ -296,6 +300,8 @@ export function createGlassEngine({
     stripPlans: 0,
     tilesFirst: 0,
     tilesAgain: 0,
+    tileTrace: [],
+    prefetchFlips: 0,
     ringSlots: 0,
     ringScale: 0,
     maxTextureSize: 0,
@@ -1050,6 +1056,7 @@ export function createGlassEngine({
     stats: () => ({
       ...counters,
       invalidations: { ...counters.invalidations },
+      tileTrace: [...counters.tileTrace],
       backend: fixedLenses.values().next().value?.mode() ?? shared?.mode ?? 'pending',
       /**
        * Per fixed lens while `measureFrames(true)`: cumulative draws, display frames that carried

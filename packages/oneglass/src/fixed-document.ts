@@ -40,6 +40,8 @@ interface Counters {
   stripPlans: number;
   tilesFirst: number;
   tilesAgain: number;
+  tileTrace: string[];
+  prefetchFlips: number;
   ringSlots: number;
   ringScale: number;
   maxTextureSize: number;
@@ -470,8 +472,10 @@ export function fixedDocumentLens(
         const sign = Math.sign(delta) || direction;
         if (sign !== direction) turnedAt = scrollY;
         direction = sign;
+        const was = prefetch;
         if (jump) prefetch = direction;
         else if (prefetch !== direction && Math.abs(y - turnedAt) >= TILE) prefetch = direction;
+        if (prefetch !== was) stats.prefetchFlips++;
       }
       if (y % 1) wholePixelReads = false;
       history.push({ t: now, y });
@@ -660,7 +664,8 @@ export function fixedDocumentLens(
     const moving = started - lastChange < 120;
     const need = sourceWindow(v);
     const [first, last] = tileSpan(s, need.y, need.y + need.height);
-    for (const index of wanted(s, v)) {
+    const order = wanted(s, v);
+    for (const index of order) {
       const slot = mod(index, s.slots);
       if (owners[slot] === index && current.get(index) === revision) continue;
       if (output.inflight >= 6) return; // Resumed by the next stored acknowledgement.
@@ -673,8 +678,23 @@ export function fixedDocumentLens(
       const area = { x: s.x, y: index * s.tile, width: s.width, height: s.tile };
       const scene = patches.some((rect) => intersects(rect, area)) ? readTile(area) : full;
       // A tile painted before under this strip came back after eviction, or went stale.
-      if (paintedTiles.has(index)) stats.tilesAgain++;
-      else {
+      if (paintedTiles.has(index)) {
+        stats.tilesAgain++;
+        const held = owners[slot],
+          state = current.get(index);
+        const why =
+          held !== index
+            ? `evicted (slot ${slot} held ${held})`
+            : state === undefined
+              ? 'dropped'
+              : state === STALE
+                ? 'stale'
+                : `revision ${state}→${revision}`;
+        stats.tileTrace.push(
+          `${index} ${why} · wanted ${Math.min(...order)}..${Math.max(...order)} of ${s.slots} · lens ${first}..${last} · prefetch ${prefetch > 0 ? 'down' : 'up'} · v ${velocity.toFixed(2)}`,
+        );
+        if (stats.tileTrace.length > 24) stats.tileTrace.shift();
+      } else {
         paintedTiles.add(index);
         stats.tilesFirst++;
       }
