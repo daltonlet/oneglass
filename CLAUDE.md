@@ -13,11 +13,11 @@ The user's inspiration for the library:
 ## Status (update when it changes)
 
 - Branch `engine-dx`, open as daltonlet/dalton-liquid-glass#4 (2026-11-29): the DX pass in the engine (radius from CSS, scheme-following presets, lens states and `fallback.css`, reduced transparency, `TabBar.update`, `Lens.set`), the rebuilt `/showcase`, rewritten READMEs (the package README is the user-facing doc; the root README is a contributor guide), gradient tiling, bundler checks, control form support, the simple-liquid-glass review, and the flowing-lens performance pass with its benchmark.
-- Branch `draggable-lenses` (pushed 2026-11-29, on top of `engine-dx`, no PR yet): lenses in motion drawn on the page thread, `bindDrag` and `<Glass drag>`, the draggable showcase card and sandbox lens, and springing material transitions. Drag and transitions confirmed on the iPhone.
+- Branch `draggable-lenses`, open as daltonlet/dalton-liquid-glass#5 (2026-11-29, based on `engine-dx`, so merge #4 first): lenses in motion drawn on the page thread, `bindDrag` and `<Glass drag>`, the draggable showcase card and sandbox lens, and springing material transitions. Drag and transitions confirmed on the iPhone.
 - `main` as of 2026-11-29. Two PRs were merged there:
   - daltonlet/dalton-liquid-glass#1 (`scroll-containers`): element-scroller support, and the restructure into this workspace with the new React bindings.
   - daltonlet/dalton-liquid-glass#2 (`react-showcase`): `/showcase` and `/sandbox`, the rebuilt controls, typing and JSDoc, and engine fixes.
-- daltonlet/dalton-liquid-glass#4 is the only open PR, and the repo has no CI. Work on feature branches unless the user says a change can go straight to `main`. Commit, push or open PRs only when the user asks, and end commit messages with the Co-Authored-By line.
+- daltonlet/dalton-liquid-glass#4 and #5 (stacked) are open, and the repo has no CI. Work on feature branches unless the user says a change can go straight to `main`. Commit, push or open PRs only when the user asks, and end commit messages with the Co-Authored-By line.
 - The tracked root `.DS_Store` and untracked `.DS_Store` files are Finder noise: leave them out of commits.
 
 ## Working with the user
