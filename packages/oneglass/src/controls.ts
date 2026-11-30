@@ -1,6 +1,7 @@
 import { mixMaterial, type GlassMaterial } from './material';
 import {
   animator,
+  bounces,
   deform,
   liftMachine,
   reducedMotion,
@@ -132,6 +133,8 @@ export function bindSwitch(
     dragging = false,
     flipped = false,
     hasFlipped = false,
+    // Whether the thumb may stretch past the ends (not under `overscroll-behavior-x: none`).
+    stretches = true,
     ignoreClick = false,
     goal = 0;
   const events = new AbortController(),
@@ -187,6 +190,7 @@ export function bindSwitch(
       from = glass.x;
       dragging = flipped = hasFlipped = false;
       ignoreClick = false;
+      stretches = bounces(button, 'x');
       button.setPointerCapture(pointer);
       button.dataset.pressed = 'true';
       if (!reducedMotion()) glass.lift.press();
@@ -203,7 +207,8 @@ export function bindSwitch(
       if (!dragging) return;
       const span = travel(),
         raw = from + dx;
-      goal = Math.max(0, Math.min(span, raw)) + softLimit(raw - Math.max(0, Math.min(span, raw)));
+      const clamped = Math.max(0, Math.min(span, raw));
+      goal = clamped + (stretches ? softLimit(raw - clamped) : 0);
       // Flip after 18 px toward the other side, back after 13 px of return (hysteresis).
       const toward = (checked ? -1 : 1) * dx;
       if (!flipped && toward > (hasFlipped ? 13 : 18)) flipped = hasFlipped = true;
@@ -270,7 +275,9 @@ export function bindSlider(
   // Keyboard and programmatic changes glide (Rida's follow spring); a held thumb tracks the finger.
   const follow = new Spring(0, { dampingRatio: 0.75, response: 0.3 });
   let pointer: number | null = null,
-    over = 0;
+    over = 0,
+    // Whether the thumb may stretch past the ends (not under `overscroll-behavior-x: none`).
+    stretches = true;
   const position = () => {
     const min = Number(input.min || 0),
       max = Number(input.max || 100);
@@ -302,6 +309,7 @@ export function bindSlider(
     (e) => {
       if (!e.isPrimary || e.button !== 0) return;
       pointer = e.pointerId;
+      stretches = bounces(input, 'x') && bounces(root, 'x');
       if (!reducedMotion()) glass.lift.press();
       drive.wake();
     },
@@ -316,7 +324,7 @@ export function bindSlider(
         half = thumb.offsetWidth / 2;
       const lo = box.left + half,
         hi = box.right - half;
-      over = e.clientX < lo ? e.clientX - lo : e.clientX > hi ? e.clientX - hi : 0;
+      over = !stretches ? 0 : e.clientX < lo ? e.clientX - lo : e.clientX > hi ? e.clientX - hi : 0;
       drive.wake();
     },
     on,
@@ -679,8 +687,17 @@ export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
     return { x: [lo.x, Math.max(lo.x, hi.x)] as const, y: [lo.y, Math.max(lo.y, hi.y)] as const };
   }
   const clamp = (v: number, [lo, hi]: readonly [number, number]) => Math.min(hi, Math.max(lo, v));
-  const band = (v: number, [lo, hi]: readonly [number, number]) =>
-    v < lo ? lo + rubberBand(v - lo, STRETCH, 0.55) : v > hi ? hi + rubberBand(v - hi, STRETCH, 0.55) : v;
+  // Past an edge the element follows on a rubber band, unless it has `overscroll-behavior: none`
+  // on that axis (read when a drag starts).
+  let stretch = { x: true, y: true };
+  const band = (v: number, [lo, hi]: readonly [number, number], axis: 'x' | 'y') =>
+    !stretch[axis]
+      ? clamp(v, [lo, hi])
+      : v < lo
+        ? lo + rubberBand(v - lo, STRETCH, 0.55)
+        : v > hi
+          ? hi + rubberBand(v - hi, STRETCH, 0.55)
+          : v;
   let shown = { x: NaN, y: NaN };
   function paint() {
     const px = Math.round(x.value * 100) / 100,
@@ -693,8 +710,8 @@ export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
   const drive = animator((dt) => {
     if (pointer !== null) {
       const limits = range();
-      x.snap(limits ? band(wantX, limits.x) : wantX);
-      y.snap(limits ? band(wantY, limits.y) : wantY);
+      x.snap(limits ? band(wantX, limits.x, 'x') : wantX);
+      y.snap(limits ? band(wantY, limits.y, 'y') : wantY);
       paint();
       return true;
     }
@@ -740,6 +757,7 @@ export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
       wantX = x.value;
       wantY = y.value;
       samples = [{ t: e.timeStamp, x: e.clientX, y: e.clientY }];
+      stretch = { x: bounces(element, 'x'), y: bounces(element, 'y') };
       element.dataset.glassDrag = 'held';
       options.onHold?.(true);
       drive.wake();

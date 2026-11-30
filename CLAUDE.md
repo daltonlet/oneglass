@@ -56,6 +56,7 @@ reference/               Rida's and Aave's original bundles, for comparison only
   - `tabbar_browser.py --url 'http://127.0.0.1:4183/playground/tabbar.html?tuner=off'`, and again with `&scroller`.
   - `navbar_browser.py --url http://127.0.0.1:4183/ --browsers webkit chromium`: pixel alignment of the fixed navbar.
   - `compositor_browser.py --vanilla http://127.0.0.1:4183 [--react http://127.0.0.1:4174]`: shared-backend lenses, the controls, and the navbar on both stacks.
+  - `elastic_browser.py --url http://127.0.0.1:4183`: Chrome's rubber-band model driven with timed wheel streams (Chromium only): one bounce per fling whatever its tail does, a second for a real new gesture, none under `overscroll-behavior: none`. Run it after any change to `scroll-elastic.ts`.
   - `damage_browser.py --url http://127.0.0.1:4183`: damage tracking against full repaints, for flowing panels and the fixed bar. Run it after any change to invalidation, damage or the reader.
   - `bench_browser.py --url http://127.0.0.1:4183 [--configs 'n=48&mode=scroll' …] [--query 'worker=off'] [--viewport 440x796 --scale 3]`: runs `playground/bench.html` and prints its reports. Headless frame rates say little; compare main-thread ms/s and the engine counters between builds. The iPhone's layout (`--viewport 440x796 --scale 3`) reproduced the phone's main-thread cost headless where 1280-wide runs hid it; profile with CDP `Profiler` sampling to find hot spots.
   - Default browsers include Firefox, which isn't routinely run; pass `--browsers webkit chromium`.
@@ -178,7 +179,9 @@ reference/               Rida's and Aave's original bundles, for comparison only
     - stretch = force / 20, with a 10 px threshold;
     - return (s₀ + v·t·0.31)·e^(−20t/1.6);
     - the rest of a gesture after its bounce is ignored;
-    - a new gesture is detected by a gap over 120 ms, a reversal of at least 2 px, growth above 2×max(last 3) + 4, or not being pinned.
+    - after a bounce, a new gesture needs evidence beyond one event (a single stray reversal or pause in a momentum tail gave a ghost second bounce): a sign (a pause over 120 ms, counting zero-delta events as part of the stream; a reversal of at least 2 px; growth above 2×max(last 3) + 4) makes a candidate, and the next events confirm it by growing 2 px past it and past the tail it interrupted, or by following another pause; three growing deltas in a row (+6 px) confirm outright (fingers back during a bounce); leaving the edge, judged by position, confirms at once.
+    - Used by fixed lenses (page or element scroller) and, per element-scroller scene, by flowing lenses *beside* the scroller (`beside` in `index.ts`: the scene's `world.y` shifts by the stretch, read at the frame's start, `frameStarted`, so prepare and check agree). A lens *inside* the scroller moves with the content and needs nothing. `bounce_check` (wheel past the showcase panel's top in headless Chromium, which runs the model too) saw the lens stretch and return to its resting pixels.
+  - `overscroll-behavior: none` turns off every bounce OneGlass draws, through `bounces(element, axis)` in `motion.ts`: the Chrome model (scroller, or the page's `html`/`body`), the tab bar's edge band (bar host), the slider (input or its root) and switch (button) overshoot, and `bindDrag`'s edge band (the dragged element). Read at the start of each gesture. `contain` keeps them. Safari's own bounces need nothing: with `none` it doesn't bounce, so there is nothing to follow.
 - **WebKit noise:** it reports loads cancelled by navigation (module workers, Next.js prefetches) as page errors. `compositor_browser.py` filters exactly those two messages.
 
 ## Control specs (from Rida's bundles)

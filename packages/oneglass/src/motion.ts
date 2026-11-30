@@ -258,6 +258,16 @@ export function rubberBand(d: number, limit: number, resistance = 0.12) {
   const a = Math.abs(d);
   return Math.sign(d) * (1 - 1 / ((a * resistance) / limit + 1)) * limit;
 }
+/**
+ * Whether an element allows a bounce past its edges on an axis. `overscroll-behavior: none` turns
+ * off every bounce OneGlass draws there: a scroller's rubber band, and a control's or a dragged
+ * element's stretch past its ends. `contain` keeps them (it only stops scroll chaining).
+ */
+export function bounces(element: Element | null | undefined, axis: 'x' | 'y') {
+  if (!element) return true;
+  const style = getComputedStyle(element);
+  return (axis === 'x' ? style.overscrollBehaviorX : style.overscrollBehaviorY) !== 'none';
+}
 /** The switch's overshoot past either end: `reach · (1 − e^(−|d| / softness))`. */
 export function softLimit(d: number, reach = 10.5, softness = 45) {
   return Math.sign(d) * reach * (1 - Math.exp(-Math.abs(d) / softness));
