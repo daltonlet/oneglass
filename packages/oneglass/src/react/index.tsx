@@ -16,11 +16,13 @@ import {
   type RefObject,
 } from 'react';
 import {
+  bindDrag,
   bindMenu,
   bindSlider,
   bindSwitch,
   createTabBar,
   thumbRest,
+  type DragOptions,
   type GlassEngine,
   type GlassEngineOptions,
   type GlassMaterial,
@@ -247,6 +249,39 @@ export function useGlassSource(source: RefObject<SourceElement | null>, scroller
   return useCallback(() => handle.current?.invalidate(), []);
 }
 
+/** `bindDrag`'s options, with `bounds` as a ref (or `'parent'`, or `null` for none). */
+export interface GlassDragOptions extends Omit<DragOptions, 'bounds'> {
+  /**
+   * The box the element stays in: `'parent'`, a ref to another element, or `null` for none.
+   * @default 'parent'
+   */
+  bounds?: 'parent' | RefObject<HTMLElement | null> | null;
+}
+
+/**
+ * Let a pointer, a finger or the arrow keys move an element (`bindDrag`). Pass `true` or options;
+ * `false` or nothing leaves it in place. Callbacks needn't be memoized.
+ */
+export function useGlassDrag(host: RefObject<HTMLElement | null>, drag: boolean | GlassDragOptions | undefined) {
+  const options = typeof drag === 'object' ? drag : {};
+  const latest = useRef(options);
+  latest.current = options;
+  const enabled = !!drag;
+  const { bounds, momentum, keyboard } = options;
+  useClientLayoutEffect(() => {
+    const element = host.current;
+    if (!enabled || !element) return;
+    const binding = bindDrag(element, {
+      bounds: bounds === undefined || bounds === null || bounds === 'parent' ? bounds : () => bounds.current,
+      momentum,
+      keyboard,
+      onMove: (x, y) => latest.current.onMove?.(x, y),
+      onHold: (held) => latest.current.onHold?.(held),
+    });
+    return () => binding.dispose();
+  }, [host, enabled, bounds, momentum, keyboard]);
+}
+
 /** Where to hand an attached lens: a ref object, or a function called with it and with null. */
 export type LensRef = RefObject<Lens | null> | ((lens: Lens | null) => void);
 function setLensRef(target: LensRef | undefined, lens: Lens | null) {
@@ -271,6 +306,13 @@ type GlassOwnProps<T extends ElementType> = LensConfig & {
    * to call `lens.update()` imperatively or hand the lens to a controller.
    */
   lensRef?: LensRef;
+  /**
+   * Let a pointer, a finger or the arrow keys move it, kept inside its parent unless `bounds`
+   * says otherwise. The engine draws glass in motion in the frame that moved it.
+   * @example drag
+   * @example drag={{ bounds: stageRef, onMove: (x, y) => … }}
+   */
+  drag?: boolean | GlassDragOptions;
 };
 export type GlassProps<T extends ElementType = 'div'> = GlassOwnProps<T> &
   Omit<ComponentPropsWithoutRef<T>, keyof GlassOwnProps<T>>;
@@ -285,12 +327,13 @@ export type GlassProps<T extends ElementType = 'div'> = GlassOwnProps<T> &
  * ```
  */
 export const Glass = forwardRef(function Glass(
-  { as, preset, material, fixed, overflow, scroller, lensRef, ...rest }: GlassProps<ElementType>,
+  { as, preset, material, fixed, overflow, scroller, lensRef, drag, ...rest }: GlassProps<ElementType>,
   ref: ForwardedRef<HTMLElement>,
 ) {
   const Element = (as ?? 'div') as ElementType;
   const host = useRef<HTMLElement | null>(null);
   useLens(host, { preset, material, fixed, overflow, scroller }, lensRef);
+  useGlassDrag(host, drag);
   const setHost = useCallback(
     (element: HTMLElement | null) => {
       host.current = element;

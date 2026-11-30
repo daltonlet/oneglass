@@ -27,7 +27,7 @@ npm install oneglass
 
 - [Quick start](#quick-start)
 - [How it works](#how-it-works)
-- [Guides](#guides): [shape](#shape), [light and dark](#light-and-dark), [fallbacks and accessibility](#fallbacks-and-accessibility), [scroll containers](#scroll-containers), [canvas and video](#canvas-and-video), [controls](#controls), [tab bar](#tab-bar)
+- [Guides](#guides): [shape](#shape), [light and dark](#light-and-dark), [fallbacks and accessibility](#fallbacks-and-accessibility), [scroll containers](#scroll-containers), [canvas and video](#canvas-and-video), [moving glass](#moving-glass), [controls](#controls), [tab bar](#tab-bar)
 - [React API](#react-api)
 - [Engine API](#engine-api)
 - [Materials](#materials): [presets](#presets), [parameters](#parameters)
@@ -195,6 +195,28 @@ function draw() {
 
 Without React: `const source = scene.registerSource(canvas)`, then `source.invalidate()` after drawing.
 
+### Moving glass
+
+Glass that moves is drawn in the same frame that moved it, so it never trails its element. Pass `drag` and a pointer, a finger or the arrow keys can move it, kept inside its parent. Past an edge it follows on a rubber band, and when released it glides on with the finger's speed and settles back inside.
+
+```tsx
+const [held, setHeld] = useState(false);
+
+<div className="stage">                       {/* the bounds: its parent */}
+  <Glass
+    preset="clear"
+    className="lens"
+    tabIndex={0}                              // for the arrow keys
+    drag={{ onHold: setHeld }}
+    material={{ refraction: held ? -40 : -18 }}
+  />
+</div>
+```
+
+`drag` takes `bounds` (`'parent'`, a ref, or `null`), `momentum` (default `true`), `keyboard` (default `true`), `onMove(x, y)` and `onHold(held)`. The element moves with the CSS `translate` property, so its own `transform` is left alone; it gets `data-glass-drag="idle"` or `"held"`, and `controls.css` gives it a grab cursor. Moving it any other way works too: a transform, an animation, or layout. The engine notices the move.
+
+Without React: `const drag = bindDrag(element, options)`, with `drag.set(x, y, animate?)`, `drag.x`, `drag.y`, `drag.held` and `drag.dispose()`.
+
 ### Controls
 
 `GlassSwitch`, `GlassSlider` and `GlassMenu` follow Rida's iOS 26 controls in size and springs. A held thumb grows into a magnifying lens and squashes with speed; the menu grows out of its button. They need their stylesheet once:
@@ -305,6 +327,7 @@ An element with glass behind its content. It renders exactly the element you ask
 | `overflow` | `number` | CSS pixels a fixed lens's glass may extend past the element, for effects that rise out of it. |
 | `scroller` | `RefObject<HTMLElement>` | Follow this scroll container instead of the nearest `GlassScroller` or the page. |
 | `lensRef` | ref or `(lens) => void` | Receives the [`Lens`](#lens) while attached, and `null` after. |
+| `drag` | `boolean` or options | Let a pointer, a finger or the arrow keys move it ([guide](#moving-glass)). |
 | `ref` | ref | The rendered element. |
 | …rest | | Passed to the element: `className`, `style`, event handlers, `aria-*`, children. |
 
@@ -351,6 +374,7 @@ The switch is a `role="switch"` button with a 10 px larger hit area. The slider 
 | Hook | |
 | --- | --- |
 | `useLens(ref, config?, lensRef?)` | Glass on an element you render yourself. Takes `Glass`'s `preset`, `material`, `fixed`, `overflow` and `scroller`; returns a ref to the lens. |
+| `useGlassDrag(ref, drag)` | `Glass`'s `drag` for an element you render yourself ([guide](#moving-glass)). |
 | `useGlassSource(ref, scroller?)` | Register a canvas or video ([guide](#canvas-and-video)). Returns a function to call after drawing a canvas. |
 | `useGlassEngine()` | The engine once it runs in the browser (`null` before, and on the server): `stats()`, `tune()`, `measureFrames()`. |
 | `useGlassScene(scroller?)` | The scene, for lower-level work with the [engine API](#engine-api). |
@@ -413,7 +437,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 
 ### Also exported
 
-`presets`, `presetNames`, `isPresetName`, `parameters` (every parameter's range, step and unit, for building your own controls), `resolveMaterial`, `mixMaterial`, `createTabBar`, `tabIcons`, `bindSwitch`, `bindSlider`, `bindMenu`, `thumbRest`, `thumbHeld`, and the motion primitives behind the controls: `Spring`, `liftMachine`, `deform`, `rubberBand`, `softLimit`, `animator`, `scrollKeepalive` and `touchDisplayBoost`.
+`presets`, `presetNames`, `isPresetName`, `parameters` (every parameter's range, step and unit, for building your own controls), `resolveMaterial`, `mixMaterial`, `createTabBar`, `tabIcons`, `bindDrag`, `bindSwitch`, `bindSlider`, `bindMenu`, `thumbRest`, `thumbHeld`, and the motion primitives behind the controls: `Spring`, `liftMachine`, `deform`, `rubberBand`, `softLimit`, `animator`, `scrollKeepalive` and `touchDisplayBoost`.
 
 ## Materials
 
@@ -528,7 +552,7 @@ Turn on `inspection` to see exactly what a lens sampled.
 - Many flowing lenses share one read of the page per change, and do their layout reads together each frame, not between each other's writes.
 - Text is measured lazily, as tiles that contain it are first painted, so very long pages read only what comes near a lens.
 - Lower `maxOutputScale` to 2 for frosted glass on 3× phones, and `textureBudget` on memory-constrained devices.
-- Moving a lens every frame (dragging one around) isn't optimised yet and lags; prefer glass that stays put or moves with the page.
+- A lens that moves (dragged, animated, or under a scroll panel beside it) is drawn on the page thread in the frame that moved it, then returns to the worker once it rests. On an iPhone 17 Pro Max, a 200 px magnifier moved every frame had its glass on time on 100% of frames at 120 Hz, for about 0.6 ms of main thread per frame.
 
 ## Browser support
 

@@ -676,7 +676,6 @@ html:has(.sc[data-theme='dark']) {
   color: var(--ink);
   font-size: 19px;
   outline: none;
-  cursor: default;
 }
 .flowing-card b {
   padding: 4px 14px;

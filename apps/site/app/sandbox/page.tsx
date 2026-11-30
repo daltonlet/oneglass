@@ -6,6 +6,7 @@
  * - Change or add parameters in MATERIAL; hover a key for what it does, its default and range.
  * - Set `inspection: true` to see exactly what the glass samples.
  * - Change a `borderRadius` in the styles below: the glass takes its shape from it.
+ * - Drag the round lens (`drag`), or pass `drag={{ bounds: null }}` to let it leave the stage.
  * - Replace the artwork with your own markup.
  *
  * Everything is in this file, with inline styles, so it also pastes into any React app.
@@ -49,8 +50,8 @@ export default function Sandbox() {
           <div style={styles.orb} />
           <p style={styles.caption}>Edit the material at the top of this file and save.</p>
 
-          {/* A lens is any element; this one sits across the stripes' edge. */}
-          <Glass style={styles.lens} preset={PRESET} material={MATERIAL} />
+          {/* A lens is any element; this one sits across the stripes' edge. Drag it. */}
+          <Glass style={styles.lens} preset={PRESET} material={MATERIAL} drag />
         </section>
 
         <section style={styles.row}>

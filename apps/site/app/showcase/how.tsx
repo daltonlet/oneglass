@@ -89,40 +89,44 @@ function Fixed() {
 
 function Flowing() {
   const [hover, setHover] = useState(false);
+  const [held, setHeld] = useState(false);
+  const deep = hover || held;
   return (
     <article className="kind">
       <div className="kind-demo flowing-demo">
         <Art kind="aurora" />
         <div className="flowing-word" aria-hidden="true">
-          Hover
+          Drag
         </div>
         <Glass
           className="flowing-card"
           preset="clear"
-          material={{ bevel: 34, refraction: hover ? -40 : -18, magnify: hover ? 1.12 : 1, dispersion: hover ? 4 : 2 }}
+          material={{ bevel: 34, refraction: deep ? -40 : -18, magnify: deep ? 1.12 : 1, dispersion: deep ? 4 : 2 }}
+          drag={{ onHold: setHeld }}
           onPointerEnter={() => setHover(true)}
           onPointerLeave={() => setHover(false)}
           onFocus={() => setHover(true)}
           onBlur={() => setHover(false)}
           tabIndex={0}
+          aria-label="Movable glass card. Use the arrow keys to move it."
         >
-          <b>{hover ? 'Deeper.' : 'Hover me'}</b>
+          <b>{held ? 'Deeper.' : 'Drag me'}</b>
         </Glass>
       </div>
       <h3>
-        Flowing <span>moves with the page</span>
+        Flowing <span>moves with the page, or your finger</span>
       </h3>
       <p>
         Cards, buttons, control thumbs: everything else. It redraws only when it, or what&apos;s under it, changes, and
-        only while on screen. Material props apply in place, so state can drive them.
+        only while on screen. While it moves, it&apos;s drawn in the same frame that moved it, so the glass never trails
+        the element. Material props apply in place, so state can drive them.
       </p>
-      <Code>{`const [hover, setHover] = useState(false);
+      <Code>{`const [held, setHeld] = useState(false);
 
 <Glass
   preset="clear"
-  material={{ refraction: hover ? -40 : -18 }}
-  onPointerEnter={() => setHover(true)}
-  onPointerLeave={() => setHover(false)}
+  drag={{ onHold: setHeld }}
+  material={{ refraction: held ? -40 : -18 }}
 />`}</Code>
     </article>
   );

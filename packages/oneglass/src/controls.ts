@@ -607,3 +607,242 @@ export function bindMenu(button: HTMLButtonElement, panel: HTMLElement, options:
     },
   };
 }
+
+/** Options for `bindDrag`. */
+export interface DragOptions {
+  /**
+   * The box the element stays in: `'parent'` (its parent's padding box), another element, or
+   * `null` for none. Past an edge it follows on a rubber band and springs back when released.
+   * @default 'parent'
+   */
+  bounds?: 'parent' | HTMLElement | (() => HTMLElement | null | undefined) | null;
+  /** Glide on with the release speed before settling. Off under reduced motion. @default true */
+  momentum?: boolean;
+  /** Arrow keys move a focused element 2 px, or 12 px with Shift. @default true */
+  keyboard?: boolean;
+  /** Called with the offset whenever it changes. */
+  onMove?: (x: number, y: number) => void;
+  /** Called when a pointer takes hold of the element and when it lets go. */
+  onHold?: (held: boolean) => void;
+}
+
+// A drag settles on a near-critical spring (Rida's follow spring, a little firmer), and a
+// release glides on for about a fifth of a second at the finger's speed.
+const SETTLE = { dampingRatio: 0.86, response: 0.36 },
+  GLIDE_SECONDS = 0.2,
+  // How far past an edge a held element can be pulled.
+  STRETCH = 48;
+
+/**
+ * Let a pointer, a finger or the arrow keys move an element, such as a lens. It moves with the CSS
+ * `translate` property, so its own `transform` is left alone, and the engine draws a lens in
+ * motion in the same frame that moved it. Sets `touch-action: none` and `data-glass-drag`
+ * (`idle` or `held`) on the element; `controls.css` gives it a grab cursor.
+ */
+export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
+  const events = new AbortController(),
+    on = { signal: events.signal };
+  const { momentum = true, keyboard = true } = options;
+  const saved = { touchAction: element.style.touchAction, userSelect: element.style.userSelect };
+  element.style.touchAction = 'none';
+  element.style.userSelect = 'none';
+  element.dataset.glassDrag = 'idle';
+  const x = new Spring(0, SETTLE),
+    y = new Spring(0, SETTLE);
+  let pointer: number | null = null,
+    grabX = 0,
+    grabY = 0,
+    // Where the pointer wants the element, before the rubber band.
+    wantX = 0,
+    wantY = 0,
+    samples: { t: number; x: number; y: number }[] = [];
+  const boundsElement = () => {
+    const b = options.bounds === undefined ? 'parent' : options.bounds;
+    if (b === null) return null;
+    if (b === 'parent') return element.parentElement;
+    return typeof b === 'function' ? (b() ?? null) : b;
+  };
+  /** The offsets that keep the element inside its bounds, per axis. */
+  function range() {
+    const box = boundsElement();
+    if (!box) return null;
+    const r = element.getBoundingClientRect(),
+      b = box.getBoundingClientRect();
+    // The element's box without its current offset.
+    const left = r.left - x.value,
+      top = r.top - y.value;
+    const innerLeft = b.left + box.clientLeft,
+      innerTop = b.top + box.clientTop;
+    const lo = { x: innerLeft - left, y: innerTop - top };
+    const hi = { x: innerLeft + box.clientWidth - (left + r.width), y: innerTop + box.clientHeight - (top + r.height) };
+    return { x: [lo.x, Math.max(lo.x, hi.x)] as const, y: [lo.y, Math.max(lo.y, hi.y)] as const };
+  }
+  const clamp = (v: number, [lo, hi]: readonly [number, number]) => Math.min(hi, Math.max(lo, v));
+  const band = (v: number, [lo, hi]: readonly [number, number]) =>
+    v < lo ? lo + rubberBand(v - lo, STRETCH, 0.55) : v > hi ? hi + rubberBand(v - hi, STRETCH, 0.55) : v;
+  let shown = { x: NaN, y: NaN };
+  function paint() {
+    const px = Math.round(x.value * 100) / 100,
+      py = Math.round(y.value * 100) / 100;
+    if (px === shown.x && py === shown.y) return;
+    shown = { x: px, y: py };
+    element.style.translate = px || py ? `${px}px ${py}px` : '';
+    options.onMove?.(px, py);
+  }
+  const drive = animator((dt) => {
+    if (pointer !== null) {
+      const limits = range();
+      x.snap(limits ? band(wantX, limits.x) : wantX);
+      y.snap(limits ? band(wantY, limits.y) : wantY);
+      paint();
+      return true;
+    }
+    const movingX = x.step(dt),
+      movingY = y.step(dt);
+    paint();
+    return movingX || movingY;
+  });
+  /** Settle inside the bounds, gliding on from `vx`, `vy` (px/s) when momentum allows. */
+  function settle(vx = 0, vy = 0) {
+    const still = reducedMotion() || !momentum;
+    const limits = range();
+    const glideX = still ? 0 : vx * GLIDE_SECONDS,
+      glideY = still ? 0 : vy * GLIDE_SECONDS;
+    const tx = limits ? clamp(x.value + glideX, limits.x) : x.value + glideX,
+      ty = limits ? clamp(y.value + glideY, limits.y) : y.value + glideY;
+    if (reducedMotion()) {
+      x.snap(tx);
+      y.snap(ty);
+    } else {
+      x.velocity = still ? 0 : vx;
+      y.velocity = still ? 0 : vy;
+      x.to(tx);
+      y.to(ty);
+    }
+    drive.wake();
+  }
+  element.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (pointer !== null || !e.isPrimary || e.button !== 0) return;
+      // Leave presses on controls inside the element to them.
+      if (
+        e.target instanceof Element &&
+        e.target !== element &&
+        e.target.closest('a, button, input, select, textarea, label, [contenteditable]')
+      )
+        return;
+      pointer = e.pointerId;
+      element.setPointerCapture(pointer);
+      grabX = e.clientX - x.value;
+      grabY = e.clientY - y.value;
+      wantX = x.value;
+      wantY = y.value;
+      samples = [{ t: e.timeStamp, x: e.clientX, y: e.clientY }];
+      element.dataset.glassDrag = 'held';
+      options.onHold?.(true);
+      drive.wake();
+    },
+    on,
+  );
+  element.addEventListener(
+    'pointermove',
+    (e) => {
+      if (pointer !== e.pointerId) return;
+      // Coalesced events give every sample a fast pointer made since the last frame.
+      for (const p of e.getCoalescedEvents?.() ?? [e]) samples.push({ t: p.timeStamp, x: p.clientX, y: p.clientY });
+      while (samples.length > 2 && samples[samples.length - 1].t - samples[0].t > 100) samples.shift();
+      wantX = e.clientX - grabX;
+      wantY = e.clientY - grabY;
+      drive.wake();
+    },
+    on,
+  );
+  // `touch-action: none` alone isn't enough in Safari: set at runtime, it doesn't reach children
+  // that were already styled, so a drag that starts on a label inside the element scrolled the
+  // page too. Cancelling the touch's moves while a drag holds it stops that.
+  element.addEventListener(
+    'touchmove',
+    (e) => {
+      if (pointer !== null && e.cancelable) e.preventDefault();
+    },
+    { ...on, passive: false },
+  );
+  const release = (e: PointerEvent) => {
+    if (pointer !== e.pointerId) return;
+    pointer = null;
+    element.dataset.glassDrag = 'idle';
+    options.onHold?.(false);
+    // The release speed over the last 100 ms of movement, zero if the pointer had come to rest.
+    const first = samples[0],
+      last = samples[samples.length - 1];
+    const span = (last.t - first.t) / 1000,
+      fresh = e.timeStamp - last.t < 60;
+    const vx = span > 0.008 && fresh ? (last.x - first.x) / span : 0,
+      vy = span > 0.008 && fresh ? (last.y - first.y) / span : 0;
+    settle(vx, vy);
+  };
+  for (const name of ['pointerup', 'pointercancel', 'lostpointercapture'] as const)
+    element.addEventListener(name, release, on);
+  if (keyboard)
+    element.addEventListener(
+      'keydown',
+      (e) => {
+        if (e.target !== element) return;
+        const step = e.shiftKey ? 12 : 2;
+        const delta = (
+          { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] } as Record<
+            string,
+            [number, number]
+          >
+        )[e.key];
+        if (!delta) return;
+        e.preventDefault();
+        const limits = range();
+        x.snap(limits ? clamp(x.value + delta[0], limits.x) : x.value + delta[0]);
+        y.snap(limits ? clamp(y.value + delta[1], limits.y) : y.value + delta[1]);
+        paint();
+      },
+      on,
+    );
+  // When the bounds change size, bring the element back inside them.
+  const resize = new ResizeObserver(() => pointer === null && settle());
+  const box = boundsElement();
+  if (box) resize.observe(box);
+  return {
+    /** The current offset. */
+    get x() {
+      return x.value;
+    },
+    get y() {
+      return y.value;
+    },
+    get held() {
+      return pointer !== null;
+    },
+    /** Move to an offset, kept inside the bounds; `animate` springs there. */
+    set(nextX: number, nextY: number, animate = false) {
+      const limits = range();
+      const tx = limits ? clamp(nextX, limits.x) : nextX,
+        ty = limits ? clamp(nextY, limits.y) : nextY;
+      if (animate && !reducedMotion()) {
+        x.to(tx);
+        y.to(ty);
+        drive.wake();
+      } else {
+        x.snap(tx);
+        y.snap(ty);
+        paint();
+      }
+    },
+    dispose() {
+      events.abort();
+      resize.disconnect();
+      drive.dispose();
+      element.style.touchAction = saved.touchAction;
+      element.style.userSelect = saved.userSelect;
+      delete element.dataset.glassDrag;
+    },
+  };
+}
+export type GlassDrag = ReturnType<typeof bindDrag>;
