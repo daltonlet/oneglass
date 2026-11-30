@@ -2,6 +2,19 @@
   "name": "oneglass",
   "version": "0.1.0",
   "description": "Liquid glass for the web: WebGL refraction over live DOM, in step with native scrolling.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/daltonlet/dalton-liquid-glass.git",
+    "directory": "packages/oneglass"
+  },
+  "keywords": [
+    "liquid glass",
+    "glassmorphism",
+    "webgl",
+    "refraction",
+    "react",
+    "ios 26"
+  ],
   "type": "module",
   "sideEffects": [
     "*.css"
@@ -9,6 +22,16 @@
   "files": [
     "dist"
   ],
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "react": [
+        "./dist/react.d.ts"
+      ]
+    }
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -19,6 +42,7 @@
       "import": "./dist/react.js"
     },
     "./controls.css": "./dist/controls.css",
+    "./fallback.css": "./dist/fallback.css",
     "./package.json": "./package.json"
   },
   "scripts": {

@@ -20,7 +20,6 @@ import {
   bindSlider,
   bindSwitch,
   createTabBar,
-  presets,
   thumbRest,
   type GlassEngine,
   type GlassEngineOptions,
@@ -33,7 +32,7 @@ import {
 } from 'oneglass';
 import { defaultRuntime, GlassRuntime } from './runtime';
 
-export type { GlassEngine, GlassEngineOptions, GlassMaterial, Lens, PresetName } from 'oneglass';
+export type { GlassEngine, GlassEngineOptions, GlassMaterial, Lens, LensState, PresetName } from 'oneglass';
 export { GlassRuntime } from './runtime';
 
 // Layout effects attach lenses before the browser paints; on the server neither kind runs.
@@ -143,19 +142,21 @@ export function useGlassEngine(): GlassEngine | null {
 /** How a lens looks and what it follows. Shared by `Glass`, `useLens` and the controls. */
 export interface LensConfig {
   /**
-   * A named starting material; `material` overrides any of its values.
+   * A named starting material; `material` overrides any of its values. Shorthand for
+   * `material={{ preset }}`.
    *
-   * `liquid` (iOS glass, light, milky; legible anywhere) · `liquidDark` · `clear` (no frost or
-   * tint) · `magnifier` · `aaveSwitch` · `aaveDome` · `studio` · `frosted` · `smoked` (dark, for
-   * light text) · `bubble` · `crystal`. See `presets` for each one's description and values.
+   * `liquid` (iOS glass, milky, legible anywhere; turns into `liquidDark` where the element's
+   * `color-scheme` is dark) · `liquidDark` · `clear` (no frost or tint) · `magnifier` ·
+   * `aaveSwitch` · `aaveDome` · `studio` · `frosted` · `smoked` (dark, for light text) · `bubble` ·
+   * `crystal`. See `presets` for each one's description and values.
    * @example preset="liquid"
    */
   preset?: PresetName;
   /**
    * Material parameters, over the preset when there is one, else over the defaults. Changes
-   * apply in place, so the object needn't be memoized. Set `radius` to match the element's CSS
-   * `border-radius` (`999` for pills and circles).
-   * @example material={{ radius: 999, blur: 6, tint: 0.2 }}
+   * apply in place, so the object needn't be memoized. The glass takes the element's CSS
+   * `border-radius` unless you set `radius`.
+   * @example material={{ blur: 6, tint: 0.2 }}
    */
   material?: GlassMaterial;
   /**
@@ -179,8 +180,9 @@ export interface LensConfig {
   scroller?: RefObject<HTMLElement | null>;
 }
 
-const materialOf = ({ preset, material }: LensConfig): GlassMaterial | undefined =>
-  preset ? { ...presets[preset]?.material, ...material } : material;
+// The material as written; the engine resolves the preset, scheme and radius.
+const materialOf = ({ preset, material }: LensConfig): GlassMaterial =>
+  preset ? { preset, ...material } : (material ?? {});
 
 /**
  * Attach glass to an element you render. Returns a ref to the lens, set while it is attached.
@@ -196,7 +198,7 @@ export function useLens(
   const exposed = useRef(lensRef);
   exposed.current = lensRef;
   const material = materialOf(config);
-  const key = JSON.stringify(material ?? null);
+  const key = JSON.stringify(material);
   const latest = useRef(material);
   latest.current = material;
   const { fixed, overflow } = config;
@@ -221,7 +223,7 @@ export function useLens(
   useClientLayoutEffect(() => {
     if (applied.current === key) return;
     applied.current = key;
-    if (latest.current) lens.current?.update(latest.current);
+    lens.current?.set(latest.current);
   }, [key]);
   return lens;
 }
@@ -275,10 +277,11 @@ export type GlassProps<T extends ElementType = 'div'> = GlassOwnProps<T> &
 
 /**
  * An element with liquid glass behind its content. It renders the same markup on the server and
- * in the browser; the glass attaches after hydration.
+ * in the browser, marked `data-glass="pending"` (see `oneglass/fallback.css`); the glass attaches
+ * after hydration and the engine moves the mark to `live`.
  *
  * ```tsx
- * <Glass as="nav" preset="clear" material={{ radius: 999 }} className="navbar">…</Glass>
+ * <Glass as="nav" preset="liquid" className="navbar">…</Glass>
  * ```
  */
 export const Glass = forwardRef(function Glass(
@@ -295,7 +298,7 @@ export const Glass = forwardRef(function Glass(
     },
     [ref],
   );
-  return <Element ref={setHost} {...rest} />;
+  return <Element data-glass="pending" ref={setHost} {...rest} />;
 }) as <T extends ElementType = 'div'>(props: GlassProps<T> & { ref?: ForwardedRef<HTMLElement> }) => ReactNode;
 
 export type GlassScrollerProps<T extends ElementType = 'div'> = {
@@ -351,10 +354,19 @@ export interface GlassTabBarProps extends Omit<TabBarOptions, 'onChange' | 'sele
 }
 /**
  * A floating tab bar with a lens that lifts and follows the finger between tabs. Position it
- * with CSS (usually `position: fixed` along the bottom). Its items, colors and materials are read
- * when it mounts; `selected` can change afterwards.
+ * with CSS (usually `position: fixed` along the bottom). Items, colours and materials update in
+ * place; ink defaults to the bar's CSS `color` and the glass follows its `color-scheme`.
  */
-export function GlassTabBar({ selected, onChange, id, className, style, scroller, ...options }: GlassTabBarProps) {
+export function GlassTabBar({
+  selected,
+  onChange,
+  id,
+  className,
+  style,
+  scroller,
+  overflow,
+  ...options
+}: GlassTabBarProps) {
   const host = useRef<HTMLElement>(null);
   const scene = useGlassScene(scroller);
   const bar = useRef<ReturnType<typeof createTabBar> | null>(null);
@@ -368,19 +380,28 @@ export function GlassTabBar({ selected, onChange, id, className, style, scroller
     if (!scene || !host.current) return;
     const created = createTabBar(scene, host.current, {
       ...config.current,
+      overflow,
       selected: bar.current?.selected ?? initial.current,
       onChange: (index) => change.current?.(index),
     });
     bar.current = created;
+    applied.current = key;
     return () => {
       created.dispose();
       bar.current = null;
     };
-  }, [scene, key]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [scene, overflow]);
+  const applied = useRef(key);
+  useClientLayoutEffect(() => {
+    if (applied.current === key) return;
+    applied.current = key;
+    bar.current?.update(config.current);
+  }, [key]);
   useClientLayoutEffect(() => {
     if (selected !== undefined && bar.current && bar.current.selected !== selected) bar.current.select(selected);
   }, [selected]);
-  return <nav ref={host} id={id} className={className} style={style} />;
+  return <nav data-glass="pending" ref={host} id={id} className={className} style={style} />;
 }
 
 /** Props for `GlassSwitch`. */
@@ -396,6 +417,14 @@ export interface GlassSwitchProps {
   defaultChecked?: boolean;
   /** Called with the new state when the user toggles it (tap, drag, Space or Enter). */
   onChange?: (checked: boolean) => void;
+  /** Submit with forms under this name: a hidden checkbox follows the switch. */
+  name?: string;
+  /**
+   * The value submitted when on, with `name`.
+   * @default 'on'
+   */
+  value?: string;
+  'aria-describedby'?: string;
   className?: string;
   id?: string;
   disabled?: boolean;
@@ -414,11 +443,15 @@ export function GlassSwitch({
   checked,
   defaultChecked = false,
   onChange,
+  name,
+  value,
+  'aria-describedby': describedBy,
   className,
   id,
   disabled,
 }: GlassSwitchProps) {
   const button = useRef<HTMLButtonElement>(null),
+    field = useRef<HTMLInputElement>(null),
     thumb = useRef<HTMLSpanElement>(null),
     lens = useRef<Lens | null>(null),
     control = useRef<ReturnType<typeof bindSwitch> | null>(null),
@@ -428,6 +461,7 @@ export function GlassSwitch({
   useClientLayoutEffect(() => {
     const bound = bindSwitch(button.current!, thumb.current!, initial.current, (v) => change.current?.(v), {
       lens: () => lens.current,
+      field: () => field.current,
     });
     control.current = bound;
     return () => {
@@ -439,20 +473,36 @@ export function GlassSwitch({
     if (checked !== undefined) control.current?.set(checked);
   }, [checked]);
   return (
-    <button
-      id={id}
-      className={className ? `lg-switch ${className}` : 'lg-switch'}
-      type="button"
-      role="switch"
-      aria-label={label}
-      aria-checked={initial.current}
-      disabled={disabled}
-      ref={button}
-    >
-      <span data-glass-exclude className="lg-switch-thumb" ref={thumb}>
-        <Glass as="span" className="lg-thumb-surface" material={thumbRest} lensRef={lens} />
-      </span>
-    </button>
+    <>
+      <button
+        id={id}
+        className={className ? `lg-switch ${className}` : 'lg-switch'}
+        type="button"
+        role="switch"
+        aria-label={label}
+        aria-checked={initial.current}
+        aria-describedby={describedBy}
+        disabled={disabled}
+        ref={button}
+      >
+        <span data-glass-exclude className="lg-switch-thumb" ref={thumb}>
+          <Glass as="span" className="lg-thumb-surface" material={thumbRest} lensRef={lens} />
+        </span>
+      </button>
+      {name && (
+        <input
+          ref={field}
+          type="checkbox"
+          name={name}
+          value={value}
+          defaultChecked={initial.current}
+          disabled={disabled}
+          hidden
+          tabIndex={-1}
+          aria-hidden="true"
+        />
+      )}
+    </>
   );
 }
 
@@ -475,6 +525,9 @@ export interface GlassSliderProps {
   defaultValue?: number;
   /** Called with the new value as the user drags or uses the keyboard. */
   onChange?: (value: number) => void;
+  /** Submit with forms under this name. */
+  name?: string;
+  'aria-describedby'?: string;
   /** Sets the width (the default is 200 px) and any other layout. */
   className?: string;
   id?: string;
@@ -498,6 +551,8 @@ export function GlassSlider({
   value,
   defaultValue = 50,
   onChange,
+  name,
+  'aria-describedby': describedBy,
   className,
   id,
   disabled,
@@ -532,7 +587,9 @@ export function GlassSlider({
         ref={input}
         id={id}
         type="range"
+        name={name}
         aria-label={label}
+        aria-describedby={describedBy}
         min={min}
         max={max}
         step={step}
@@ -553,6 +610,10 @@ export interface GlassMenuItem {
   onSelect?: () => void;
   /** Draw a separator line above this item. */
   separator?: boolean;
+  /** Shown but not pickable. */
+  disabled?: boolean;
+  /** An icon before the label: any element, sized 20 × 20 by `.lg-menu-item-icon`. */
+  icon?: ReactNode;
 }
 
 /** Props for `GlassMenu`. */
@@ -562,10 +623,13 @@ export interface GlassMenuProps {
   /** Accessible name for the button and panel, when `label` isn't plain text. */
   'aria-label'?: string;
   items: GlassMenuItem[];
+  /** Controlled open state. Pair with `onOpenChange`; omit to let the menu open itself. */
+  open?: boolean;
   /** Called when the menu opens or closes. */
   onOpenChange?: (open: boolean) => void;
   /**
-   * Glass for the button and the panel. `liquid` (light) or `liquidDark` read best.
+   * Glass for the button and the panel. `liquid` (which follows the page's color scheme) reads
+   * best.
    * @default 'liquid'
    */
   preset?: PresetName;
@@ -590,6 +654,7 @@ export function GlassMenu({
   label,
   'aria-label': ariaLabel,
   items,
+  open,
   onOpenChange,
   preset = 'liquid',
   material,
@@ -598,14 +663,22 @@ export function GlassMenu({
   const id = useId(),
     button = useRef<HTMLButtonElement>(null),
     panel = useRef<HTMLElement>(null),
+    control = useRef<ReturnType<typeof bindMenu> | null>(null),
     change = useRef(onOpenChange),
     latest = useRef(items);
   change.current = onOpenChange;
   latest.current = items;
   useClientLayoutEffect(() => {
-    const control = bindMenu(button.current!, panel.current!, { onOpenChange: (open) => change.current?.(open) });
-    return control.dispose;
+    const bound = bindMenu(button.current!, panel.current!, { onOpenChange: (next) => change.current?.(next) });
+    control.current = bound;
+    return () => {
+      bound.dispose();
+      control.current = null;
+    };
   }, []);
+  useClientLayoutEffect(() => {
+    if (open !== undefined && control.current && control.current.open !== open) control.current.set(open);
+  }, [open]);
   const name = ariaLabel ?? (typeof label === 'string' ? label : undefined);
   return (
     <div className={className ? `lg-menu ${className}` : 'lg-menu'}>
@@ -620,11 +693,24 @@ export function GlassMenu({
             <Fragment key={`${item.label}-${i}`}>
               {item.separator && <hr className="lg-menu-separator" />}
               {item.href ? (
-                <a className="lg-menu-item" href={item.href} onClick={() => latest.current[i]?.onSelect?.()}>
+                // A disabled link loses its href, so it can't be focused or followed.
+                <a
+                  className="lg-menu-item"
+                  href={item.disabled ? undefined : item.href}
+                  aria-disabled={item.disabled || undefined}
+                  onClick={() => latest.current[i]?.onSelect?.()}
+                >
+                  {item.icon && <span className="lg-menu-item-icon">{item.icon}</span>}
                   {item.label}
                 </a>
               ) : (
-                <button type="button" className="lg-menu-item" onClick={() => latest.current[i]?.onSelect?.()}>
+                <button
+                  type="button"
+                  className="lg-menu-item"
+                  disabled={item.disabled}
+                  onClick={() => latest.current[i]?.onSelect?.()}
+                >
+                  {item.icon && <span className="lg-menu-item-icon">{item.icon}</span>}
                   {item.label}
                 </button>
               )}

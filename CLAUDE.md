@@ -2,9 +2,18 @@
 
 Liquid glass for the web: a WebGL engine that rebuilds the DOM under a glass element and refracts it, with React bindings. It is to be published as the npm package `oneglass` (the name was free at last check; not yet released). The visual and motion reference throughout is Rida's iOS 26-style web demo (bundles in `reference/rida`). An older engine ported from Aave's site ("aave-glass") was deleted when the repo became this library.
 
+## Sources
+
+The user's inspiration for the library:
+
+- [Building glass for the web](https://aave.com/design/building-glass-for-the-web) (Aave's design write-up). The origin of the `aaveSwitch`/`aaveDome` presets and the old aave-glass port; see `reference/` and `docs/glass-components.md`.
+- [Bypassing iOS Safari's 60 fps limit](https://rida.dev/blog/bypassing-ios-safari-60-fps-limit) (Rida). The source of the ProMotion work: `touchDisplayBoost`, `refreshBoost` and the native scroll controllers in the tab bar.
+- [lucaperullo/simple-liquid-glass](https://github.com/lucaperullo/simple-liquid-glass). Performance-optimised but opinionated, with tacky looks and animations that distract from what it does. Reviewed in `docs/simple-liquid-glass-review.md` (at 6.0.0): what to adopt, consider and skip, in order. Take its mechanics, not its aesthetics.
+
 ## Status (update when it changes)
 
-- Everything is on `main`, as of 2026-11-29. Two PRs were merged there:
+- Branch `engine-dx` (not yet a PR, 2026-11-29): the DX pass in the engine (radius from CSS, scheme-following presets, lens states and `fallback.css`, reduced transparency, `TabBar.update`, `Lens.set`), the rebuilt `/showcase`, rewritten READMEs (the package README is the user-facing doc; the root README is a contributor guide), gradient tiling, bundler checks, control form support, the simple-liquid-glass review, and the flowing-lens performance pass with its benchmark.
+- `main` as of 2026-11-29. Two PRs were merged there:
   - daltonlet/dalton-liquid-glass#1 (`scroll-containers`): element-scroller support, and the restructure into this workspace with the new React bindings.
   - daltonlet/dalton-liquid-glass#2 (`react-showcase`): `/showcase` and `/sandbox`, the rebuilt controls, typing and JSDoc, and engine fixes.
 - There are no open PRs, and the repo has no CI. Work on feature branches unless the user says a change can go straight to `main`. Commit, push or open PRs only when the user asks, and end commit messages with the Co-Authored-By line.
@@ -12,6 +21,7 @@ Liquid glass for the web: a WebGL engine that rebuilds the DOM under a glass ele
 
 ## Working with the user
 
+- **Fix things in the engine, not in React.** `oneglass/react` should stay a thin wrapper; every capability must work from `createGlassEngine` for any framework. Developer-facing material (README, showcase) should feel like a polished, ambitious library, even though the engine is deeply technical.
 - They test on an iPhone 17 Pro Max (ProMotion, Safari), macOS Safari and macOS Chrome. On-device numbers come from the `?debug` frame meter in the playground tab bar demo, whose **Copy** button puts a plain-text report (device, user agent, frame and scroll-read stats) on the clipboard; they paste those reports back.
 - Before asking for a device check, verify in the iOS Simulator (iPhone 17 Pro Max, Safari). Use short pulls when testing bounces: long top pulls trigger pull-to-refresh. Simulator frame rates aren't meaningful. The first swipe after a page load is often dropped.
 - They want honest measurement over claims. If a meter or test could be fooling you, check that first (several "regressions" turned out to be meter artifacts).
@@ -29,6 +39,8 @@ playground/              vanilla TS demos served from package source by scripts/
 tests/                   Playwright (Python) suites
 docs/fixed-navbar-audit.md   measurements and design history for fixed glass, iOS, bounce, meter
 docs/glass-components.md     Rida's and Aave's control mechanics, what's built
+docs/simple-liquid-glass-review.md   what to take from simple-liquid-glass, in order
+docs/images/                 README images (hero, presets; light and dark), captured from /showcase
 reference/               Rida's and Aave's original bundles, for comparison only
 ```
 
@@ -43,6 +55,8 @@ reference/               Rida's and Aave's original bundles, for comparison only
   - `tabbar_browser.py --url 'http://127.0.0.1:4183/playground/tabbar.html?tuner=off'`, and again with `&scroller`.
   - `navbar_browser.py --url http://127.0.0.1:4183/ --browsers webkit chromium`: pixel alignment of the fixed navbar.
   - `compositor_browser.py --vanilla http://127.0.0.1:4183 [--react http://127.0.0.1:4174]`: shared-backend lenses, the controls, and the navbar on both stacks.
+  - `damage_browser.py --url http://127.0.0.1:4183`: damage tracking against full repaints, for flowing panels and the fixed bar. Run it after any change to invalidation, damage or the reader.
+  - `bench_browser.py --url http://127.0.0.1:4183 [--configs 'n=48&mode=scroll' …] [--query 'worker=off'] [--viewport 440x796 --scale 3]`: runs `playground/bench.html` and prints its reports. Headless frame rates say little; compare main-thread ms/s and the engine counters between builds. The iPhone's layout (`--viewport 440x796 --scale 3`) reproduced the phone's main-thread cost headless where 1280-wide runs hid it; profile with CDP `Profiler` sampling to find hot spots.
   - Default browsers include Firefox, which isn't routinely run; pass `--browsers webkit chromium`.
 - **Production build:** `cd apps/site && NODE_ENV=production npx next build`. It shares `.next` with `next dev`, so stop the dev server first.
 
@@ -50,17 +64,28 @@ reference/               Rida's and Aave's original bundles, for comparison only
 
 ### Engine (`packages/oneglass/src`)
 
-- `createGlassEngine(options)` creates scenes, `engine.createScene({ root })`. A root is the page (`document` or `document.body`) or an element scroller. `scene.attachLens(element, material, { fixed?, overflow? })` returns a `Lens` (`update`, `invalidate`, `dispose`). `engine.stats()`, `engine.tune()` and `engine.measureFrames()` support debugging.
+- `createGlassEngine(options)` creates scenes, `engine.createScene({ root })`. A root is the page (`document` or `document.body`) or an element scroller. `scene.attachLens(element, material, { fixed?, overflow?, onScheme? })` returns a `Lens` (`update` merges, `set` replaces, `invalidate`, `scheme()`, `dispose`). `engine.stats()`, `engine.tune()` and `engine.measureFrames()` support debugging.
+- **Material resolution** (`lens-material.ts`, `host-style.ts`, `resolveMaterial` in `material.ts`), shared by both kinds of lens. A material as written may carry `preset` and `scheme` (`auto` | `light` | `dark`). The lens resolves it against its host's computed style: preset (its `dark` variant where the host's used `color-scheme` is dark; `liquid` → `liquidDark`), then the material's own fields, then `radius` from the host's CSS `border-radius` (largest corner) when unset, then reduced transparency (`prefers-reduced-transparency`, engine option `reducedTransparency`, default true: blur ≥ 20, tint 0.86 toward #f2f2f7 / #1c1c1e). Style is re-read on attach, resize, style/class mutations on ancestors, scene invalidation and media changes, never per frame.
+- **Lens state:** every host carries `data-glass` = `pending` | `live` | `unavailable` (no WebGL 2). `oneglass/fallback.css` styles the non-live states with `backdrop-filter` at zero specificity; React renders `data-glass="pending"` in server markup.
 - **Two kinds of lens.**
   - **Fixed lens** (`fixed-document.ts`, `document-output.ts`, `document-surface.ts`, `document.worker.ts`): glass that stays put while content scrolls beneath it. It is chosen for `position: fixed` hosts with no transformed or filtered ancestor (`isViewportFixed`), or when you pass `{ fixed: true }`.
     - Each fixed lens has its own canvas, transferred to a worker (OffscreenCanvas) where possible.
     - A ring of 128 CSS px tiles covers the lens's horizontal span of the document, painted ahead of travel.
     - A phase-locked sampler (`scroll-sampler.ts`) reads the scroll offset twice per display frame, 1 ms before each half-frame (Rida's schedule), and draws from resident tiles. Ordinary scrolling sends positions, not pixels.
     - The scroll lead is clamped so it never cancels overscroll.
-  - **Shared-backend lens** (`backend.ts`, `render.worker.ts`): every other lens (cards, buttons, control thumbs). It redraws when it or its backdrop changes, and only while on screen.
+    - The prefetch window (`wanted`) is sized from `prefetchSpeed` (rises at once, decays over ~0.6 s) and counts as moving for 300 ms after the last change; within one scroll in one direction its look-ahead only grows (`heldAhead`). On iOS, stale-read streaks drop `velocity` to 0 and the catch-up spikes it to ~3× the real speed; a window that followed it swung by 3–4 tiles every few frames and, on an 18-slot ring, evicted and repainted the tiles at both ends (about 260 repaints in a 5 s run). `stats().tileTrace` and the benchmark's "fixed ring" lines show repeat paints and why.
+  - **Shared-backend ("flowing") lens** (`backend.ts`, `render.worker.ts`): every other lens (cards, buttons, control thumbs). It redraws when it or its backdrop changes, and only while on screen.
+    - The engine draws all flowing lenses in phases per frame (`drawFlowing`): every lens `prepare`s (measure, restyle, read, raster, key), then each renders in turn, then all check they're still in place (reads), then all present (writes). On the main-thread renderer each frame is the shared canvas, so it presents straight after rendering.
+    - The redraw key holds the lens and its clip in scene space. A page lens's clip is the whole lens (the viewport hides nothing it needs hiding), so scrolling never redraws a page lens; an element scroller's lens is clipped to its port. An off-screen lens keeps its last frame and `last` key for when it scrolls back.
+    - A page lens caches its scene-space rect per content version (`placed`), cleared by its resize and attribute observers and `invalidate()`, so scroll frames read no layout; lenses under a `fixed` or `sticky` ancestor (`pinned`, such as a menu in its popover) measure every frame. On an iPhone, per-frame `getBoundingClientRect` for 48 lenses cost 75 ms/s while scrolling, which headless desktop runs didn't show.
+    - Flowing lenses share one display list per content version (`flowingList`: the viewport plus 256 px across and a screen above and below, and the asking lens's area), read only by a lens that repaints.
+    - Within the prepare and check phases, scene geometry and the viewport are read once (`frameGeometry`, `frameViewport`, only while `phasing`). An off-screen lens returns before restyling: checked first, a never-painted lens re-read its host style every frame (that was most of the phone's cost).
+    - A sheet's margin is 16 px for an in-flow host (it moves only with layout) and 80 px for a positioned or transformed host or one that has left its sheet (`roamed`); the compositor test moves a lens 24 px and expects no repaint. A frame is discarded only when the lens moved while it rendered; newer content redraws on the next frame.
+- **Damage tracking** (`damageRegion`, `damage`, `affected` in `index.ts`): the reader records every visited element's box (`ReadOptions.boxes`). A mutation batch is confined to a region when each change's nearest recorded non-inline box is unchanged in place and size and doesn't overflow; the region is that box with every recorded box inside it (old paint), plus the changed and added elements as they are now (new paint), capped at 300 elements. Anything else is a full `invalidate()`. Flowing lenses repaint only for damage under what they sample (`need`); damage in a sheet's margin is remembered (`marginStale`) and repaints if the lens moves within the sheet. Fixed lenses keep their document list (still valid outside the region), mark only the touched tiles stale and repaint each from a read of its own area (`patches`, `readTile`); past 64 regions they read the whole document again. Lenses restyle only for damage over them (fixed lenses on any damage). `tests/damage_browser.py` checks it: damage-path pixels of the flowing panels and the fixed bar against a full repaint, and that the glass over the counter changed at all.
 - **Scene reader** (`scene-reader.ts`): walks the DOM into a display list, which is rasterised into tiles.
-  - It reads text at browser-measured positions, solid and linear/radial/repeating gradients (with `background-size`), borders, per-corner radii, opacity, same-origin images, and *registered* canvas and video (`scene.registerSource`).
-  - It skips `[data-glass-exclude]`, other lenses (`[data-glass-lens]`), pseudo-elements, shadows, transforms, filters, `conic-gradient`, URL backgrounds, `background-position`/`-repeat` on gradients, and closed `<details>` content.
+  - It reads text at browser-measured positions, solid and linear/radial/repeating gradients, borders, per-corner radii, opacity, same-origin images, and *registered* canvas and video (`scene.registerSource`).
+  - Gradient layers follow `background-size`, `background-position-x/-y` (computed length-percentages, `calc()` included) and `background-repeat` (`space`/`round` drawn as `repeat`): `layerTiling` and `eachTile` paint the layer once per tile, capped at 4096 tiles (past that, drawn once). The ruled-stripe fast path still handles stripes that tile from the box's origin.
+  - It skips `[data-glass-exclude]`, other lenses (`[data-glass-lens]`), pseudo-elements, shadows, transforms, filters, `conic-gradient`, URL backgrounds, and closed `<details>` content.
   - For fixed lenses it skips fixed elements other than the root.
   - The ground (fill behind everything) is the nearest opaque background up the tree.
   - Gradient stops to `transparent` take their neighbours' colour at zero alpha, as CSS's premultiplied interpolation does.
@@ -70,13 +95,14 @@ reference/               Rida's and Aave's original bundles, for comparison only
   - `GlassMaterial`: every field optional, with JSDoc giving default and range.
   - `parameters`: the table of key, label, group, default, comfortable range, hard limit and unit; the UIs are generated from it.
   - `presets`: literal-keyed, with `PresetName`, `presetNames`, `isPresetName`. There are 11: liquid, liquidDark, clear, magnifier, aaveSwitch, aaveDome, studio, frosted, smoked, bubble, crystal. Presets leave `radius` to the element.
-  - `mixMaterial`. The glass shape comes from material `radius`, not CSS `border-radius`.
+  - `mixMaterial` expands presets (light variants) and leaves `radius` unset when both ends do. The glass shape comes from material `radius` when set, otherwise from CSS `border-radius`.
+  - `PresetName` is a hand-written union (presets `satisfies Record<PresetName, GlassPreset>`), so `GlassMaterial.preset` can refer to it without a type cycle.
 - **Optics** (`optics.ts`): WebGL 2 shaders. They cover the rim (bevel, curvature, refraction, dispersion), magnification, frost (separable Gaussian in a chosen gamma), tone curve and tint, and the light terms. A layered surface (bar plus platter plus glyph texture) is used by the tab bar.
 - **Motion** (`motion.ts`):
   - `Spring` (Rida's ζ/response model, closed form), `liftMachine` (`tabLift`, `switchLift`), `deform` (velocity squash), `rubberBand`, `softLimit`, `animator`.
   - `scrollKeepalive(scroller?)`: a scroll-driven animation that keeps WebKit delivering fresh offsets. It is per scroller, using a named `scroll-timeline` for element scrollers.
   - `touchDisplayBoost` keeps ProMotion at full rate while touching; `refreshBoost` likewise.
-- **Controls** (`controls.ts`, `controls.css`): `bindSwitch`, `bindSlider`, `bindMenu` and `thumbRest`/`thumbHeld`. `tab-bar.ts` holds `createTabBar`: a fixed layered lens, a transparent native scroll-snap controller for touch, and glyphs rasterised to an RG texture.
+- **Controls** (`controls.ts`, `controls.css`): `bindSwitch` (option `field`: a checkbox or getter kept in step for forms), `bindSlider`, `bindMenu` (`set(open)`, `open`; skips `disabled` / `aria-disabled` items) and `thumbRest`/`thumbHeld`. `tab-bar.ts` holds `createTabBar`: a fixed layered lens, a transparent native scroll-snap controller for touch, and glyphs rasterised to an RG texture. `bar.update(next)` changes items, label, materials, colours and `onChange` in place (only `overflow` needs a new bar). Defaults: bar `{ preset: 'liquid' }`, lens `{ preset: 'magnifier' }`, ink from the host's CSS `color`, selected ink from `accent-color`, platter by scheme; colours re-read through the lens's `onScheme`.
 - `frame-meter.ts`: per-lens frame counting on the sampler clock. A skip counts only when the page had a device or output pixel to move.
 
 ### React (`src/react`)
@@ -92,7 +118,7 @@ reference/               Rida's and Aave's original bundles, for comparison only
   - Controls: `GlassSwitch` and `GlassSlider` (controlled or uncontrolled), `GlassMenu` (`items: { label, href?, onSelect?, separator? }`, `preset`).
   - Hooks: `useLens`, `useGlassEngine`, `useGlassScene`, `useGlassSource`.
 - **Server-rendering rules:** nothing touches `window` or `document` at import or during render. Components render plain markup and attach glass in layout effects or microtasks. `useClientLayoutEffect` falls back to `useEffect` on the server.
-- Material changes apply in place via a JSON key; changing `fixed`, `overflow` or the scroller reattaches the lens.
+- Material changes apply in place via a JSON key and `lens.set()` (so removed keys revert); `preset` is passed to the engine inside the material. Changing `fixed`, `overflow` or the scroller reattaches the lens. `GlassTabBar` creates its bar once per scene and `overflow`, and calls `bar.update()` for everything else.
 
 ### Build (`packages/oneglass/tsup.config.ts`)
 
@@ -107,10 +133,16 @@ reference/               Rida's and Aave's original bundles, for comparison only
 
 - `next.config.ts` sets `experimental.externalDir`, because the engine demos import playground files (`publication.mjs`, `tuner.ts`, `tabbar-content.ts`, CSS) from the repo root.
 - `app/layout.tsx` wraps everything in `GlassProvider`. `/` has glass cards rendered from a server component.
-- `/showcase` (`app/showcase/`):
-  - `showcase.tsx` holds the sections plus a `GlassTabBar` that follows the section in view.
-  - `material-lab.tsx`, `art.tsx` (backdrops as real elements, since glass can't read pseudo-elements or background images), `code.tsx` (tiny highlighter), `theme.ts` (Light/System/Dark; `data-theme` and `color-scheme` on `.sc`; remembered in localStorage).
-  - Chrome glass switches between `liquid` and `liquidDark` with the theme.
+- `/showcase` (`app/showcase/`), one file per section, in reading order:
+  - `showcase.tsx`: the shell (navbar, theme toggle, footer with engine stats) and a `GlassTabBar` that follows the section in view.
+  - `hero.tsx`: a stage of lenses with a "Glass / What it sees" switch that toggles `inspection`.
+  - `how.tsx`: read → paint → refract, then fixed (lens over a scroll panel) vs flowing (hover card).
+  - `presets.tsx`: every preset over the same small swatch, plus "Your own"; a tile opens the lab.
+  - `material-lab.tsx`: every parameter, generated from `parameters`, with the JSX for the result.
+  - `parts.tsx`: switch, slider, menu, tab bar cards, and the live canvas (`useGlassSource`).
+  - `start.tsx`: React / any-framework steps, and "What the glass can see", a grid of tiles each with a magnifying lens over features the reader does (✓) and doesn't (✕) draw. Keep that grid honest when the reader changes.
+  - Helpers: `section.tsx`, `art.tsx` (backdrops as real elements), `code.tsx` (tiny highlighter), `theme.ts` (Light/System/Dark; `data-theme` and `color-scheme` on `.sc`; remembered in localStorage).
+  - All chrome uses `liquid`, which follows the theme's `color-scheme` by itself; the tab bar's ink and accent come from CSS `color` and `accent-color`.
 - `/sandbox`: one server-component file with inline styles, meant for editing in the IDE.
 - `/navbar`, `/studies` and `/tab-bar` (`?scroller`) are the engine demos, the React twins of the playground pages.
 
@@ -123,6 +155,7 @@ reference/               Rida's and Aave's original bundles, for comparison only
   - Features off, for A/B: `?keepalive=off`, `?boost=off`, `?subpixel=off`, `?touch=off`, `?momentum=off`.
   - `?transitionscale=N`, `?preset=`, `?tuner=off`, `?worker=off`.
 - **Probes:** `scroll-probe.html` (`?mode=element`) measures how often the page sees a new scroll offset. `bounce-probe.html` records what the page sees during rubber-band overscroll. Both have Copy.
+- **Benchmark:** `bench.html` (its Copy falls back to `copyLegacy` from `meter.ts` over plain http) puts N flowing 200 × 120 panels (and a fixed bar) over bands of gradients, stripes and type, scrolls by script and reports page frame pacing, main-thread ms/s for flowing glass and fixed tiles, long tasks (Chromium) and the engine's counters, with Copy. Flags: `?n=48`, `?preset=`, `?mode=scroll|mutate|churn|idle` (`mutate` ticks one live counter under a panel, `churn` rewrites every band's headline), `?seconds=`, `?speed=`, `?fixed=off`, `?worker=off`, `?auto`. `window.__bench` has `run`, `ready`, `engine` and `scene`.
 
 ## Browser findings (details in docs/fixed-navbar-audit.md)
 
@@ -164,21 +197,32 @@ reference/               Rida's and Aave's original bundles, for comparison only
 
 - Lenses that move with the page draw only on screen; in tests, scroll them into view before waiting. At 430 px wide, only the on-screen preset tiles draw.
 - The showcase's fixed tab bar covers its footer links. Tests use `locator.dispatch_event('click')` for them.
+- Magnifying lenses push content near their edge out of view; a small lens over a thin feature (a border line) can look as if the reader missed it. Check with `inspection` before calling it a reader bug.
+- To regenerate the README images, screenshot `.sc-stage` and `.preset-grid` at 1200 px wide, 2× scale, in each `color_scheme`, then resize to 1600 px JPEGs (`sips`).
 - `next build` fails prerendering `/404` with "<Html> should not be imported" when the shell's `NODE_ENV` isn't `production`. The user's shell sets `development`.
 - Stopping a background `npm run dev -w oneglass` (or `tsup --watch`) can orphan the watcher, still running an old config. If `dist/` files vanish, check `ps aux | grep "tsup --watch"`.
 - Prettier on older engine files (`index.ts`, `material.ts`) reformats far more than you touched, because they weren't Prettier-clean. Format only new or touched files, and keep compact material objects under `// prettier-ignore`.
 - A grid column containing a code sample needs `minmax(0, 1fr)`, or it widens the page on phones and pushes fixed bars off-screen.
 - Transforms are fine on a lens host (the bounds include them), but not on an ancestor of a fixed lens; that turns off the fixed path.
+- **Testing the package in another app:** install an `npm pack` tarball, not a `file:` link. A link resolves `react` from this repo's `node_modules`, giving two Reacts ("Invalid hook call"). Next writes `moduleResolution: "node"` into new tsconfigs, which ignores `exports`; `typesVersions` and top-level `types`/`main` in package.json cover it.
+- WebKit refuses some ports outright (4190, the ManageSieve port, among them: "Not allowed to use restricted network port"). Pick another if a WebKit test loads a blank page.
+- `tsup --watch` rebuilds only when TypeScript changes, so edits to `controls.css` or `fallback.css` don't reach `dist/` until a full build (or copy them by hand).
+- Element refs passed to engine bindings from React should be getters (`() => ref.current`), as `lens` and `field` are: a ref read once in a layout effect was `null` for a sibling element under Strict Mode in Next's dev build.
 
 ## To do
 
-- [ ] **Draggable lenses.** Dragging a lens that moves with the page lags badly: every move re-reads geometry and redraws through the shared backend. Removed from the showcase and sandbox until it is optimised; the engine fixtures in `/studies` and the vanilla playground still have one, and the compositor test drives it. Likely direction: move the lens on the compositor with a transform and resample from resident tiles, as fixed lenses do.
-- [ ] **Scene reader: `background-position` / `background-repeat`.** A gradient layer sized and positioned into part of an element is drawn across the whole box.
+- [x] **Multi-lens benchmark.** `playground/bench.html` and `tests/bench_browser.py`; `stats()` gained `uploads`, `uploadBytes`, `flowingMs`, `flowingPresented`, `flowingRasterMs`, `readMs`, `invalidations` (full ones, by cause), `damages`, `stripPlans` and `attached`.
+- [x] **Flowing-lens performance.** Done 2026-11-29: scroll-independent keys, phased frames, a shared display list and damage tracking. With 48 panels, scrolling went from about 2,700 flowing draws in 5 s to 18; a live counter repaints about 2.6 sheets per change instead of every lens. Zero-copy presentation was tried and reverted (no measurable gain, and Chromium can't read such a canvas back). On the iPhone (bench, 48 panels, one column at 440 × 796 @3): scrolling went from 75.6 to 9.4 ms/s of flowing main thread and 18.4 to 2.6 ms/s of fixed tiles; a live counter from 85.3 to 15.2 ms/s flowing with scene reads 24.4 to 7.6 ms/s.
+- [x] **Fixed-bar tile churn on iOS.** Diagnosed from the device trace (prefetch window swinging with stale-read speed spikes) and fixed with a steadier, ratcheting window. Confirmed on the iPhone: a 5 s scroll paints 37 tiles first and 1 again (was 35 and 259); fixed-tile main thread 2.6 ms/s (was 11–18), uploads 60 MB (was 333). Headless can't reproduce the churn (WebKit there reports fractional offsets, so nothing pumps tiles during stale streaks).
+- [ ] **Lens attach and dispose invalidate the whole scene.** They could damage only the host's box. Not worth it at page load (48 attaches coalesce into one catch-up: 2–3 scene reads, ready in 144 ms headless), but it may matter for lenses mounted one at a time after load (route changes, lists); measure that first.
+- [ ] **Draggable lenses.** Dragging a lens that moves with the page lags badly: every move re-reads geometry and redraws through the shared backend. Removed from the showcase and sandbox until it is optimised; the engine fixtures in `/studies` and the vanilla playground still have one, and the compositor test drives it. Likely direction: move the lens on the compositor with a transform and resample from resident tiles, as fixed lenses do, and move the element with compositor (Web Animations) keyframes so it keeps pace with the glass (simple-liquid-glass's `ContentFollower`; review item 5).
+- [x] **Scene reader: `background-position` / `background-repeat`.** Done; the showcase's "Patterns" tile checks it.
 - [ ] **Scene reader: pseudo-elements, box shadows, transforms, filters, `conic-gradient`, URL background images.**
 - [ ] **Glass over glass.** Lenses don't refract each other.
-- [ ] **`prefers-reduced-transparency`.** Not read yet.
+- [x] **`prefers-reduced-transparency`.** Glass turns nearly opaque (engine option `reducedTransparency`). Not yet checked on a device with the setting on.
 - [ ] **iOS top bounce.** Invisible to the page; Rida's rubber-band model (coefficient 0.55, spring response 0.4 s) isn't built.
 - [ ] **Touch assist in element scrollers.** On an iPhone the touch estimate ran 6.5 px from reads in `?scroller` mode; compare with page mode and tune if it's worse.
 - [ ] **Controls on device.** The rebuilt switch, slider and menu were checked in the iOS Simulator only. Confirm feel and frame rate on a phone; the switch still uses pointer events, while Rida gives it a native scroll controller.
-- [ ] **Bundlers.** Worker loading is tested with Next.js's webpack build only; check Turbopack and Vite.
-- [ ] **Release.** Choose a license, add one to `packages/oneglass/package.json`, and publish `oneglass` to npm.
+- [x] **Bundlers.** Workers load from webpack (Next dev), Turbopack (`next build --turbopack`, Next 15.5) and Vite 6 builds, in Chromium and WebKit, installed from an `npm pack` tarball. Turbopack dev (`next dev --turbopack`) isn't checked yet.
+- [x] **Review simple-liquid-glass.** Done: `docs/simple-liquid-glass-review.md`. The benchmark, flowing-lens performance and draggable-lens items above come from it.
+- [ ] **Release.** Choose a license, add one to `packages/oneglass/package.json`, and publish `oneglass` to npm. The package README links images at `../../docs/images/`; check that npm resolves them through `repository.directory`, or switch to absolute raw GitHub URLs on `main`.

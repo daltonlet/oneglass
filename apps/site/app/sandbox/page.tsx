@@ -5,6 +5,7 @@
  * - Set PRESET to another name; your editor lists them (liquid, clear, frosted, smoked, bubble…).
  * - Change or add parameters in MATERIAL; hover a key for what it does, its default and range.
  * - Set `inspection: true` to see exactly what the glass samples.
+ * - Change a `borderRadius` in the styles below: the glass takes its shape from it.
  * - Replace the artwork with your own markup.
  *
  * Everything is in this file, with inline styles, so it also pastes into any React app.
@@ -31,7 +32,7 @@ export default function Sandbox() {
         as="header"
         style={styles.bar}
         preset={PRESET}
-        material={{ ...MATERIAL, radius: 999, bevel: 16, refraction: -12 }}
+        material={{ ...MATERIAL, bevel: 16, refraction: -12 }}
       >
         <b>Sandbox</b>
         <code style={styles.path}>apps/site/app/sandbox/page.tsx</code>
@@ -49,7 +50,7 @@ export default function Sandbox() {
           <p style={styles.caption}>Edit the material at the top of this file and save.</p>
 
           {/* A lens is any element; this one sits across the stripes' edge. */}
-          <Glass style={styles.lens} preset={PRESET} material={{ ...MATERIAL, radius: 999 }} />
+          <Glass style={styles.lens} preset={PRESET} material={MATERIAL} />
         </section>
 
         <section style={styles.row}>
@@ -59,7 +60,7 @@ export default function Sandbox() {
               as="button"
               style={styles.pill}
               preset={PRESET}
-              material={{ ...MATERIAL, radius: 999, bevel: 12, refraction: -10 }}
+              material={{ ...MATERIAL, bevel: 12, refraction: -10 }}
             >
               {label}
             </Glass>

@@ -103,13 +103,26 @@ function glassThumb(thumb: HTMLElement, options: ThumbOptions) {
   };
 }
 
+export interface SwitchOptions extends ThumbOptions {
+  /**
+   * A checkbox to keep in step, so the switch takes part in forms: its `checked` follows the
+   * switch, and it fires `input` and `change` when the user toggles. Hide it (the `hidden`
+   * attribute keeps it in form data). A getter is read at each change, for a field rendered later.
+   */
+  field?: HTMLInputElement | (() => HTMLInputElement | null | undefined);
+}
 export function bindSwitch(
   button: HTMLButtonElement,
   thumb: HTMLElement,
   initial: boolean,
   change: (v: boolean) => void,
-  options: ThumbOptions = {},
+  options: SwitchOptions = {},
 ) {
+  const fieldOf = () => (typeof options.field === 'function' ? options.field() : options.field);
+  {
+    const field = fieldOf();
+    if (field) field.checked = initial;
+  }
   let checked = initial,
     shown = initial,
     pointer: number | null = null,
@@ -147,6 +160,14 @@ export function bindSwitch(
     button.setAttribute('aria-checked', String(v));
     goal = v ? travel() : 0;
     drive.wake();
+    const field = fieldOf();
+    if (field && field.checked !== v) {
+      field.checked = v;
+      if (emit) {
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
     if (emit && changed) change(v);
   }
   button.setAttribute('role', 'switch');
@@ -377,7 +398,9 @@ export function bindMenu(button: HTMLButtonElement, panel: HTMLElement, options:
   if (popover) panel.setAttribute('popover', 'manual');
   button.setAttribute('aria-expanded', 'false');
   if (panel.id) button.setAttribute('aria-controls', panel.id);
-  const items = () => Array.from(panel.querySelectorAll<HTMLElement>('a[href],button:not([disabled])'));
+  // Items: links and buttons, less disabled ones (`disabled`, or `aria-disabled="true"` on a link).
+  const ITEM = 'a[href]:not([aria-disabled="true"]),button:not([disabled]):not([aria-disabled="true"])';
+  const items = () => Array.from(panel.querySelectorAll<HTMLElement>(ITEM));
 
   /** Place the panel beside the button, inside the viewport, and aim its growth at the button. */
   function place() {
@@ -444,7 +467,7 @@ export function bindMenu(button: HTMLButtonElement, panel: HTMLElement, options:
   }
   /** The item under a point, if it is in this panel. */
   const itemAt = (x: number, y: number) => {
-    const hit = document.elementFromPoint(x, y)?.closest<HTMLElement>('a[href],button');
+    const hit = document.elementFromPoint(x, y)?.closest<HTMLElement>(ITEM);
     return hit && panel.contains(hit) ? hit : null;
   };
 

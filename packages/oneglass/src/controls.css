@@ -147,6 +147,12 @@
   border-radius: inherit;
   pointer-events: none;
 }
+/* Until the glass draws, or without WebGL 2: frosted CSS glass. */
+.lg-menu-glass:not([data-glass='live']) {
+  -webkit-backdrop-filter: blur(16px) saturate(1.6);
+  backdrop-filter: blur(16px) saturate(1.6);
+  background-color: light-dark(rgb(255 255 255 / 0.7), rgb(30 30 32 / 0.7));
+}
 .lg-menu-panel {
   /* Shown in the top layer by the popover API; placed by bindMenu. */
   position: fixed;
@@ -223,6 +229,21 @@
 .lg-menu-item:focus-visible,
 .lg-menu-item[data-active] {
   background: var(--lg-highlight, light-dark(rgb(0 0 0 / 0.11), rgb(255 255 255 / 0.12)));
+}
+.lg-menu-item:disabled,
+.lg-menu-item[aria-disabled='true'] {
+  opacity: 0.38;
+  background: transparent;
+  cursor: default;
+}
+.lg-menu-item-icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+/* Once any item has an icon, the others keep its column so the labels line up (as iOS does). */
+.lg-menu-content:has(.lg-menu-item-icon) .lg-menu-item:not(:has(.lg-menu-item-icon)) {
+  padding-left: 50px;
 }
 .lg-menu-separator {
   height: 1px;

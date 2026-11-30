@@ -1,5 +1,5 @@
 import type { GlassScene, Lens } from './index';
-import { mixMaterial, normalize, parseColor, presets, type GlassMaterial } from './material';
+import { mixMaterial, normalize, parseColor, type GlassMaterial } from './material';
 import { deform, liftMachine, reducedMotion, refreshBoost, rubberBand, Spring, tabLift, type SpringSpec } from './motion';
 import { scrollSampler } from './scroll-sampler';
 
@@ -23,18 +23,24 @@ export interface TabBarOptions {
   selected?: number;
   onChange?: (index: number) => void;
   label?: string;
-  /** The bar's glass. Defaults to Rida's light iOS fit. */
+  /**
+   * The bar's glass. Defaults to `{ preset: 'liquid' }`, Rida's iOS fit, which turns dark with
+   * the bar's `color-scheme`. Its radius defaults to a capsule.
+   */
   material?: GlassMaterial;
-  /** The lifted lens. Defaults to Rida's magnifier. */
+  /** The lifted lens. Defaults to `{ preset: 'magnifier' }`, Rida's magnifier. */
   lens?: GlassMaterial;
-  /** Unselected and selected glyph colors. */
+  /** Glyph and label color. Defaults to the bar's CSS `color`. */
   ink?: string;
+  /** The selected tab's color. Defaults to the bar's CSS `accent-color`, else `ink`. */
   selectedInk?: string;
-  /** Selected-tab platter: CSS color and opacity. */
+  /** Selected-tab platter: CSS color and opacity. Defaults to a faint black, or white when dark. */
   pill?: string;
-  /** Room around the bar for the lens to rise into. */
+  /** Room around the bar for the lens to rise into. Read once, when the bar is created. */
   overflow?: number;
 }
+/** What `TabBar.update` can change after the bar is created. */
+export type TabBarUpdate = Partial<Omit<TabBarOptions, 'selected' | 'overflow'>>;
 
 // Rida's tab bar, measured on a 66-point bar.
 const BAR = 66;
@@ -64,40 +70,57 @@ const svg = (d: string) =>
  * Dragging slides the lens between tabs and snaps to the nearest on release. The tabs remain
  * real buttons with tab semantics and arrow-key navigation.
  */
-export function createTabBar(scene: GlassScene, host: HTMLElement, options: TabBarOptions) {
-  const items = options.items;
+export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabBarOptions) {
+  let options = { ...initial },
+    items = options.items;
   const overflow = options.overflow ?? 28;
-  const barMaterial = { ...(options.material ?? presets.liquid.material), radius: 999 };
-  const held: GlassMaterial = { ...(options.lens ?? presets.magnifier.material), radius: 999 };
-  const rest: GlassMaterial = mixMaterial(held, { ...held, refraction: 0, magnify: 1, magnifyY: 0, dispersion: 0, rimLine: 0 }, 1);
-  const ink = parseColor(options.ink ?? '#0e0e0e'),
-    selectedInk = parseColor(options.selectedInk ?? '#040303');
-  const pillColor = (() => {
-    const probe = options.pill ?? 'rgb(0 0 0 / 0.075)';
+  const barMaterial = (): GlassMaterial => ({ radius: 999, ...(options.material ?? { preset: 'liquid' }) });
+  let held: GlassMaterial, rest: GlassMaterial;
+  function lensMaterials() {
+    held = { radius: 999, ...(options.lens ?? { preset: 'magnifier' }) };
+    rest = mixMaterial(held, { ...held, refraction: 0, magnify: 1, magnifyY: 0, dispersion: 0, rimLine: 0 }, 1);
+  }
+  lensMaterials();
+  // Ink and platter colours: the options, else the bar's own CSS and color scheme.
+  let ink: [number, number, number] = [0, 0, 0],
+    selectedInk = ink,
+    pillColor: [number, number, number, number] = [0, 0, 0, 0.075];
+  function readColors() {
+    const style = getComputedStyle(host),
+      dark = lens.scheme() === 'dark';
+    const accent = style.accentColor && style.accentColor !== 'auto' ? style.accentColor : undefined;
+    ink = parseColor(options.ink ?? style.color);
+    selectedInk = parseColor(options.selectedInk ?? accent ?? options.ink ?? style.color);
+    const probe = options.pill ?? (dark ? 'rgb(255 255 255 / 0.12)' : 'rgb(0 0 0 / 0.075)');
     const m = /\/\s*([\d.]+)\s*\)|,\s*([\d.]+)\s*\)$/.exec(probe);
     const alpha = m ? Number(m[1] ?? m[2]) : 1;
-    return [...parseColor(probe), alpha] as [number, number, number, number];
-  })();
+    pillColor = [...parseColor(probe), alpha];
+  }
 
   // Accessible tabs, which also show until the glass presents.
   const list = document.createElement('div');
   list.className = 'lg-tabs';
   list.setAttribute('role', 'tablist');
-  if (options.label) list.setAttribute('aria-label', options.label);
-  const buttons = items.map((item, i) => {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'lg-tab';
-    button.setAttribute('role', 'tab');
-    const path = item.icon in tabIcons ? tabIcons[item.icon as keyof typeof tabIcons] : item.icon;
-    button.innerHTML = svg(path) + `<span>${item.label.replace(/[<&]/g, (c) => (c === '<' ? '&lt;' : '&amp;'))}</span>`;
-    button.addEventListener('click', (e) => {
-      // Pointer taps are handled by the press machine; this covers keyboard activation.
-      if (e.detail === 0) select(i, true, true);
+  let buttons: HTMLButtonElement[] = [];
+  function buildTabs() {
+    if (options.label) list.setAttribute('aria-label', options.label);
+    else list.removeAttribute('aria-label');
+    buttons = items.map((item, i) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'lg-tab';
+      button.setAttribute('role', 'tab');
+      const path = item.icon in tabIcons ? tabIcons[item.icon as keyof typeof tabIcons] : item.icon;
+      button.innerHTML = svg(path) + `<span>${item.label.replace(/[<&]/g, (c) => (c === '<' ? '&lt;' : '&amp;'))}</span>`;
+      button.addEventListener('click', (e) => {
+        // Pointer taps are handled by the press machine; this covers keyboard activation.
+        if (e.detail === 0) select(i, true, true);
+      });
+      return button;
     });
-    list.append(button);
-    return button;
-  });
+    list.replaceChildren(...buttons);
+  }
+  buildTabs();
   host.append(list);
   /*
    * A transparent native scroller over the bar. Touch drags scroll it, so the browser supplies
@@ -112,9 +135,17 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, options: TabB
   scroller.append(track);
   host.append(scroller);
 
-  const lens: Lens = scene.attachLens(host, barMaterial, { overflow });
+  const lens: Lens = scene.attachLens(host, barMaterial(), {
+    overflow,
+    onScheme() {
+      readColors();
+      drawGlyphs();
+      paint(true);
+    },
+  });
   if (!lens.layers || !lens.glyphs)
     console.warn('createTabBar: the host must be position: fixed (without a transformed ancestor) over a document scene.');
+  readColors();
 
   // Geometry in host-local CSS pixels.
   let width = 0,
@@ -429,6 +460,23 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, options: TabB
       return selected;
     },
     select: (i: number) => select(Math.max(0, Math.min(items.length - 1, i)), false),
+    /**
+     * Change items, label, materials, colours or `onChange` in place. The selection is kept
+     * (clamped to the new items). Only `overflow` needs a new bar.
+     */
+    update(next: TabBarUpdate) {
+      options = { ...options, ...next };
+      if (next.items) {
+        items = next.items;
+        buildTabs();
+        selected = Math.max(0, Math.min(items.length - 1, selected));
+        select(selected, false, false);
+      } else if ('label' in next) buildTabs(), select(selected, false, false);
+      if ('material' in next) lens.set(barMaterial());
+      if ('lens' in next) lensMaterials();
+      readColors();
+      layout();
+    },
     dispose() {
       events.abort();
       resize.disconnect();

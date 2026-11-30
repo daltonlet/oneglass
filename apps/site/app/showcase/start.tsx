@@ -1,0 +1,170 @@
+'use client';
+import { useState, type ReactNode } from 'react';
+import { Glass } from 'oneglass/react';
+import { Code } from './code';
+import { Segmented } from './material-lab';
+import { Section, Subhead } from './section';
+
+type Stack = 'react' | 'vanilla';
+const recipes: Record<Stack, { title: string; file: string; code: string }[]> = {
+  react: [
+    { title: 'Install', file: 'terminal', code: 'npm install oneglass' },
+    {
+      title: 'Make something glass',
+      file: 'navbar.tsx',
+      code: `import { Glass } from 'oneglass/react';
+
+export function Navbar() {
+  return (
+    <Glass as="nav" preset="liquid" className="navbar">
+      …
+    </Glass>
+  );
+}`,
+    },
+    {
+      title: 'Optional: one engine, and a fallback',
+      file: 'app/layout.tsx',
+      code: `import { GlassProvider } from 'oneglass/react';
+import 'oneglass/fallback.css'; // CSS glass until WebGL draws
+
+<body>
+  <GlassProvider>{children}</GlassProvider>
+</body>`,
+    },
+  ],
+  vanilla: [
+    { title: 'Install', file: 'terminal', code: 'npm install oneglass' },
+    {
+      title: 'Attach a lens',
+      file: 'main.ts',
+      code: `import { createGlassEngine } from 'oneglass';
+
+const engine = createGlassEngine();
+const scene = engine.createScene();
+scene.attachLens(document.querySelector('nav')!, {
+  preset: 'liquid',
+});`,
+    },
+    {
+      title: 'Optional: a fallback',
+      file: 'index.html',
+      code: `<!-- import 'oneglass/fallback.css' in your bundle -->
+<nav class="navbar" data-glass="pending">
+  …
+</nav>`,
+    },
+  ],
+};
+
+export function GetStarted() {
+  const [stack, setStack] = useState<Stack>('react');
+  return (
+    <Section
+      id="start"
+      eyebrow="Get started"
+      title="Glass in three steps."
+      lede="Use the React components, or the engine directly on any page: Vue, Svelte, Astro or plain HTML."
+    >
+      <Segmented
+        label="Stack"
+        options={[
+          ['react', 'React'],
+          ['vanilla', 'Any framework'],
+        ]}
+        value={stack}
+        onChange={setStack}
+      />
+      <ol className="steps">
+        {recipes[stack].map((step, i) => (
+          <li key={step.title} className="step">
+            <span className="step-number">{i + 1}</span>
+            <h3>{step.title}</h3>
+            <Code file={step.file}>{step.code}</Code>
+          </li>
+        ))}
+      </ol>
+
+      <Subhead title="What the glass can see">
+        The engine repaints the page from the DOM, so it sees most of what CSS draws, but not all of it. Each tile below
+        has a magnifying lens over its right side: what is missing in the lens is missing from the glass.
+      </Subhead>
+      <Visibility />
+    </Section>
+  );
+}
+
+const seen: { label: string; ok: boolean; note: string; content: ReactNode }[] = [
+  {
+    label: 'Text',
+    ok: true,
+    note: 'At the browser’s own positions.',
+    content: <span className="see-text">Glass</span>,
+  },
+  {
+    label: 'Gradients',
+    ok: true,
+    note: 'Linear, radial and repeating.',
+    content: <span className="see-gradient" />,
+  },
+  {
+    label: 'Borders and corners',
+    ok: true,
+    note: 'Per-corner and elliptical radii.',
+    content: <span className="see-border" />,
+  },
+  {
+    label: 'Patterns',
+    ok: true,
+    note: 'Sized, positioned and repeated gradient layers.',
+    content: <span className="see-pattern" />,
+  },
+  {
+    label: '::before and ::after',
+    ok: false,
+    note: 'Use real elements for decoration.',
+    content: <span className="see-pseudo">Glass</span>,
+  },
+  {
+    label: 'Box shadows',
+    ok: false,
+    note: 'The box shows, its shadow doesn’t.',
+    content: <span className="see-shadow" />,
+  },
+  { label: 'Conic gradients', ok: false, note: 'Linear or radial ones work.', content: <span className="see-conic" /> },
+  {
+    label: 'Other glass',
+    ok: false,
+    note: 'Lenses don’t refract each other yet.',
+    content: (
+      <Glass as="span" className="see-glass" preset="frosted">
+        Glass
+      </Glass>
+    ),
+  },
+];
+
+function Visibility() {
+  return (
+    <ul className="see-grid">
+      {seen.map((item) => (
+        <li key={item.label} className="see">
+          <span className="see-stage">
+            {item.content}
+            <Glass
+              as="span"
+              className="see-lens"
+              preset="clear"
+              material={{ magnify: 1.15, bevel: 14, refraction: -8, dispersion: 0 }}
+            />
+          </span>
+          <span className={item.ok ? 'see-label see-yes' : 'see-label see-no'}>
+            <span aria-hidden="true">{item.ok ? '✓' : '✕'}</span> {item.label}
+            <span className="visually-hidden">{item.ok ? ': drawn' : ': not drawn'}</span>
+          </span>
+          <span className="see-note">{item.note}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}

@@ -32,16 +32,7 @@ function snippet(preset: PresetName, material: GlassMaterial) {
  * Every `GlassMaterial` parameter as a slider, generated from the exported `parameters` table, on
  * a lens over a choice of backdrops. The code under the panel is the JSX for what you see.
  */
-export function MaterialLab({
-  preset,
-  onPreset,
-  chrome,
-}: {
-  preset: PresetName;
-  onPreset: (preset: PresetName) => void;
-  /** Glass for the stage's toolbar, matching the page's theme. */
-  chrome: PresetName;
-}) {
+export function MaterialLab({ preset, onPreset }: { preset: PresetName; onPreset: (preset: PresetName) => void }) {
   const [shape, setShape] = useState<Shape>('circle');
   const [backdrop, setBackdrop] = useState<ArtKind>('type');
   const [overrides, setOverrides] = useState<GlassMaterial>({});
@@ -56,7 +47,7 @@ export function MaterialLab({
       <div className="lab-stage">
         <Art kind={backdrop} word="Light" />
         <Glass className="lab-lens" style={{ width, height }} preset={preset} material={{ ...material, inspection }} />
-        <Glass className="lab-stage-bar" preset={chrome} material={{ radius: 24 }}>
+        <Glass className="lab-stage-bar" preset="liquid">
           <Segmented
             label="Backdrop"
             options={backdrops.map((b) => [b.kind, b.label])}

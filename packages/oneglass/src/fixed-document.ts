@@ -14,8 +14,9 @@ import { chromeElastic } from './scroll-elastic';
 import { elementScroll, pageScroll, type ScrollSource } from './scroll-source';
 import { isPageRoot } from './scene-reader';
 import type { FrameReport } from './frame-meter';
-import { normalize, opticalReach, type GlassMaterial } from './material';
-import type { LayerState, Rect, SceneRoot, SourceElement } from './types';
+import { lensMaterial } from './lens-material';
+import { opticalReach, type GlassMaterial } from './material';
+import { intersects, type LayerState, type Rect, type SceneRoot, type SourceElement } from './types';
 
 interface Counters {
   sceneReads: number;
@@ -33,6 +34,17 @@ interface Counters {
   momentumError: number;
   touchFrames: number;
   momentumFrames: number;
+  uploads: number;
+  uploadBytes: number;
+  readMs: number;
+  stripPlans: number;
+  tilesFirst: number;
+  tilesAgain: number;
+  tileTrace: string[];
+  prefetchFlips: number;
+  ringSlots: number;
+  ringScale: number;
+  maxTextureSize: number;
 }
 export interface FixedDocumentOptions {
   worker: boolean;
@@ -143,6 +155,10 @@ export function fixedDocumentLens(
   overflow = 0,
   /** A display list shared with the scene's other fixed lenses. */
   provideList?: (area: Rect) => { list: DisplayList; read: boolean },
+  /** Whether reduced transparency applies now. */
+  reduce: () => boolean = () => false,
+  /** Called when the host's color scheme changes. */
+  onScheme?: (dark: boolean) => void,
 ) {
   const events = new AbortController();
   // The page, or the element whose content scrolls behind this lens.
@@ -166,8 +182,11 @@ export function fixedDocumentLens(
   };
   host.setAttribute('data-glass-lens', '');
   host.setAttribute('data-glass', 'pending');
-  let material = normalize(initial),
-    alive = true;
+  const look = lensMaterial(host, initial, reduce, onScheme);
+  let material = look.current,
+    alive = true,
+    // The host's style may have changed: re-read its radius and color scheme at the next sample.
+    styleDirty = false;
   // Geometry
   let geometryDirty = true,
     bounds: Rect = { x: 0, y: 0, width: 0, height: 0 },
@@ -187,6 +206,12 @@ export function fixedDocumentLens(
     // short reversals that bounce iOS toolbars don't repaint the ring from the other side.
     prefetch = 1,
     turnedAt = NaN,
+    // A steadier speed for sizing the prefetch window; see `sample`.
+    prefetchSpeed = 0,
+    prefetchAt = 0,
+    // The look-ahead held through the current scroll, and its direction; see `wanted`.
+    heldAhead = 0,
+    heldDirection = 1,
     lastChange = 0,
     sequence = 0,
     // Set by a jump (navigation, restoration, instant scroll), as opposed to continuous motion.
@@ -204,8 +229,14 @@ export function fixedDocumentLens(
     revision = 0,
     list: DisplayList | undefined,
     listRevision = -1,
+    // Too many regions changed since the list was read: read it all again.
+    listDamaged = false,
+    // Regions changed since the list was read; tiles touching them read their own area afresh.
+    patches: Rect[] = [],
     listAt = -Infinity;
   let owners: (number | undefined)[] = [];
+  // Tiles painted under the current strip, to tell first paints from repaints in `stats()`.
+  const paintedTiles = new Set<number>();
   const current = new Map<number, number>();
   let pumpQueued = false,
     pumpTimer = 0,
@@ -241,6 +272,7 @@ export function fixedDocumentLens(
       },
       unavailable() {
         setShown(false);
+        host.setAttribute('data-glass', 'unavailable');
       },
       frames(report) {
         frameCounts = report;
@@ -357,6 +389,11 @@ export function fixedDocumentLens(
     const next = planStrip(v.lens, v.padding);
     if (!next) return;
     strip = next;
+    stats.stripPlans++;
+    stats.ringSlots = next.slots;
+    stats.ringScale = next.scale;
+    stats.maxTextureSize = maxTextureSize;
+    paintedTiles.clear();
     plannedScale = preferredScale();
     owners = new Array(next.slots);
     current.clear();
@@ -375,6 +412,13 @@ export function fixedDocumentLens(
       if (viewportKey) viewportMoved();
       viewportKey = key;
       geometryDirty = true;
+    }
+    if (styleDirty) {
+      styleDirty = false;
+      if (look.restyle()) {
+        material = look.current;
+        geometryDirty = true;
+      }
     }
     if (geometryDirty) {
       if (overflow) {
@@ -434,8 +478,10 @@ export function fixedDocumentLens(
         const sign = Math.sign(delta) || direction;
         if (sign !== direction) turnedAt = scrollY;
         direction = sign;
+        const was = prefetch;
         if (jump) prefetch = direction;
         else if (prefetch !== direction && Math.abs(y - turnedAt) >= TILE) prefetch = direction;
+        if (prefetch !== was) stats.prefetchFlips++;
       }
       if (y % 1) wholePixelReads = false;
       history.push({ t: now, y });
@@ -446,6 +492,13 @@ export function fixedDocumentLens(
     }
     velocity = now - lastChange > 48 ? 0 : slope(history, now, 64);
     if (!velocity && history.length > 1) history.splice(0, history.length - 1);
+    // The prefetch window follows a steadier speed than the sampler's: it rises at once and decays
+    // over about half a second. On iOS a run of stale reads drops `velocity` to zero and the next
+    // read spikes it to three times the real speed; a window that followed it swung between
+    // [7 behind, 8 ahead] and [4, 11] every few frames, and on an 18-slot ring the tiles at both
+    // ends share slots, so each swing evicted and repainted them (about 260 repaints in 5 s).
+    prefetchSpeed = Math.max(Math.abs(velocity), prefetchSpeed * Math.exp(-(now - prefetchAt) / 600));
+    prefetchAt = now;
     let target = options.prediction ? velocity * options.latency : 0;
     target = Math.max(-MAX_LEAD, Math.min(MAX_LEAD, target));
     // Keep the lead inside the document, but never undo an overscroll the browser reports: Mac
@@ -548,16 +601,25 @@ export function fixedDocumentLens(
     const need = sourceWindow(v);
     const [a, b] = tileSpan(s, need.y, need.y + need.height);
     const spare = Math.max(0, s.slots - 1 - (b - a + 1));
-    const speed = Math.abs(velocity);
-    const ahead = speed
-      ? Math.min(spare, Math.max(Math.ceil(spare * 0.55), Math.ceil((speed * 500) / s.tile)))
+    // Still moving for a moment after the last change, so a stale streak doesn't recentre the ring.
+    const moving = performance.now() - lastChange < 300;
+    const forwardNow = prefetch >= 0 ? 1 : -1;
+    // Within one scroll in one direction the look-ahead only grows; a window that shrank and grew
+    // again would evict the tiles at its ends and paint them back. Rest or a reversal resets it.
+    if (!moving || forwardNow !== heldDirection) heldAhead = 0;
+    heldDirection = forwardNow;
+    const ahead = moving
+      ? (heldAhead = Math.min(
+          spare,
+          Math.max(heldAhead, Math.ceil(spare * 0.55), Math.ceil((prefetchSpeed * 500) / s.tile)),
+        ))
       : Math.ceil(spare / 2);
     const behind = spare - ahead;
     const order: number[] = [];
     const mid = (a + b) / 2;
     for (let k = a; k <= b; k++) order.push(k);
     order.sort((p, q) => Math.abs(p - mid) - Math.abs(q - mid));
-    const forward = prefetch >= 0 ? 1 : -1;
+    const forward = forwardNow;
     for (let i = 1; i <= Math.max(ahead, behind); i++) {
       if (i <= ahead) order.push(forward > 0 ? b + i : a - i);
       if (i <= behind) order.push(forward > 0 ? a - i : b + i);
@@ -565,7 +627,7 @@ export function fixedDocumentLens(
     return order;
   }
   function documentList(s: Strip) {
-    if (list && listRevision === revision) return list;
+    if (list && listRevision === revision && !listDamaged) return list;
     const now = performance.now();
     // Coalesce bursts of mutations; the resident tiles remain on screen meanwhile.
     if (list && now - listAt < 80) {
@@ -581,12 +643,24 @@ export function fixedDocumentLens(
       list = provided.list;
       if (provided.read) stats.sceneReads++;
     } else {
+      const started = performance.now();
       list = readScene(root, area, sources, { skipFixed: true });
+      stats.readMs += performance.now() - started;
       stats.sceneReads++;
     }
     listRevision = revision;
+    listDamaged = false;
+    patches = [];
     listAt = now;
     return list;
+  }
+  /** A display list for one tile's area, for a tile that changed since the document was read. */
+  function readTile(area: Rect) {
+    const started = performance.now();
+    const tile = readScene(root, area, sources, { skipFixed: true });
+    stats.readMs += performance.now() - started;
+    stats.sceneReads++;
+    return tile;
   }
   function rasterTile(s: Strip, index: number, scene: DisplayList): TilePixels | undefined {
     const before = scene.measurements,
@@ -612,7 +686,8 @@ export function fixedDocumentLens(
     const moving = started - lastChange < 120;
     const need = sourceWindow(v);
     const [first, last] = tileSpan(s, need.y, need.y + need.height);
-    for (const index of wanted(s, v)) {
+    const order = wanted(s, v);
+    for (const index of order) {
       const slot = mod(index, s.slots);
       if (owners[slot] === index && current.get(index) === revision) continue;
       if (output.inflight >= 6) return; // Resumed by the next stored acknowledgement.
@@ -620,15 +695,42 @@ export function fixedDocumentLens(
       const spent = performance.now() - started;
       if (spent > 6) return schedulePump();
       if (moving && !visible && spent > 2) return schedulePump(8);
-      const scene = documentList(s);
-      if (!scene) return;
+      const full = documentList(s);
+      if (!full) return;
+      const area = { x: s.x, y: index * s.tile, width: s.width, height: s.tile };
+      const scene = patches.some((rect) => intersects(rect, area)) ? readTile(area) : full;
+      // A tile painted before under this strip came back after eviction, or went stale.
+      if (paintedTiles.has(index)) {
+        stats.tilesAgain++;
+        const held = owners[slot],
+          state = current.get(index);
+        const why =
+          held !== index
+            ? `evicted (slot ${slot} held ${held})`
+            : state === undefined
+              ? 'dropped'
+              : state === STALE
+                ? 'stale'
+                : `revision ${state}→${revision}`;
+        stats.tileTrace.push(
+          `${index} ${why} · wanted ${Math.min(...order)}..${Math.max(...order)} of ${s.slots} · lens ${first}..${last} · prefetch ${prefetch > 0 ? 'down' : 'up'} · v ${velocity.toFixed(2)}`,
+        );
+        if (stats.tileTrace.length > 24) stats.tileTrace.shift();
+      } else {
+        paintedTiles.add(index);
+        stats.tilesFirst++;
+      }
       const evicted = owners[slot];
       if (evicted !== undefined && evicted !== index) current.delete(evicted);
       owners[slot] = index;
       current.set(index, revision);
       const gen = s.generation;
       const image = rasterTile(s, index, scene);
-      if (image) output.tile(gen, index, image);
+      if (image) {
+        stats.uploads++;
+        stats.uploadBytes += s.pixelWidth * s.tilePixels * 4;
+        output.tile(gen, index, image);
+      }
       else {
         // An HTML canvas needs an asynchronous copy before it can be transferred.
         output.inflight++;
@@ -648,9 +750,28 @@ export function fixedDocumentLens(
     }
   }
 
+  /** Content changed inside `rect` (scene space) and nowhere else. */
+  /**
+   * Content changed inside `rect` (scene space) and nowhere else. The document list stays valid
+   * outside it, so only tiles touching it repaint, each from a fresh read of its own area,
+   * instead of reading the whole document again.
+   */
+  function damage(rect: Rect) {
+    patches.push(rect);
+    if (patches.length > 64) listDamaged = true; // Many scattered changes: read it all again.
+    // A container's attribute (a theme) can change the host's color scheme; a page has a fixed
+    // lens or two, so re-reading their style on any damage costs little.
+    styleDirty = true;
+    if (strip && rect.x < strip.x + strip.width && rect.x + rect.width > strip.x) {
+      const [a, b] = tileSpan(strip, rect.y, rect.y + rect.height);
+      for (let k = a; k <= b; k++) if (current.has(k)) current.set(k, STALE);
+    }
+    schedulePump();
+  }
   function invalidate() {
     revision++;
     geometryDirty = true;
+    styleDirty = true;
     sample();
     schedulePump();
   }
@@ -659,9 +780,13 @@ export function fixedDocumentLens(
     sample();
     sampler.wake();
   }
-  const resize = new ResizeObserver(placement);
+  function restyle() {
+    styleDirty = true;
+    placement();
+  }
+  const resize = new ResizeObserver(restyle);
   resize.observe(host);
-  const position = new MutationObserver(placement);
+  const position = new MutationObserver(restyle);
   for (let el: HTMLElement | null = host; el; el = el.parentElement)
     position.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
   const passive = { signal: events.signal, passive: true };
@@ -700,13 +825,22 @@ export function fixedDocumentLens(
         lens: host.id || host.getAttribute('aria-label') || host.className.split(' ')[0] || 'lens',
       },
     invalidate,
+    damage,
     handle: {
       update(next: GlassMaterial) {
-        material = normalize({ ...material, ...next });
+        if (!look.update(next)) return;
+        material = look.current;
         geometryDirty = true;
         sample();
       },
-      invalidate: placement,
+      set(next: GlassMaterial) {
+        if (!look.set(next)) return;
+        material = look.current;
+        geometryDirty = true;
+        sample();
+      },
+      invalidate: restyle,
+      scheme: (): 'light' | 'dark' => (look.dark ? 'dark' : 'light'),
       /** Draw a pill, glyphs, and a refracting lens over the glass. Canvas-local CSS pixels. */
       layers(next: Omit<LayerState, 'inset'> | null) {
         layers = next ?? undefined;

@@ -28,8 +28,10 @@ def test_scene(page, worker):
       const scene=engine.createScene({root:panel});
       const lens=scene.attachLens(host,{inspection:true,radius:0});
       window.fixture={engine,scene,lens,panel,host};
-      window.pixel=()=>{const c=host.querySelector('canvas');
-        return Array.from(c.getContext('2d').getImageData(c.width/2,c.height/2,1,1).data).join(',');};
+      // Read through a copy, which works whatever kind of context the canvas holds.
+      window.pixel=()=>{const c=host.querySelector('canvas'),t=document.createElement('canvas');t.width=c.width;t.height=c.height;
+        const x=t.getContext('2d');x.drawImage(c,0,0);
+        return Array.from(x.getImageData(c.width/2,c.height/2,1,1).data).join(',');};
     }""", worker)
     try:
         page.wait_for_function("pixel()==='24,98,176,255'", timeout=8000)

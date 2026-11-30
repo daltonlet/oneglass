@@ -1,36 +1,42 @@
 'use client';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
-import { presetNames, presets, type PresetName } from 'oneglass';
-import {
-  Glass,
-  GlassMenu,
-  GlassSlider,
-  GlassSwitch,
-  GlassTabBar,
-  useGlassEngine,
-  useGlassSource,
-} from 'oneglass/react';
-import { Art } from './art';
-import { Code } from './code';
+import type { PresetName } from 'oneglass';
+import { Glass, GlassTabBar, useGlassEngine } from 'oneglass/react';
+import { Hero } from './hero';
+import { HowItWorks } from './how';
 import { MaterialLab } from './material-lab';
-import { useTheme, type Theme, type ThemeChoice } from './theme';
+import { Components } from './parts';
+import { PresetGallery } from './presets';
+import { Section } from './section';
+import { GetStarted } from './start';
+import { useTheme, type ThemeChoice } from './theme';
 
 const sections = [
-  { id: 'overview', label: 'Overview', icon: 'home' },
-  { id: 'presets', label: 'Presets', icon: 'layers' },
-  { id: 'lab', label: 'Lab', icon: 'search' },
-  { id: 'controls', label: 'Controls', icon: 'M7 7.5h10a4.5 4.5 0 0 1 0 9H7a4.5 4.5 0 0 1 0-9z' },
-  { id: 'scrolling', label: 'Scroll', icon: 'M12 3.5l5 5H7zM12 20.5l-5-5h10zM9.5 10.5h5v3h-5z' },
-  { id: 'live', label: 'Live', icon: 'M8 5.5v13l10.5-6.5z' },
+  { id: 'overview', label: 'Home', nav: '', icon: 'home' },
+  {
+    id: 'how',
+    label: 'How',
+    nav: 'How it works',
+    icon: 'M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12zM12 9.2a2.8 2.8 0 1 1 0 5.6 2.8 2.8 0 0 1 0-5.6z',
+  },
+  { id: 'presets', label: 'Presets', nav: 'Presets', icon: 'layers' },
+  { id: 'lab', label: 'Lab', nav: 'Lab', icon: 'M4 7.5h8.5M16.5 7.5H20M4 16.5h3.5M11.5 16.5H20M14.5 5v5M9.5 14v5' },
+  {
+    id: 'components',
+    label: 'Controls',
+    nav: 'Components',
+    icon: 'M7 7.5h10a4.5 4.5 0 0 1 0 9H7a4.5 4.5 0 0 1 0-9z',
+  },
+  { id: 'start', label: 'Start', nav: 'Get started', icon: 'M8 5.5v13l10.5-6.5z' },
 ];
 
-/** Glass for the page's own chrome (bars, toolbars, menus): milky light or dark, by theme. */
-const chromeFor = (theme: Theme): PresetName => (theme === 'dark' ? 'liquidDark' : 'liquid');
-
+/**
+ * The showcase. Its chrome (navbar, tab bar, lab toolbar, menu) uses `liquid` glass, which follows
+ * the `color-scheme` the theme sets on `.sc`; the tab bar takes its ink and accent from CSS.
+ */
 export function Showcase() {
-  const { theme, choice, choose, attribute } = useTheme();
-  const chrome = chromeFor(theme);
+  const { choice, choose, attribute } = useTheme();
   const [section, setSection] = useState(0);
   const [labPreset, setLabPreset] = useState<PresetName>('clear');
   const jumping = useRef(0);
@@ -53,92 +59,61 @@ export function Showcase() {
     jumping.current = performance.now() + 900;
     document.getElementById(sections[index].id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
+  const at = (id: string) => sections.findIndex((s) => s.id === id);
 
   return (
     <div className="sc" data-theme={attribute}>
-      <Glass as="header" className="sc-nav" preset={chrome} material={{ radius: 999 }}>
+      <Glass as="header" className="sc-nav" preset="liquid">
         <Link href="/" className="sc-brand">
           <span className="sc-logo" aria-hidden="true" />
           OneGlass
         </Link>
         <nav className="sc-links" aria-label="Sections">
-          {sections.slice(1, 5).map((s, i) => (
+          {sections.slice(1).map((s, i) => (
             <a key={s.id} href={`#${s.id}`} onClick={(e) => (e.preventDefault(), go(i + 1))}>
-              {s.label}
+              {s.nav}
             </a>
           ))}
         </nav>
         <ThemeToggle choice={choice} onChange={choose} />
-        <Link href="/sandbox" className="sc-cta">
-          Sandbox
-        </Link>
+        <a className="sc-cta" href={DOCS}>
+          Docs
+        </a>
       </Glass>
 
       <main>
-        <Hero chrome={chrome} onExplore={() => go(1)} />
+        <Hero onExplore={() => go(at('how'))} />
+        <HowItWorks />
         <Section
           id="presets"
           eyebrow="Presets"
           title="Eleven materials to start from."
-          lede="Pass one as preset, then override any parameter. Each tile is a lens over the same artwork; open one in the lab to tune it."
+          lede={
+            <>
+              Name one as <code>preset</code> and override any parameter in <code>material</code>. Each sits on the same
+              backdrop here; open one in the lab to tune it.
+            </>
+          }
         >
-          <PresetGallery onOpen={(name) => (setLabPreset(name), go(2))} />
-          <Code>{`<Glass as="nav" preset="frosted" material={{ radius: 999, tint: 0.3 }}>
-  …
-</Glass>`}</Code>
+          <PresetGallery onOpen={(name) => (setLabPreset(name), go(at('lab')))} />
         </Section>
         <Section
           id="lab"
           eyebrow="Material lab"
-          title="Every parameter, live."
-          lede="Sliders are generated from the exported parameters table. The code below the panel is the JSX for what you see."
+          title="Then make it yours."
+          lede="Every parameter, with sliders generated from the exported parameters table. The code under the panel is the JSX for what you see."
         >
-          <MaterialLab preset={labPreset} onPreset={setLabPreset} chrome={chrome} />
+          <MaterialLab preset={labPreset} onPreset={setLabPreset} />
         </Section>
-        <Section
-          id="controls"
-          eyebrow="Controls"
-          title="Switch, slider and menu."
-          lede="Sized after iOS 26: thumbs lift into magnifying lenses while held, and the menu grows from its button. Import oneglass/controls.css once."
-        >
-          <Controls chrome={chrome} />
-        </Section>
-        <Section
-          id="scrolling"
-          eyebrow="Scrolling"
-          title="Glass that keeps up."
-          lede="Fixed glass, like the bars on this page, follows native scrolling every frame. A lens can follow a scroll panel too: pass its ref as scroller."
-        >
-          <Scrolling />
-        </Section>
-        <Section
-          id="live"
-          eyebrow="Live sources"
-          title="Canvas and video, too."
-          lede="Register a canvas or video with useGlassSource. Video frames are followed on their own; for a canvas, call the function it returns after drawing."
-        >
-          <Live />
-        </Section>
+        <Components />
         <GetStarted />
-        <footer className="sc-footer">
-          <EngineStats />
-          <p>
-            <Link href="/">All demos</Link>
-            <Link href="/sandbox">Sandbox</Link>
-            <a href="https://github.com/daltonlet/dalton-liquid-glass/tree/main/packages/oneglass#readme">Docs</a>
-          </p>
-        </footer>
+        <Footer />
       </main>
 
       <GlassTabBar
-        // Items, colours and materials are read when the bar mounts: rebuild it for the theme.
-        key={theme}
         className="sc-tabs"
         label="Showcase sections"
         items={sections.map(({ label, icon }) => ({ label, icon }))}
-        material={{ ...presets[chrome].material, radius: 999 }}
-        ink={theme === 'dark' ? '#f5f5f7' : '#1d1d1f'}
-        selectedInk={theme === 'dark' ? '#2997ff' : '#0071e3'}
         selected={section}
         onChange={go}
       />
@@ -146,28 +121,25 @@ export function Showcase() {
   );
 }
 
-function Section({
-  id,
-  eyebrow,
-  title,
-  lede,
-  children,
-}: {
-  id: string;
-  eyebrow: string;
-  title: string;
-  lede: string;
-  children: ReactNode;
-}) {
+const DOCS = 'https://github.com/daltonlet/dalton-liquid-glass/tree/main/packages/oneglass#readme';
+
+function Footer() {
   return (
-    <section id={id} className="sc-section">
-      <header className="sc-heading">
-        <p className="sc-eyebrow">{eyebrow}</p>
-        <h2>{title}</h2>
-        <p className="sc-lede">{lede}</p>
-      </header>
-      {children}
-    </section>
+    <footer className="sc-footer">
+      <div className="sc-footer-brand">
+        <span className="sc-logo" aria-hidden="true" />
+        <p>
+          <b>OneGlass</b> Liquid glass for the web.
+        </p>
+      </div>
+      <nav aria-label="More">
+        <a href={DOCS}>Documentation</a>
+        <Link href="/sandbox">Sandbox</Link>
+        <Link href="/">Engine demos</Link>
+        <a href="https://github.com/daltonlet/dalton-liquid-glass">GitHub</a>
+      </nav>
+      <EngineStats />
+    </footer>
   );
 }
 
@@ -206,274 +178,6 @@ function ThemeToggle({ choice, onChange }: { choice: ThemeChoice; onChange: (cho
         </button>
       ))}
     </div>
-  );
-}
-
-function Hero({ chrome, onExplore }: { chrome: PresetName; onExplore: () => void }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <section id="overview" className="sc-hero">
-      <div className="sc-hero-copy">
-        <p className="sc-eyebrow">oneglass · React</p>
-        <h1>
-          Liquid glass,
-          <br />
-          made from your real DOM.
-        </h1>
-        <p className="sc-lede">
-          WebGL refraction over the page you already have. Fixed glass follows native scrolling frame by frame,
-          including iOS momentum and rubber-band overscroll. Server-rendered markup, glass after hydration.
-        </p>
-        <div className="sc-hero-actions">
-          <button
-            type="button"
-            className="install"
-            onClick={() =>
-              navigator.clipboard?.writeText('npm install oneglass').then(() => {
-                setCopied(true);
-                setTimeout(() => setCopied(false), 1400);
-              })
-            }
-          >
-            <code>npm install oneglass</code>
-            <span>{copied ? 'Copied' : 'Copy'}</span>
-          </button>
-          <button type="button" className="button-primary" onClick={onExplore}>
-            Explore
-          </button>
-        </div>
-      </div>
-
-      <div className="sc-stage">
-        <Art kind="type" word="Glass" />
-        <Glass
-          className="sc-stage-lens"
-          preset="clear"
-          material={{ radius: 999, bevel: 40, refraction: -30, dispersion: 3.5 }}
-        />
-        <Glass className="sc-stage-card" preset={chrome} material={{ radius: 28, bevel: 22, refraction: -18 }}>
-          <span className="sc-stage-chip">{'<Glass />'}</span>
-          <b>Every surface here is glass.</b>
-          <span>Refraction, frost and light, drawn from the content behind it.</span>
-        </Glass>
-        <Glass className="sc-stage-pill" preset={chrome} material={{ radius: 999, bevel: 16, refraction: -14 }}>
-          <span>Fixed bars</span>
-          <span>Controls</span>
-          <span>Lenses</span>
-        </Glass>
-      </div>
-    </section>
-  );
-}
-
-function PresetGallery({ onOpen }: { onOpen: (name: PresetName) => void }) {
-  return (
-    <div className="presets">
-      <Art kind="stripes" />
-      {presetNames.map((name) => (
-        <Glass
-          key={name}
-          as="button"
-          type="button"
-          className="preset"
-          preset={name}
-          material={{ radius: 28 }}
-          onClick={() => onOpen(name)}
-        >
-          <span className="preset-name">{presets[name].label}</span>
-          <code className="preset-key">{name}</code>
-        </Glass>
-      ))}
-      {/* No preset: a material of your own. */}
-      <Glass
-        className="preset preset-own"
-        material={{ radius: 28, bevel: 18, refraction: -16, blur: 3, tint: 0.3, tintColor: '#7aa7ff', dispersion: 2 }}
-      >
-        <span className="preset-name">Your own</span>
-        <code className="preset-key">material={'{…}'}</code>
-      </Glass>
-    </div>
-  );
-}
-
-function Controls({ chrome }: { chrome: PresetName }) {
-  const [on, setOn] = useState(true);
-  const [level, setLevel] = useState(60);
-  const [sort, setSort] = useState('Newest');
-  const sorts = ['Newest', 'Oldest', 'Most popular'];
-  return (
-    <div className="controls">
-      <article className="control-card">
-        <div className="control-demo">
-          <div className="setting">
-            <span>Notifications</span>
-            <GlassSwitch label="Notifications" checked={on} onChange={setOn} />
-          </div>
-          <div className="setting">
-            <span>Reduce motion</span>
-            <GlassSwitch label="Reduce motion" />
-          </div>
-        </div>
-        <h3>GlassSwitch</h3>
-        <p>
-          64 × 28, with a 37 × 24 thumb that grows to 59 × 39 and turns to glass while held. Tap, drag, Space or Enter.
-        </p>
-        <Code>{`<GlassSwitch label="Notifications" checked={on} onChange={setOn} />`}</Code>
-      </article>
-      <article className="control-card">
-        <div className="control-demo">
-          <div className="setting setting-column">
-            <span>
-              Brightness <output>{level}%</output>
-            </span>
-            <GlassSlider label="Brightness" className="slider-wide" value={level} onChange={setLevel} />
-          </div>
-        </div>
-        <h3>GlassSlider</h3>
-        <p>A native range input with a 6 px groove, an accent fill and the switch&apos;s glass thumb.</p>
-        <Code>{`<GlassSlider label="Brightness" value={level} onChange={setLevel} />`}</Code>
-      </article>
-      <article className="control-card">
-        <div className="control-demo control-demo-art">
-          <Art kind="aurora" />
-          <GlassMenu
-            label={`Sort: ${sort}`}
-            preset={chrome}
-            items={[
-              ...sorts.map((label) => ({ label, onSelect: () => setSort(label) })),
-              { label: 'Read the docs', href: '#start', separator: true },
-            ]}
-          />
-        </div>
-        <h3>GlassMenu</h3>
-        <p>
-          A 48 px glass button and a 264 px panel that grows from it, in the top layer. Click, or press and drag to an
-          item.
-        </p>
-        <Code>{`<GlassMenu
-  label={\`Sort: \${sort}\`}
-  items={[{ label: 'Newest', onSelect: () => setSort('Newest') }]}
-/>`}</Code>
-      </article>
-    </div>
-  );
-}
-
-function Scrolling() {
-  const panel = useRef<HTMLDivElement>(null);
-  const hues = [8, 28, 45, 145, 190, 212, 250, 280, 320];
-  return (
-    <div className="split">
-      <div className="scroll-frame">
-        <div ref={panel} className="scroll-panel">
-          {Array.from({ length: 24 }, (_, i) => (
-            <div key={i} className="scroll-row" style={{ ['--hue' as string]: hues[i % hues.length] }}>
-              <b>{String(i + 1).padStart(2, '0')}</b>
-              <span>Row {i + 1}</span>
-            </div>
-          ))}
-        </div>
-        <Glass
-          className="scroll-lens"
-          scroller={panel}
-          preset="clear"
-          material={{ radius: 999, bevel: 20, refraction: -16, dispersion: 2 }}
-        />
-      </div>
-      <Code>{`const panel = useRef(null);
-
-<div className="frame">
-  <div ref={panel} className="panel">{rows}</div>
-  <Glass scroller={panel} className="lens" />
-</div>
-
-// An app shell that scrolls an element instead of the page:
-<GlassScroller as="main" className="app">{children}</GlassScroller>`}</Code>
-    </div>
-  );
-}
-
-function Live() {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const changed = useGlassSource(canvas);
-  useEffect(() => {
-    const c = canvas.current!;
-    const ctx = c.getContext('2d')!;
-    let frame = 0,
-      visible = false;
-    const draw = (t: number) => {
-      frame = requestAnimationFrame(draw);
-      if (!visible) return;
-      const { width: w, height: h } = c;
-      ctx.fillStyle = '#0b0d16';
-      ctx.fillRect(0, 0, w, h);
-      for (let i = 0; i < 10; i++) {
-        const x = ((t / 12 + i * 130) % (w + 200)) - 100;
-        ctx.fillStyle = `hsl(${(i * 36 + t / 40) % 360} 85% 62%)`;
-        ctx.beginPath();
-        ctx.arc(x, h / 2 + Math.sin(t / 700 + i) * h * 0.28, 40, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      changed();
-    };
-    const observer = new IntersectionObserver(([entry]) => (visible = entry.isIntersecting));
-    observer.observe(c);
-    frame = requestAnimationFrame(draw);
-    return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [changed]);
-  return (
-    <div className="split">
-      <div className="live">
-        <canvas ref={canvas} width={1200} height={600} aria-label="Animated circles" />
-        <Glass className="live-lens" preset="magnifier" material={{ radius: 999, bevel: 44, refraction: -22 }} />
-      </div>
-      <Code>{`const canvas = useRef(null);
-const changed = useGlassSource(canvas);
-
-function draw() {
-  paint(canvas.current.getContext('2d'));
-  changed(); // resample the canvas
-}`}</Code>
-    </div>
-  );
-}
-
-function GetStarted() {
-  return (
-    <section id="start" className="sc-section">
-      <header className="sc-heading">
-        <p className="sc-eyebrow">Get started</p>
-        <h2>Three steps.</h2>
-      </header>
-      <div className="steps">
-        <div className="step">
-          <span className="step-number">1</span>
-          <h3>Install</h3>
-          <Code file="terminal">{`npm install oneglass`}</Code>
-        </div>
-        <div className="step">
-          <span className="step-number">2</span>
-          <h3>Add the provider</h3>
-          <Code file="app/layout.tsx">{`import { GlassProvider } from 'oneglass/react';
-
-<body>
-  <GlassProvider>{children}</GlassProvider>
-</body>`}</Code>
-        </div>
-        <div className="step">
-          <span className="step-number">3</span>
-          <h3>Make something glass</h3>
-          <Code file="navbar.tsx">{`import { Glass } from 'oneglass/react';
-
-<Glass as="nav" preset="liquid" material={{ radius: 999 }}>
-  …
-</Glass>`}</Code>
-        </div>
-      </div>
-    </section>
   );
 }
 
