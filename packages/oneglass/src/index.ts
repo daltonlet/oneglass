@@ -34,17 +34,32 @@ export {
 export { createTabBar, tabIcons, type TabBarOptions, type TabBarUpdate, type TabItem } from './tab-bar';
 export {
   bindDrag,
-  bindMenu,
   bindSlider,
   bindSwitch,
   thumbHeld,
   thumbRest,
   type DragOptions,
   type GlassDrag,
-  type MenuOptions,
   type SwitchOptions,
   type ThumbOptions,
 } from './controls';
+export { bindMenu, type MenuOptions } from './menu';
+export {
+  anchorPopover,
+  popoverOpen,
+  popoverClose,
+  type AnchoredPopover,
+  type PopoverOptions,
+  type PopoverSide,
+} from './popover';
+export {
+  listNavigation,
+  pressDragSelect,
+  LIST_ITEMS,
+  type ListNavigation,
+  type ListNavigationOptions,
+  type PressDragOptions,
+} from './list-navigation';
 export type { ScrollSource } from './scroll-source';
 export { materialSpring, type MaterialChangeOptions, type MaterialTransition } from './lens-material';
 export {
@@ -59,8 +74,10 @@ export {
   switchLift,
   tabLift,
   scrollKeepalive,
+  springEasing,
   touchDisplayBoost,
   type DisplayBoostOptions,
+  type SpringEasing,
   type DeformSpec,
   type LiftSpec,
   type SpringSpec,
@@ -207,6 +224,30 @@ const frameViewport = (): Rect => {
     viewportRect = viewport();
   }
   return viewportRect;
+};
+/**
+ * Elements a time-based animation is moving now (Web Animations, CSS animations and transitions;
+ * not scroll-driven or endless ones), read at most once per flowing frame.
+ */
+let animatedAt = -1,
+  animatedTargets: Element[] = [];
+const frameAnimated = (): Element[] => {
+  if (phasing && animatedAt === frame) return animatedTargets;
+  animatedAt = frame;
+  animatedTargets = [];
+  if (typeof document.getAnimations !== 'function') return animatedTargets;
+  for (const animation of document.getAnimations()) {
+    const effect = animation.effect;
+    if (
+      animation.playState === 'running' &&
+      animation.timeline === document.timeline &&
+      effect instanceof KeyframeEffect &&
+      effect.target &&
+      Number.isFinite(Number(effect.getComputedTiming().endTime))
+    )
+      animatedTargets.push(effect.target);
+  }
+  return animatedTargets;
 };
 const viewport = (): Rect => ({
   x: window.visualViewport?.offsetLeft ?? 0,
@@ -943,8 +984,14 @@ export function createGlassEngine({
             const r = canvas.getBoundingClientRect();
             b = { x: r.left, y: r.top, width: r.width, height: r.height };
             lens = { x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height };
+            // An animation on the lens or an ancestor (a popover growing open, a card sliding in)
+            // moves it without touching the DOM: measure it every frame, and keep frames coming,
+            // until the animation ends. (Starting one should change a style or class, as
+            // `anchorPopover` does, so the lens looks again.)
+            const animated = frameAnimated().some((target) => target.contains(host));
+            if (animated) motionUntil = Math.max(motionUntil, performance.now() + 100);
             if (pageScene) {
-              pinned = scrollsWithViewport(host);
+              pinned = animated || scrollsWithViewport(host);
               placed = pinned ? undefined : { version, lens };
             }
           }

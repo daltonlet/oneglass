@@ -239,7 +239,9 @@ import { GlassMenu, GlassSlider, GlassSwitch } from 'oneglass/react';
 />
 ```
 
-They work with forms and assistive technology: give a switch or slider a `name` and it submits with its form (the switch keeps a hidden checkbox in step and fires `input` and `change` on it), and both take `aria-describedby`. Menu items take an `icon` and can be `disabled`; disabled items are skipped by the arrow keys and by press-and-drag. A menu can be controlled with `open` and `onOpenChange`.
+They work with forms and assistive technology: give a switch or slider a `name` and it submits with its form (the switch keeps a hidden checkbox in step and fires `input` and `change` on it), and both take `aria-describedby`. The menu is a menu button (`role="menu"`, `menuitem`s): arrow keys, Home, End and typeahead move between items, and disabled ones are skipped by the keys and by press-and-drag. Items take an `icon` and can be `disabled`. A menu can be controlled with `open` and `onOpenChange`, and `side` (`below` or `above`) and `align` say where it prefers to open.
+
+The menu picks its side once, when it opens, and never flips while open. Over a scrolling page the browser carries it with its button, so scrolling with it open costs no script and redraws no glass.
 
 ```tsx
 <form action="/settings">
@@ -271,7 +273,15 @@ Restyle them with custom properties:
 | `--lg-highlight` | menu row highlight |
 | `--lg-menu-width` | `264px` |
 
-Without React, `bindSwitch`, `bindSlider` and `bindMenu` attach the same behavior to your own markup. `bindSwitch` takes a `field` option (a checkbox, or a getter for one) for forms; `bindMenu` returns `set(open)` and an `open` getter, and skips items that are `disabled` or `aria-disabled="true"`.
+Without React, `bindSwitch`, `bindSlider` and `bindMenu` attach the same behavior to your own markup. `bindSwitch` takes a `field` option (a checkbox, or a getter for one) for forms; `bindMenu` returns `set(open)`, an `open` getter and the `side` it opened on, and skips items that are `disabled` or `aria-disabled="true"`.
+
+The menu is built from three primitives, exported for your own selects, listboxes and popovers:
+
+- `anchorPopover(anchor, surface, options)` puts a surface in the top layer beside an anchor. It chooses the side at open and keeps it, places the surface in page coordinates so it scrolls with the page on the compositor (fixed for an anchor in a fixed bar, followed in element scrollers), grows and shrinks it with spring-eased Web Animations, and dismisses on Escape, a press outside, or a tap outside on touch (a swipe still scrolls).
+- `listNavigation(list)` keeps one highlight (`data-active`) following the pointer and focus, with roving focus, arrows, Home, End and typeahead.
+- `pressDragSelect(trigger, options)` lets the user press, drag to an item and release to pick it, after a 0.16 s hold on touch.
+
+`springEasing(spring)` turns any spring into a CSS `linear()` easing and duration, for animations the compositor runs.
 
 ### Tab bar
 
@@ -369,7 +379,7 @@ A scroll container for glass to follow ([guide](#scroll-containers)). Takes `as`
 | --- | --- |
 | `GlassSwitch` | `label` (accessible name), `checked` + `onChange` or `defaultChecked`, `name` and `value` (default `on`) for forms, `aria-describedby`, `id`, `className`, `disabled` |
 | `GlassSlider` | `label`, `value` + `onChange` or `defaultValue` (50), `min` (0), `max` (100), `step` (1), `name`, `aria-describedby`, `id`, `className` (sets the width; default 200 px), `disabled` |
-| `GlassMenu` | `label` (button content), `aria-label` (when `label` isn't text), `items: { label, href?, onSelect?, separator?, disabled?, icon? }[]`, `open` + `onOpenChange` or uncontrolled, `preset` (default `liquid`), `material`, `className` |
+| `GlassMenu` | `label` (button content), `aria-label` (when `label` isn't text), `items: { label, href?, onSelect?, separator?, disabled?, icon? }[]`, `open` + `onOpenChange` or uncontrolled, `preset` (default `liquid`), `material`, `side` (default `below`), `align` (default `auto`), `className` |
 
 The switch is a `role="switch"` button with a 10 px larger hit area. The slider is a native `input type="range"`. The menu panel opens in the browser's top layer (the `popover` attribute), so an `overflow: hidden` container can't clip it; arrow keys, Home and End move between items and Escape closes.
 
@@ -441,7 +451,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 
 ### Also exported
 
-`presets`, `presetNames`, `isPresetName`, `parameters` (every parameter's range, step and unit, for building your own controls), `resolveMaterial`, `mixMaterial`, `createTabBar`, `tabIcons`, `bindDrag`, `bindSwitch`, `bindSlider`, `bindMenu`, `thumbRest`, `thumbHeld`, and the motion primitives behind the controls: `Spring`, `liftMachine`, `deform`, `rubberBand`, `bounces` (whether an element allows a bounce on an axis: not under `overscroll-behavior: none`), `softLimit`, `animator`, `scrollKeepalive` and `touchDisplayBoost`.
+`presets`, `presetNames`, `isPresetName`, `parameters` (every parameter's range, step and unit, for building your own controls), `resolveMaterial`, `mixMaterial`, `createTabBar`, `tabIcons`, `bindDrag`, `bindSwitch`, `bindSlider`, `bindMenu`, `anchorPopover`, `listNavigation`, `pressDragSelect`, `thumbRest`, `thumbHeld`, and the motion primitives behind the controls: `Spring`, `liftMachine`, `deform`, `rubberBand`, `bounces` (whether an element allows a bounce on an axis: not under `overscroll-behavior: none`), `softLimit`, `animator`, `springEasing`, `scrollKeepalive` and `touchDisplayBoost`.
 
 ## Materials
 

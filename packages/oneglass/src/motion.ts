@@ -82,6 +82,55 @@ export class Spring {
   }
 }
 
+/** A spring from 0 to 1 as a CSS easing, for animations the compositor runs. */
+export interface SpringEasing {
+  /** A `linear()` easing that follows the spring, overshoot included (or `fallback` without it). */
+  easing: string;
+  /** Milliseconds until the spring settles within `rest` of its target. */
+  duration: number;
+  /** Milliseconds until the spring first comes within `rest × 25` of its target: when it looks done. */
+  visible: number;
+}
+const easings = new Map<string, SpringEasing>();
+let linearEasing: boolean | undefined;
+/**
+ * Sample a spring's path from 0 to 1 into a CSS `linear()` easing, so a Web Animation or CSS
+ * transition runs the spring on the compositor instead of a script stepping it every frame.
+ * Browsers without `linear()` get `fallback` over the same duration.
+ */
+export function springEasing(
+  spec: SpringSpec,
+  { rest = 0.002, fallback = 'cubic-bezier(0.25, 1, 0.5, 1)' }: { rest?: number; fallback?: string } = {},
+): SpringEasing {
+  const key = `${spec.dampingRatio}/${spec.response}/${spec.clamp}/${rest}/${fallback}`;
+  const known = easings.get(key);
+  if (known) return known;
+  linearEasing ??= typeof CSS !== 'undefined' && CSS.supports('transition-timing-function', 'linear(0, 1)');
+  const spring = new Spring(0, spec, { displacement: rest, speed: rest * 10 });
+  spring.to(1);
+  const dt = 1 / 240,
+    path = [0];
+  let visible = 0;
+  while (spring.step(dt) && path.length < 240 * 3) {
+    path.push(spring.value);
+    if (!visible && Math.abs(1 - spring.value) < rest * 25) visible = path.length - 1;
+  }
+  path.push(1);
+  const duration = ((path.length - 1) * dt) * 1000;
+  // About 60 evenly timed points draw the curve within a fraction of a pixel.
+  const stride = Math.max(1, Math.floor(path.length / 60)),
+    points: string[] = [];
+  for (let i = 0; i < path.length; i += stride) points.push(String(+path[i].toFixed(4)));
+  if ((path.length - 1) % stride) points.push('1');
+  const result = {
+    easing: linearEasing ? `linear(${points.join(', ')})` : fallback,
+    duration: Math.round(duration),
+    visible: Math.round((visible || path.length - 1) * dt * 1000),
+  };
+  easings.set(key, result);
+  return result;
+}
+
 /** Drive a step function from animation frames while it reports activity. */
 export function animator(step: (dt: number, now: number) => boolean) {
   let frame = 0,

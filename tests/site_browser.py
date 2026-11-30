@@ -80,7 +80,7 @@ with sync_playwright() as playwright:
             # A named switch keeps its form checkbox in step.
             page.wait_for_function("document.querySelector('input[name=notifications]').checked===false")
             page.get_by_role('button', name='Sort: Newest').click()
-            page.get_by_role('button', name='Oldest').click()
+            page.get_by_role('menuitem', name='Oldest').click()
             page.wait_for_selector('text=Sort: Oldest')
             # Canvas and video demos, and the tab bar beside the phone demo's scroller.
             page.locator('.sources').scroll_into_view_if_needed()
