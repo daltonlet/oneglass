@@ -774,17 +774,25 @@ export interface GlassMenuProps {
   preset?: PresetName;
   /** Parameters over the preset, for both button and panel. */
   material?: GlassMaterial;
+  /**
+   * The side the panel opens on when it fits there; chosen once per opening, never flipped while
+   * open.
+   * @default 'below'
+   */
+  side?: 'below' | 'above';
+  /** Which edges of the button and panel line up. @default 'auto' (the panel opens inward) */
+  align?: 'start' | 'end' | 'center' | 'auto';
   className?: string;
 }
 
 /**
  * A glass button that opens a glass menu, after the iOS 26 contents menu: a 48 px capsule and a
  * 264 px panel (32 px corners, 42 px rows) that grows from the button. The panel opens in the
- * browser's top layer, so containers with `overflow: hidden` can't clip it, and stays beside
- * the button as the page scrolls.
+ * browser's top layer, so containers with `overflow: hidden` can't clip it, on a side chosen once
+ * when it opens, and the page carries it with the button as it scrolls (see `bindMenu`).
  *
  * Click to toggle, or press and drag to an item and release to pick it. Arrow keys, Home and End
- * move between items; Escape closes. Needs `oneglass/controls.css`.
+ * move between items, typing jumps to one; Escape closes. Needs `oneglass/controls.css`.
  *
  * @example
  * <GlassMenu label="Sort" items={[{ label: 'Newest', onSelect: () => sort('new') }, { label: 'Help', href: '/help' }]} />
@@ -797,24 +805,30 @@ export function GlassMenu({
   onOpenChange,
   preset = 'liquid',
   material,
+  side,
+  align,
   className,
 }: GlassMenuProps) {
   const id = useId(),
     button = useRef<HTMLButtonElement>(null),
-    panel = useRef<HTMLElement>(null),
+    panel = useRef<HTMLDivElement>(null),
     control = useRef<ReturnType<typeof bindMenu> | null>(null),
     change = useRef(onOpenChange),
     latest = useRef(items);
   change.current = onOpenChange;
   latest.current = items;
   useClientLayoutEffect(() => {
-    const bound = bindMenu(button.current!, panel.current!, { onOpenChange: (next) => change.current?.(next) });
+    const bound = bindMenu(button.current!, panel.current!, {
+      side,
+      align,
+      onOpenChange: (next) => change.current?.(next),
+    });
     control.current = bound;
     return () => {
       bound.dispose();
       control.current = null;
     };
-  }, []);
+  }, [side, align]);
   useClientLayoutEffect(() => {
     if (open !== undefined && control.current && control.current.open !== open) control.current.set(open);
   }, [open]);
@@ -825,7 +839,7 @@ export function GlassMenu({
         <Glass as="span" className="lg-menu-glass" preset={preset} material={{ radius: 24, ...material }} />
         <span data-glass-exclude>{label}</span>
       </button>
-      <nav id={id} className="lg-menu-panel" aria-label={name} ref={panel} hidden>
+      <div id={id} className="lg-menu-panel" role="menu" aria-label={name} ref={panel} hidden>
         <Glass as="span" className="lg-menu-glass" preset={preset} material={{ radius: 32, ...material }} />
         <div className="lg-menu-content" data-glass-exclude>
           {items.map((item, i) => (
@@ -856,7 +870,7 @@ export function GlassMenu({
             </Fragment>
           ))}
         </div>
-      </nav>
+      </div>
     </div>
   );
 }
