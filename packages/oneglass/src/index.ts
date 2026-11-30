@@ -3,7 +3,7 @@ import { makeOptics } from './optics';
 import { fixedDocumentLens, isViewportFixed } from './fixed-document';
 import { geometry, isPageRoot, raster, readScene, type DisplayList } from './scene-reader';
 import { onMediaChange, prefersReducedTransparency } from './host-style';
-import { lensMaterial } from './lens-material';
+import { lensMaterial, type MaterialChangeOptions } from './lens-material';
 import {
   contains,
   expand,
@@ -44,6 +44,7 @@ export {
   type ThumbOptions,
 } from './controls';
 export type { ScrollSource } from './scroll-source';
+export { materialSpring, type MaterialChangeOptions, type MaterialTransition } from './lens-material';
 export {
   Spring,
   animator,
@@ -123,10 +124,14 @@ interface Stats {
   maxTextureSize: number;
 }
 export interface Lens {
-  /** Merge fields into the material: `lens.update({ blur: 6 })` keeps everything else. */
-  update(material: GlassMaterial): void;
-  /** Replace the material: fields it leaves out return to the preset's or the defaults. */
-  set(material: GlassMaterial): void;
+  /**
+   * Merge fields into the material: `lens.update({ blur: 6 })` keeps everything else. The glass
+   * springs from what it shows to the new material; pass `{ transition: false }` to jump (for a
+   * material you drive every frame yourself) or a spring (`{ transition: { response: 0.6 } }`).
+   */
+  update(material: GlassMaterial, options?: MaterialChangeOptions): void;
+  /** Replace the material: fields it leaves out return to the preset's or the defaults. Springs as `update` does. */
+  set(material: GlassMaterial, options?: MaterialChangeOptions): void;
   /** Re-measure after the element moves in a way observers can't see (a CSS animation). */
   invalidate(): void;
   /** The element's color scheme as the lens last read it. */
@@ -830,7 +835,12 @@ export function createGlassEngine({
           ctx.globalCompositeOperation = 'copy';
           ctx.drawImage(frame, 0, 0, w, h);
         }
-        const look = lensMaterial(host, initial, reduce, lensOptions.onScheme);
+        // A material transition steps here, and the lens redraws with each step.
+        const look = lensMaterial(host, initial, reduce, lensOptions.onScheme, () => {
+          if (!alive) return;
+          restyled();
+          wake();
+        });
         let material = look.current,
           materialVersion = 0,
           // The host's style may have changed: re-read its radius and color scheme before drawing.
@@ -1086,12 +1096,12 @@ export function createGlassEngine({
         }
         const flow = { prepare };
         const handle: Lens = {
-          update(next) {
-            if (look.update(next)) restyled();
+          update(next, options) {
+            if (look.update(next, options)) restyled();
             wake();
           },
-          set(next) {
-            if (look.set(next)) restyled();
+          set(next, options) {
+            if (look.set(next, options)) restyled();
             wake();
           },
           invalidate: restyle,
@@ -1099,6 +1109,7 @@ export function createGlassEngine({
           dispose() {
             if (!alive) return;
             alive = false;
+            look.dispose();
             frames.delete(flow);
             lenses.delete(host);
             hosts.delete(host);

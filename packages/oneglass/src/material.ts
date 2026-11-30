@@ -363,6 +363,29 @@ export function mixMaterial(from: GlassMaterial, to: GlassMaterial, t: number): 
   return out;
 }
 
+/**
+ * A resolved material part way from `from` to `to`, for a lens's material transition. Every
+ * parameter and the tint colour interpolate; `radius` and `inspection` take `to`'s at once (the
+ * shape follows the element, and a debug view shouldn't fade).
+ */
+export function mixResolved(from: ResolvedMaterial, to: ResolvedMaterial, t: number): ResolvedMaterial {
+  const out = { ...to } as ResolvedMaterial & Record<string, unknown>;
+  for (const p of parameters) {
+    if (p.key === 'radius') continue;
+    const a = from[p.key as Numeric],
+      b = to[p.key as Numeric];
+    (out as Record<string, number>)[p.key] = a + (b - a) * t;
+  }
+  // magnifyY 0 means "follow magnify"; interpolate what each end actually shows.
+  if (from.magnifyY !== to.magnifyY) {
+    const ay = from.magnifyY || from.magnify,
+      by = to.magnifyY || to.magnify;
+    out.magnifyY = ay + (by - ay) * t;
+  }
+  out.tintRGB = [0, 1, 2].map((i) => from.tintRGB[i] + (to.tintRGB[i] - from.tintRGB[i]) * t) as [number, number, number];
+  return out;
+}
+
 export function normalize(material: GlassMaterial): ResolvedMaterial {
   const out = { ...defaults };
   for (const p of parameters) {

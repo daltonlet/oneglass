@@ -14,7 +14,7 @@ import { chromeElastic } from './scroll-elastic';
 import { elementScroll, pageScroll, type ScrollSource } from './scroll-source';
 import { isPageRoot } from './scene-reader';
 import type { FrameReport } from './frame-meter';
-import { lensMaterial } from './lens-material';
+import { lensMaterial, type MaterialChangeOptions } from './lens-material';
 import { opticalReach, type GlassMaterial } from './material';
 import { intersects, type LayerState, type Rect, type SceneRoot, type SourceElement } from './types';
 
@@ -182,7 +182,13 @@ export function fixedDocumentLens(
   };
   host.setAttribute('data-glass-lens', '');
   host.setAttribute('data-glass', 'pending');
-  const look = lensMaterial(host, initial, reduce, onScheme);
+  // A material transition steps here, and the lens redraws with each step.
+  const look = lensMaterial(host, initial, reduce, onScheme, () => {
+    if (!alive) return;
+    material = look.current;
+    geometryDirty = true;
+    sample();
+  });
   let material = look.current,
     alive = true,
     // The host's style may have changed: re-read its radius and color scheme at the next sample.
@@ -827,14 +833,14 @@ export function fixedDocumentLens(
     invalidate,
     damage,
     handle: {
-      update(next: GlassMaterial) {
-        if (!look.update(next)) return;
+      update(next: GlassMaterial, options?: MaterialChangeOptions) {
+        if (!look.update(next, options)) return;
         material = look.current;
         geometryDirty = true;
         sample();
       },
-      set(next: GlassMaterial) {
-        if (!look.set(next)) return;
+      set(next: GlassMaterial, options?: MaterialChangeOptions) {
+        if (!look.set(next, options)) return;
         material = look.current;
         geometryDirty = true;
         sample();
@@ -863,7 +869,7 @@ export function fixedDocumentLens(
         if (!alive) return;
         alive = false;
         events.abort();
-        
+        look.dispose();
         resize.disconnect();
         position.disconnect();
         sampler.dispose();

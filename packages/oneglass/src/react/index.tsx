@@ -23,6 +23,7 @@ import {
   createTabBar,
   thumbRest,
   type DragOptions,
+  type MaterialTransition,
   type GlassEngine,
   type GlassEngineOptions,
   type GlassMaterial,
@@ -180,6 +181,13 @@ export interface LensConfig {
    * primary one) or the page. Pass the ref of an element with `overflow: auto`.
    */
   scroller?: RefObject<HTMLElement | null>;
+  /**
+   * How material changes reach the glass. By default the glass springs from what it shows to the
+   * new material (critically damped, 0.35 s), so state-driven changes such as a hover ease in.
+   * `false` jumps; a spring such as `{ response: 0.6 }` sets the pace.
+   * @default true
+   */
+  transition?: MaterialTransition;
 }
 
 // The material as written; the engine resolves the preset, scheme and radius.
@@ -204,6 +212,8 @@ export function useLens(
   const latest = useRef(material);
   latest.current = material;
   const { fixed, overflow } = config;
+  const transition = useRef(config.transition);
+  transition.current = config.transition;
   useSceneEffect(
     config.scroller,
     (scene) => {
@@ -225,7 +235,7 @@ export function useLens(
   useClientLayoutEffect(() => {
     if (applied.current === key) return;
     applied.current = key;
-    lens.current?.set(latest.current);
+    lens.current?.set(latest.current, { transition: transition.current ?? true });
   }, [key]);
   return lens;
 }
@@ -327,12 +337,12 @@ export type GlassProps<T extends ElementType = 'div'> = GlassOwnProps<T> &
  * ```
  */
 export const Glass = forwardRef(function Glass(
-  { as, preset, material, fixed, overflow, scroller, lensRef, drag, ...rest }: GlassProps<ElementType>,
+  { as, preset, material, fixed, overflow, scroller, transition, lensRef, drag, ...rest }: GlassProps<ElementType>,
   ref: ForwardedRef<HTMLElement>,
 ) {
   const Element = (as ?? 'div') as ElementType;
   const host = useRef<HTMLElement | null>(null);
-  useLens(host, { preset, material, fixed, overflow, scroller }, lensRef);
+  useLens(host, { preset, material, fixed, overflow, scroller, transition }, lensRef);
   useGlassDrag(host, drag);
   const setHost = useCallback(
     (element: HTMLElement | null) => {

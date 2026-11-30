@@ -119,7 +119,7 @@ function Flowing() {
       <p>
         Cards, buttons, control thumbs: everything else. It redraws only when it, or what&apos;s under it, changes, and
         only while on screen. While it moves, it&apos;s drawn in the same frame that moved it, so the glass never trails
-        the element. Material props apply in place, so state can drive them.
+        the element. Material props apply in place, and the glass springs between them, so state can drive them.
       </p>
       <Code>{`const [held, setHeld] = useState(false);
 

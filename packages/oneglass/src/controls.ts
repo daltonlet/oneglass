@@ -13,7 +13,7 @@ import {
 
 /** Anything with the lens handle's `update`. */
 interface MaterialTarget {
-  update(material: GlassMaterial): void;
+  update(material: GlassMaterial, options?: { transition?: boolean }): void;
 }
 export interface ThumbOptions {
   /** The thumb's lens, or a getter for one that attaches later. */
@@ -79,7 +79,8 @@ function glassThumb(thumb: HTMLElement, options: ThumbOptions) {
     if (quantized !== shownClear) {
       const target = lens();
       if (target) {
-        target.update(mixMaterial(rest, held, quantized));
+        // The lift spring already eases this; a material transition on top would lag it.
+        target.update(mixMaterial(rest, held, quantized), { transition: false });
         shownClear = quantized;
       }
     }

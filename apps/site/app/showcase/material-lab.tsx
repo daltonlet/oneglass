@@ -46,7 +46,14 @@ export function MaterialLab({ preset, onPreset }: { preset: PresetName; onPreset
     <div className="lab">
       <div className="lab-stage">
         <Art kind={backdrop} word="Light" />
-        <Glass className="lab-lens" style={{ width, height }} preset={preset} material={{ ...material, inspection }} />
+        <Glass
+          className="lab-lens"
+          style={{ width, height }}
+          preset={preset}
+          material={{ ...material, inspection }}
+          // Quick enough to follow a slider, smooth enough to morph between presets and shapes.
+          transition={{ response: 0.18 }}
+        />
         <Glass className="lab-stage-bar" preset="liquid">
           <Segmented
             label="Backdrop"

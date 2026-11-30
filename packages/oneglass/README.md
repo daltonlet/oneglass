@@ -322,7 +322,8 @@ An element with glass behind its content. It renders exactly the element you ask
 | --- | --- | --- |
 | `as` | element type | The element to render. Default `div`. Any intrinsic element, or a component that forwards its ref to one. |
 | `preset` | `PresetName` | A [preset](#presets) to start from. |
-| `material` | `GlassMaterial` | [Parameters](#parameters) over the preset. Changes apply in place; no need to memoize. |
+| `material` | `GlassMaterial` | [Parameters](#parameters) over the preset. Changes apply in place and the glass springs to them; no need to memoize. |
+| `transition` | `boolean` or spring | How material changes reach the glass. Default: a critically damped spring with a 0.35 s response, so a hover or a held state eases in. `false` jumps; `{ response: 0.6 }` sets the pace. |
 | `fixed` | `boolean` | Force a fixed lens. Detected for `position: fixed`; set it for a lens positioned beside a scroller. |
 | `overflow` | `number` | CSS pixels a fixed lens's glass may extend past the element, for effects that rise out of it. |
 | `scroller` | `RefObject<HTMLElement>` | Follow this scroll container instead of the nearest `GlassScroller` or the page. |
@@ -429,8 +430,8 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 
 | Method | |
 | --- | --- |
-| `update(material)` | Merge parameters into the material. |
-| `set(material)` | Replace the material; fields it leaves out go back to the preset's or the defaults. |
+| `update(material, options?)` | Merge parameters into the material. The glass springs from what it shows to the result; `{ transition: false }` jumps (for a material you drive every frame yourself), and `{ transition: { response, dampingRatio } }` sets the spring. |
+| `set(material, options?)` | Replace the material; fields it leaves out go back to the preset's or the defaults. Springs as `update` does. |
 | `invalidate()` | Re-measure after the element moves in a way observers can't see, such as a CSS animation. |
 | `scheme()` | `'light'` or `'dark'`, as the lens last read its element. |
 | `dispose()` | Detach. |
