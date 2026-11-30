@@ -53,6 +53,9 @@ export function MaterialLab({ preset, onPreset }: { preset: PresetName; onPreset
           material={{ ...material, inspection }}
           // Quick enough to follow a slider, smooth enough to morph between presets and shapes.
           transition={{ response: 0.18 }}
+          drag
+          tabIndex={0}
+          aria-label="Lens. Drag it, or use the arrow keys."
         />
         <Glass className="lab-stage-bar" preset="liquid">
           <Segmented

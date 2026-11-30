@@ -1248,7 +1248,7 @@ html:has(.sc[data-theme='dark']) {
   background: var(--surface);
   box-shadow:
     0 0 0 2px var(--accent),
-    18px 10px 0 0 #ff6a3d;
+    10px 14px 22px 2px rgb(255 106 61 / 0.85);
 }
 .see-conic {
   background: conic-gradient(from 90deg, #ff6a3d, #ffc53d, #30c85e, #4d7cff, #c084fc, #ff6a3d);

@@ -297,7 +297,7 @@ export function useGlassDrag(host: RefObject<HTMLElement | null>, drag: boolean 
   const latest = useRef(options);
   latest.current = options;
   const enabled = !!drag;
-  const { bounds, momentum, keyboard } = options;
+  const { bounds, momentum, keyboard, focusRing } = options;
   useClientLayoutEffect(() => {
     const element = host.current;
     if (!enabled || !element) return;
@@ -305,11 +305,12 @@ export function useGlassDrag(host: RefObject<HTMLElement | null>, drag: boolean 
       bounds: bounds === undefined || bounds === null || bounds === 'parent' ? bounds : () => bounds.current,
       momentum,
       keyboard,
+      focusRing,
       onMove: (x, y) => latest.current.onMove?.(x, y),
       onHold: (held) => latest.current.onHold?.(held),
     });
     return () => binding.dispose();
-  }, [host, enabled, bounds, momentum, keyboard]);
+  }, [host, enabled, bounds, momentum, keyboard, focusRing]);
 }
 
 /** Where to hand an attached lens: a ref object, or a function called with it and with null. */

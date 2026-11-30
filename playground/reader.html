@@ -153,6 +153,27 @@
         font: 700 22px/1 Georgia, serif;
         filter: sepia(0.6) hue-rotate(90deg) saturate(1.4) drop-shadow(4px 6px 3px rgb(0 0 0 / 0.5)) contrast(1.2) invert(0.1);
       }
+      .words {
+        position: absolute;
+        left: 30px;
+        top: 52px;
+        width: 210px;
+        color: #15171c;
+        font: 700 26px/1 Georgia, serif;
+      }
+      #text-shadow .words {
+        text-shadow:
+          3px 4px 0 #ff6a3d,
+          0 0 12px rgb(77 124 255 / 0.9);
+      }
+      #rotated-shadow .words {
+        transform: rotate(-10deg);
+        text-shadow: 4px 5px 3px rgb(0 0 0 / 0.5);
+      }
+      #spacing .words {
+        font: 600 17px/2.1 system-ui, sans-serif;
+        letter-spacing: 0.18em;
+      }
       #blur .subject {
         background: #1b1640;
         filter: blur(4px);
@@ -178,6 +199,9 @@
       <div class="tile" id="filter"><b>filter: grayscale</b><span class="subject"></span><span class="lens"></span></div>
       <div class="tile" id="filters"><b>filter: chained</b><span class="subject">Filters</span><span class="lens"></span></div>
       <div class="tile" id="blur"><b>filter: blur</b><span class="subject"></span><span class="lens"></span></div>
+      <div class="tile" id="text-shadow"><b>text-shadow</b><span class="words">Shadowed text</span><span class="lens"></span></div>
+      <div class="tile" id="rotated-shadow"><b>rotated text-shadow</b><span class="words">Tilted shadow</span><span class="lens"></span></div>
+      <div class="tile" id="spacing"><b>letter-spacing, line-height</b><span class="words">Spaced out and tall lines of text</span><span class="lens"></span></div>
       <div class="tile" id="rotate"><b>transform: rotate</b><span class="card">Rotated</span><span class="lens"></span></div>
       <div class="tile" id="scale"><b>transform: scale</b><span class="card">Scaled</span><span class="lens"></span></div>
       <div class="tile" id="skew"><b>transform: skew</b><span class="card">Skewed</span><span class="lens"></span></div>

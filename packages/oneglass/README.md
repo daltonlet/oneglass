@@ -216,7 +216,7 @@ const [held, setHeld] = useState(false);
 </div>
 ```
 
-`drag` takes `bounds` (`'parent'`, a ref, or `null`), `momentum` (default `true`), `keyboard` (default `true`), `onMove(x, y)` and `onHold(held)`. The element moves with the CSS `translate` property, so its own `transform` is left alone; it gets `data-glass-drag="idle"` or `"held"`, and `controls.css` gives it a grab cursor. Moving it any other way works too: a transform, an animation, or layout. The engine notices the move.
+`drag` takes `bounds` (`'parent'`, a ref, or `null`), `momentum` (default `true`), `keyboard` (default `true`), `focusRing` (default `false`: no focus outline; turn it on where keyboard users need to see what they're moving), `onMove(x, y)` and `onHold(held)`. The element moves with the CSS `translate` property, so its own `transform` is left alone; it gets `data-glass-drag="idle"` or `"held"`, and `controls.css` gives it a grab cursor. Moving it any other way works too: a transform, an animation, or layout. The engine notices the move.
 
 Without React: `const drag = bindDrag(element, options)`, with `drag.set(x, y, animate?)`, `drag.x`, `drag.y`, `drag.held` and `drag.dispose()`.
 
@@ -582,4 +582,11 @@ The workers load as separate chunks in webpack (Next.js), Turbopack (Next.js 15.
 
 ## Credits
 
-OneGlass is modeled on Rida's iOS 26 web demo for its look and motion, and on his work on [bypassing iOS Safari's 60 fps limit](https://rida.dev/blog/bypassing-ios-safari-60-fps-limit). Two presets and the original port come from Aave's [Building glass for the web](https://aave.com/design/building-glass-for-the-web).
+OneGlass grew out of the work of people who showed what glass on the web could be. Thank you:
+
+- **Rida**, whose iOS 26-style web demo set the look and motion OneGlass is tuned against, and whose post on [bypassing iOS Safari's 60 fps limit](https://rida.dev/blog/bypassing-ios-safari-60-fps-limit) showed how to make it move at the display's full rate. OneGlass adapts both into an engine.
+- **Aave**, whose [Building glass for the web](https://aave.com/design/building-glass-for-the-web) laid out the lens principles so clearly. The `aaveSwitch` and `aaveDome` presets carry their name.
+- **Sam Asante**, whose [liquid-glass](https://github.com/samasante/liquid-glass) is a fantastic derivation of Aave's lens principles into a lens over the live DOM.
+- **Luca Perullo**, whose [simple-liquid-glass](https://github.com/lucaperullo/simple-liquid-glass) benchmark tooling set the bar for measuring glass honestly, and shaped how OneGlass measures itself.
+
+From there, OneGlass brings its own: a scene reader that rebuilds the DOM into texture tiles, a compositor that redraws only what changed, and fixed glass that samples the scroll position twice a frame to keep up with native scrolling, momentum and rubber-banding on every browser.

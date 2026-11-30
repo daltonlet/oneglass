@@ -659,6 +659,13 @@ export interface DragOptions {
   momentum?: boolean;
   /** Arrow keys move a focused element 2 px, or 12 px with Shift. @default true */
   keyboard?: boolean;
+  /**
+   * Show the browser's focus outline when the element has keyboard focus. Off by default, since
+   * glass usually carries its own shape; turn it on where keyboard users need to see what they're
+   * moving. A pointer press never shows it.
+   * @default false
+   */
+  focusRing?: boolean;
   /** Called with the offset whenever it changes. */
   onMove?: (x: number, y: number) => void;
   /** Called when a pointer takes hold of the element and when it lets go. */
@@ -681,10 +688,51 @@ const SETTLE = { dampingRatio: 0.86, response: 0.36 },
 export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
   const events = new AbortController(),
     on = { signal: events.signal };
-  const { momentum = true, keyboard = true } = options;
-  const saved = { touchAction: element.style.touchAction, userSelect: element.style.userSelect };
+  const { momentum = true, keyboard = true, focusRing = false } = options;
+  const saved = {
+    touchAction: element.style.touchAction,
+    userSelect: element.style.userSelect,
+    webkitUserSelect: element.style.webkitUserSelect,
+  };
   element.style.touchAction = 'none';
-  element.style.userSelect = 'none';
+  element.style.userSelect = element.style.webkitUserSelect = 'none';
+  // No text callout on a long press (iOS).
+  const callout = element.style.getPropertyValue('-webkit-touch-callout');
+  element.style.setProperty('-webkit-touch-callout', 'none');
+  // No focus outline unless asked for (an inline style, so it's undone exactly on dispose).
+  const outline = element.style.outline;
+  if (!focusRing) element.style.outline = 'none';
+  // While a drag holds the pointer, nothing on the page can be selected (Safari still reads only the
+  // prefixed property). A selection drag otherwise highlighted text and autoscrolled the page.
+  const root = document.documentElement.style;
+  let pageSelect: [string, string] | undefined;
+  // Desktop Safari can still start a selection (and autoscroll the page, and the overflow boxes
+  // that hold fixed glass) during a drag, so the events that begin one are cancelled too.
+  const cancel = (e: Event) => e.preventDefault();
+  const holdSelection = (on: boolean) => {
+    if (on && !pageSelect) {
+      pageSelect = [root.userSelect, root.webkitUserSelect];
+      root.userSelect = root.webkitUserSelect = 'none';
+      getSelection()?.removeAllRanges();
+      document.addEventListener('selectstart', cancel, true);
+      document.addEventListener('dragstart', cancel, true);
+    } else if (!on && pageSelect) {
+      [root.userSelect, root.webkitUserSelect] = pageSelect;
+      pageSelect = undefined;
+      document.removeEventListener('selectstart', cancel, true);
+      document.removeEventListener('dragstart', cancel, true);
+    }
+  };
+  // The compatibility mousedown that follows a press would start a selection where pointerdown's
+  // cancel doesn't carry over.
+  element.addEventListener(
+    'mousedown',
+    (e) => {
+      if (e.button === 0 && !(e.target instanceof Element && e.target !== element && e.target.closest('a, button, input, select, textarea, label, [contenteditable]')))
+        e.preventDefault();
+    },
+    on,
+  );
   element.dataset.glassDrag = 'idle';
   const x = new Spring(0, SETTLE),
     y = new Spring(0, SETTLE);
@@ -781,6 +829,13 @@ export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
       )
         return;
       pointer = e.pointerId;
+      // A mouse press would start a text selection; take focus directly instead.
+      if (e.pointerType === 'mouse') {
+        e.preventDefault();
+        // Focus from a press isn't keyboard focus: no outline either way.
+        if (element.tabIndex >= 0) element.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
+      }
+      holdSelection(true);
       element.setPointerCapture(pointer);
       grabX = e.clientX - x.value;
       grabY = e.clientY - y.value;
@@ -820,6 +875,7 @@ export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
   const release = (e: PointerEvent) => {
     if (pointer !== e.pointerId) return;
     pointer = null;
+    holdSelection(false);
     element.dataset.glassDrag = 'idle';
     options.onHold?.(false);
     // The release speed over the last 100 ms of movement, zero if the pointer had come to rest.
@@ -854,10 +910,11 @@ export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
       },
       on,
     );
-  // When the bounds change size, bring the element back inside them.
+  // When the bounds or the element change size, bring the element back inside them.
   const resize = new ResizeObserver(() => pointer === null && settle());
   const box = boundsElement();
   if (box) resize.observe(box);
+  resize.observe(element);
   return {
     /** The current offset. */
     get x() {
@@ -888,8 +945,12 @@ export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
       events.abort();
       resize.disconnect();
       drive.dispose();
+      holdSelection(false);
       element.style.touchAction = saved.touchAction;
       element.style.userSelect = saved.userSelect;
+      element.style.webkitUserSelect = saved.webkitUserSelect;
+      element.style.setProperty('-webkit-touch-callout', callout);
+      element.style.outline = outline;
       delete element.dataset.glassDrag;
     },
   };

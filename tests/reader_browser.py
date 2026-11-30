@@ -1,7 +1,7 @@
 """Scene reader fidelity: python tests/reader_browser.py --url http://127.0.0.1:4183 [--browsers webkit chromium].
 
 playground/reader.html puts one CSS feature in each tile (box shadows, inset shadows, conic
-gradients, url() backgrounds, positioned pseudo-elements, filters, 2D transforms) under a lens in inspection mode
+gradients, url() backgrounds, positioned pseudo-elements, filters, text shadows and spacing, 2D transforms) under a lens in inspection mode
 with every optical effect off, so the lens shows the page the engine rebuilt, 1:1. Each tile is
 screenshotted with the lens and again with its canvas hidden (the browser's own drawing), and the
 two are compared. Where the canvas has no `filter` (WebKit), the reader applies filters to the
@@ -17,7 +17,7 @@ parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
 args = parser.parse_args()
 
-TILES = ['shadow', 'inset', 'conic', 'repeating-conic', 'image', 'cover', 'pseudo', 'filter', 'filters', 'blur', 'rotate', 'scale', 'skew', 'nested']
+TILES = ['shadow', 'inset', 'conic', 'repeating-conic', 'image', 'cover', 'pseudo', 'filter', 'filters', 'blur', 'text-shadow', 'rotated-shadow', 'spacing', 'rotate', 'scale', 'skew', 'nested']
 NEEDS_CANVAS_FILTER = {'filter', 'filters', 'blur'}
 
 

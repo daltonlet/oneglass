@@ -14,7 +14,9 @@ export type Op =
   | { kind: 'push'; paint: Painter }
   | { kind: 'pop' }
   // A filtered element draws into a layer of its own, filtered as a whole when it's composited.
-  | { kind: 'layer'; filter: string }
+  // `rect` is where its paint can land on the page (its box, grown by the filter's reach): a tile
+  // that misses it skips the whole layer, and one that meets it filters only that region.
+  | { kind: 'layer'; filter: string; top: number; bottom: number; rect: Rect }
   | { kind: 'unlayer' };
 
 export interface DisplayList {
@@ -657,6 +659,24 @@ function imagePainter(style: CSSStyleDeclaration, b: Rect): Painter | undefined 
     for (let i = painters.length - 1; i >= 0; i--) painters[i](ctx);
   };
 }
+/** The current frame of each video, copied once and reused by every lens until the frame changes. */
+const videoFrames = new WeakMap<HTMLVideoElement, { time: number; canvas: HTMLCanvasElement | OffscreenCanvas }>();
+function videoFrame(video: HTMLVideoElement, width: number, height: number) {
+  let cached = videoFrames.get(video);
+  if (cached && cached.time === video.currentTime && cached.canvas.width === width && cached.canvas.height === height)
+    return cached.canvas;
+  if (!cached) {
+    const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(width, height) : document.createElement('canvas');
+    cached = { time: NaN, canvas };
+    videoFrames.set(video, cached);
+  }
+  const { canvas } = cached;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  (canvas.getContext('2d') as PaintContext).drawImage(video, 0, 0, width, height);
+  cached.time = video.currentTime;
+  return canvas;
+}
 function drawMedia(
   ctx: PaintContext,
   element: HTMLImageElement | SourceElement,
@@ -688,6 +708,9 @@ function drawMedia(
   )
     return;
   if (/\.svg(\?|#|$)/i.test(url) || url.startsWith('data:image/svg')) return; // can taint in WebKit
+  // Every lens over a playing video draws the same frame. Reading a frame back from the video is
+  // the costly part (in WebKit especially), so it's read once per frame and shared.
+  const image = element instanceof HTMLVideoElement ? videoFrame(element, w, h) : element;
   const ratio = fit === 'cover' ? Math.max(b.width / w, b.height / h) : Math.min(b.width / w, b.height / h);
   const scale = fit === 'none' ? 1 : fit === 'scale-down' ? Math.min(1, ratio) : ratio;
   const dw = fit === 'fill' ? b.width : w * scale,
@@ -696,7 +719,7 @@ function drawMedia(
   const offset = (s: string, space: number) =>
     s.endsWith('%') ? (parseFloat(s) / 100) * space : parseFloat(s) || 0;
   ctx.drawImage(
-    element,
+    image,
     b.x + offset(parts[0] || '50%', b.width - dw),
     b.y + offset(parts[1] || '50%', b.height - dh),
     dw,
@@ -783,6 +806,25 @@ export function readScene(
     // Text drawn with a background-clip fill has a transparent fill color; leave it out.
     const fill = style.webkitTextFillColor || color;
     if (!opaqueColor(fill)) return;
+    // Text shadows: each glyph run is drawn far away with its shadow offset back, so only the shadow
+    // lands, through the current transform (a rotated word's shadow turns with it).
+    const shadows = parseShadows(style.textShadow),
+      reach = shadowReach(shadows);
+    const shadowed = (ctx: PaintContext, run: (x: number) => void, x: number) => {
+      if (!shadows.length) return;
+      const m = ctx.getTransform(),
+        scale = Math.hypot(m.a, m.b);
+      for (let i = shadows.length - 1; i >= 0; i--) {
+        const sh = shadows[i];
+        ctx.save();
+        ctx.shadowColor = sh.color;
+        ctx.shadowBlur = sh.blur * scale;
+        ctx.shadowOffsetX = m.a * (sh.x + AWAY) + m.c * sh.y;
+        ctx.shadowOffsetY = m.b * (sh.x + AWAY) + m.d * sh.y;
+        run(x - AWAY);
+        ctx.restore();
+      }
+    };
     const word = (start: number, end: number, out: Op[], o: { x: number; y: number }, split: boolean) => {
       range.setStart(node, start);
       range.setEnd(node, end);
@@ -802,8 +844,8 @@ export function readScene(
         const c = centerIn(b, textFrame);
         out.push({
           kind: 'draw',
-          top: b.y,
-          bottom: b.y + b.height,
+          top: b.y - reach,
+          bottom: b.y + b.height + reach,
           paint: (ctx) => {
             ctx.font = font;
             ctx.fillStyle = fill;
@@ -813,7 +855,9 @@ export function readScene(
             const descent = metrics.fontBoundingBoxDescent ?? size * 0.2;
             const x = c.x - metrics.width / 2,
               baseline = c.y + (ascent - descent) / 2;
-            ctx.fillText(content, x, baseline);
+            const run = (at: number) => ctx.fillText(content, at, baseline);
+            shadowed(ctx, run, x);
+            run(x);
             if (decoration.includes('underline')) ctx.fillRect(x, baseline + size * 0.08, metrics.width, Math.max(1, size / 16));
             if (decoration.includes('line-through')) ctx.fillRect(x, baseline - size * 0.3, metrics.width, Math.max(1, size / 16));
           },
@@ -822,8 +866,8 @@ export function readScene(
       }
       out.push({
         kind: 'draw',
-        top: b.y,
-        bottom: b.y + b.height,
+        top: b.y - reach,
+        bottom: b.y + b.height + reach,
         paint: (ctx) => {
           ctx.font = font;
           ctx.fillStyle = fill;
@@ -838,16 +882,23 @@ export function readScene(
             ctx.save();
             ctx.translate(b.x, 0);
             ctx.scale(ratio, 1);
-            ctx.fillText(content, 0, baseline);
+            const run = (at: number) => ctx.fillText(content, at, baseline);
+            shadowed(ctx, run, 0);
+            run(0);
             ctx.restore();
-          } else ctx.fillText(content, b.x, baseline);
+          } else {
+            const run = (at: number) => ctx.fillText(content, at, baseline);
+            shadowed(ctx, run, b.x);
+            run(b.x);
+          }
           if (decoration.includes('underline')) ctx.fillRect(b.x, baseline + size * 0.08, b.width, Math.max(1, size / 16));
           if (decoration.includes('line-through')) ctx.fillRect(b.x, baseline - size * 0.3, b.width, Math.max(1, size / 16));
         },
       });
       return true;
     };
-    const margin = size;
+    // Text paints a little past its block, and its shadows further.
+    const margin = size + reach;
     ops.push({
       kind: 'text',
       top: block.y - margin,
@@ -1062,10 +1113,11 @@ export function readScene(
     // A filter applies to the element and everything in it as one image, so they draw into a layer
     // that is filtered when it's composited (see `raster`).
     const spillBefore = spill;
+    if (filter) spill += filterReach(filter);
     if (filter) {
-      for (const [, n] of filter.matchAll(/(?:blur|drop-shadow)\([^)]*?(-?[\d.]+)px/g)) spill += Math.abs(+n) * 3;
+      const rect = grow(b, spill - spillBefore);
+      ops.push({ kind: 'layer', filter, top: rect.y, bottom: rect.y + rect.height, rect });
     }
-    if (filter) ops.push({ kind: 'layer', filter });
     // An element scroller's own box sits at its current scroll offset in content coordinates, so
     // it can't go into tiles that outlive that offset. Its background is the ground instead.
     if (own) {
@@ -1165,7 +1217,9 @@ export function raster(
   if (sheet.height !== height) sheet.height = height;
   const base = sheet.getContext('2d') as PaintContext;
   let ctx = base;
-  const layers: { parent: PaintContext; canvas: HTMLCanvasElement | OffscreenCanvas; filter: string }[] = [];
+  const layers: { parent: PaintContext; canvas: HTMLCanvasElement | OffscreenCanvas; filter: string; region: Rect }[] = [];
+  // Layers this tile misses are skipped whole: ops until their `unlayer` don't run.
+  let skipping = 0;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, width, height);
   const sx = width / area.width,
@@ -1175,22 +1229,44 @@ export function raster(
     bottom = area.y + area.height;
   const run = (items: Op[]) => {
     for (const op of items) {
+      if (skipping) {
+        if (op.kind === 'layer') skipping++;
+        else if (op.kind === 'unlayer') skipping--;
+        continue;
+      }
       if (op.kind === 'push') op.paint(ctx);
       else if (op.kind === 'pop') ctx.restore();
       else if (op.kind === 'layer') {
+        // The element's region on this canvas, in device pixels.
+        const m = ctx.getTransform();
+        const corners = [
+          [op.rect.x, op.rect.y],
+          [op.rect.x + op.rect.width, op.rect.y],
+          [op.rect.x, op.rect.y + op.rect.height],
+          [op.rect.x + op.rect.width, op.rect.y + op.rect.height],
+        ].map(([x, y]) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]);
+        const x0 = Math.max(0, Math.floor(Math.min(...corners.map((c) => c[0])))),
+          y0 = Math.max(0, Math.floor(Math.min(...corners.map((c) => c[1])))),
+          x1 = Math.min(width, Math.ceil(Math.max(...corners.map((c) => c[0])))),
+          y1 = Math.min(height, Math.ceil(Math.max(...corners.map((c) => c[1]))));
+        if (x1 <= x0 || y1 <= y0) {
+          skipping = 1;
+          continue;
+        }
+        const region = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
         const canvas = layerCanvas(width, height, layers.length);
         const layer = canvas.getContext('2d') as PaintContext;
         layer.setTransform(1, 0, 0, 1, 0, 0);
-        layer.clearRect(0, 0, width, height);
-        layer.setTransform(ctx.getTransform());
-        layers.push({ parent: ctx, canvas, filter: op.filter });
+        layer.clearRect(region.x, region.y, region.width, region.height);
+        layer.setTransform(m);
+        layers.push({ parent: ctx, canvas, filter: op.filter, region });
         ctx = layer;
       } else if (op.kind === 'unlayer') {
         const layer = layers.pop();
         if (!layer) continue;
         ctx = layer.parent;
         const m = ctx.getTransform();
-        composite(ctx, layer.canvas, layer.filter, Math.hypot(m.a, m.b));
+        composite(ctx, layer.canvas, layer.filter, Math.hypot(m.a, m.b), layer.region);
       } else if (op.bottom < top || op.top > bottom) continue;
       else if (op.kind === 'draw') op.paint(ctx);
       else {
@@ -1204,6 +1280,19 @@ export function raster(
   ctx.restore();
 }
 
+/** How far a filter can move paint past the element: a blur's spread, a drop shadow's offset and blur. */
+function filterReach(filter: string) {
+  let reach = 0;
+  for (const [, name, arg] of filter.matchAll(/([a-z-]+)\(((?:[^()]|\([^()]*\))*)\)/g)) {
+    const lengths = (arg.match(/-?[\d.]+px/g) ?? []).map(parseFloat);
+    if (name === 'blur') reach += Math.abs(lengths[0] ?? 0) * 3;
+    else if (name === 'drop-shadow') {
+      const [x = 0, y = 0, blur = 0] = lengths;
+      reach += Math.max(Math.abs(x), Math.abs(y)) + blur * 3;
+    }
+  }
+  return reach;
+}
 /** Canvases for filter layers, one per nesting depth, reused across rasters. */
 const layerPool: (HTMLCanvasElement | OffscreenCanvas)[] = [];
 function layerCanvas(width: number, height: number, depth: number) {
@@ -1217,20 +1306,46 @@ function layerCanvas(width: number, height: number, depth: number) {
   return canvas;
 }
 /**
+ * Whether the canvas really applies `filter`. Testing for the property isn't enough: Safari has
+ * exposed it without applying it, so a filtered element drew unfiltered there. One pixel drawn
+ * through `invert(1)` and read back settles it, once per page.
+ */
+let filterWorks: boolean | undefined;
+function canvasFilters() {
+  if (filterWorks !== undefined) return filterWorks;
+  try {
+    const probe = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
+    probe.width = probe.height = 1;
+    const p = probe.getContext('2d', { willReadFrequently: true }) as PaintContext;
+    p.filter = 'invert(1)';
+    p.fillStyle = '#000';
+    p.fillRect(0, 0, 1, 1);
+    filterWorks = p.getImageData(0, 0, 1, 1).data[0] > 200;
+  } catch {
+    filterWorks = false;
+  }
+  return filterWorks;
+}
+/**
  * Draw a filtered layer onto its parent. Where the canvas has `filter`, it applies to the whole
  * layer as it's drawn, lengths scaled to the tile (canvas filters take device pixels). Where it
- * doesn't (WebKit), the CSS filter functions are applied to the layer's pixels: the color functions
+ * doesn't (WebKit, see `canvasFilters`), the CSS filter functions are applied to the layer's pixels: the color functions
  * as the Filter Effects color matrices, `blur` as three box blurs, `drop-shadow` as a canvas
  * shadow. Either way the glass sees the filtered element.
  */
-function composite(ctx: PaintContext, layer: HTMLCanvasElement | OffscreenCanvas, filter: string, scale: number) {
+function composite(
+  ctx: PaintContext,
+  layer: HTMLCanvasElement | OffscreenCanvas,
+  filter: string,
+  scale: number,
+  r: Rect,
+) {
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  // The types promise `filter` on every 2D context; WebKit's doesn't have it.
-  if (typeof (ctx as { filter?: unknown }).filter === 'string') {
+  if (canvasFilters()) {
     ctx.filter = filter.replace(/(-?[\d.]+)px/g, (_, n) => `${+n * scale}px`);
-    ctx.drawImage(layer, 0, 0);
-  } else ctx.drawImage(applyFilter(layer, filter, scale), 0, 0);
+    ctx.drawImage(layer, r.x, r.y, r.width, r.height, r.x, r.y, r.width, r.height);
+  } else ctx.drawImage(applyFilter(layer, filter, scale, r), 0, 0, r.width, r.height, r.x, r.y, r.width, r.height);
   ctx.restore();
 }
 
@@ -1376,14 +1491,15 @@ function gaussian(image: ImageData, sigma: number) {
     data[i + 2] = px[i + 2] * inverse;
   }
 }
-/** The layer with its CSS `filter` functions applied in order, for canvases without `filter`. */
-function applyFilter(layer: HTMLCanvasElement | OffscreenCanvas, filter: string, scale: number) {
-  const { width, height } = layer;
+/** A region of the layer, with its CSS `filter` functions applied in order, for canvases without `filter`. Returned at the work canvas's origin. */
+function applyFilter(layer: HTMLCanvasElement | OffscreenCanvas, filter: string, scale: number, r: Rect) {
+  // Only the element's region: reading pixels back is costly (from a GPU canvas especially).
+  const { width, height } = r;
   const work = layerCanvas(width, height, 32);
   const wctx = work.getContext('2d') as PaintContext;
   wctx.setTransform(1, 0, 0, 1, 0, 0);
   wctx.clearRect(0, 0, width, height);
-  wctx.drawImage(layer, 0, 0);
+  wctx.drawImage(layer, r.x, r.y, width, height, 0, 0, width, height);
   let image = wctx.getImageData(0, 0, width, height);
   let pending: Matrix | undefined;
   const flush = () => {

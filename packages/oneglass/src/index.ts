@@ -787,8 +787,11 @@ export function createGlassEngine({
             };
             videoFrame = source.requestVideoFrameCallback(tick);
           }
-          for (const name of ['timeupdate', 'seeked', 'loadeddata', 'resize'])
-            source.addEventListener(name, changed, { signal: events.signal });
+          // Frame callbacks cover playback; `timeupdate` only where they don't exist, or it repainted
+          // every lens over the video four extra times a second.
+          const names = ['seeked', 'loadeddata', 'resize'];
+          if (typeof source.requestVideoFrameCallback !== 'function') names.push('timeupdate');
+          for (const name of names) source.addEventListener(name, changed, { signal: events.signal });
         }
         function stop() {
           if (!sources.delete(source)) return;

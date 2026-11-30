@@ -828,20 +828,38 @@ export function fixedDocumentLens(
   window.addEventListener('touchstart', sampler.wake, passive);
   window.addEventListener('touchmove', sampler.wake, passive);
   window.addEventListener('keydown', sampler.wake, passive);
-  window.visualViewport?.addEventListener('scroll', placement, passive);
+  // A lens that follows its own element scroller draws nothing that depends on the page's scroll
+  // (WebKit fires visual viewport scroll events for ordinary page scrolls), so it only wakes; real
+  // visual viewport moves still reach it through the viewport check in `sample`. Re-placing it on
+  // every page-scroll frame redrew the showcase's phone tab bar on every frame, off screen too.
+  window.visualViewport?.addEventListener(
+    'scroll',
+    () => {
+      if (source.element) sampler.wake();
+      else placement();
+    },
+    passive,
+  );
   window.visualViewport?.addEventListener('resize', placement, passive);
   const scroller = source.element;
-  if (scroller)
-    // The page or an outer scroller carrying the element scroller moves its content under the lens.
+  if (scroller) {
+    // The page or an outer scroller carrying the element scroller moves its content under the lens,
+    // unless it carries the lens too (a tab bar and its screen in one frame, as in the showcase's
+    // phone demo): then nothing moves relative to the lens, and re-placing it redrew it on every
+    // frame of a page scroll, off screen as well.
+    const pinned = isViewportFixed(host);
     document.addEventListener(
       'scroll',
       (event) => {
         const target = event.target;
-        if (target === document || (target instanceof Element && target !== scroller && target.contains(scroller)))
-          placement();
+        const outer = target === document ? document.documentElement : target instanceof Element ? target : null;
+        if (!outer || outer === scroller || !outer.contains(scroller)) return;
+        if (outer.contains(host) && !pinned) return;
+        placement();
       },
       { ...passive, capture: true },
     );
+  }
   let frameCounts: FrameReport | undefined;
   output.measure(options.measureFrames);
   output.start(options.worker);
@@ -929,8 +947,9 @@ export function fixedDocumentLens(
       const now = performance.now();
       const all = now - liveAt > 500;
       if (all) liveAt = now;
-      for (let k = a; k <= b; k++)
-        if ((k >= c - 1 && k <= d + 1) || all) if (current.has(k)) current.set(k, STALE);
+      // Every frame, only the tiles the lens shows: a playing video beside a fixed bar otherwise
+      // repainted the bar's prefetched neighbor tile on every frame. The rest catch up twice a second.
+      for (let k = a; k <= b; k++) if ((k >= c && k <= d) || all) if (current.has(k)) current.set(k, STALE);
       schedulePump();
     },
   };

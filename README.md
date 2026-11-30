@@ -69,5 +69,6 @@ Scroll behavior on iOS can only be judged on a device. Check in the iOS Simulato
 ## Sources
 
 - Rida's iOS 26-style web demo, the visual and motion reference throughout, and his post on [bypassing iOS Safari's 60 fps limit](https://rida.dev/blog/bypassing-ios-safari-60-fps-limit).
-- Aave's [Building glass for the web](https://aave.com/design/building-glass-for-the-web), the origin of the first engine and two presets.
-- [simple-liquid-glass](https://github.com/lucaperullo/simple-liquid-glass), to review for performance techniques.
+- Aave's [Building glass for the web](https://aave.com/design/building-glass-for-the-web), for its lens principles, and the namesake of two presets.
+- Sam Asante's [liquid-glass](https://github.com/samasante/liquid-glass), a derivation of Aave's lens principles into a lens over the live DOM.
+- Luca Perullo's [simple-liquid-glass](https://github.com/lucaperullo/simple-liquid-glass), whose benchmark tooling shaped ours ([review](docs/simple-liquid-glass-review.md)).
