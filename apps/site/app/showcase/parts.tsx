@@ -1,6 +1,6 @@
 'use client';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Glass, GlassMenu, GlassSlider, GlassSwitch, useGlassSource } from 'oneglass/react';
+import { Glass, GlassMenu, GlassSlider, GlassSwitch, GlassTabBar, useGlassSource } from 'oneglass/react';
 import { Art } from './art';
 import { Code } from './code';
 import { Section, Subhead } from './section';
@@ -49,21 +49,19 @@ export function Components() {
         />
         <Part
           name="GlassTabBar"
-          note="The bar at the bottom of this page. Press and slide across it; ink and accent come from CSS."
-          demo={
-            <div className="tabbar-pointer">
-              <span>It&apos;s right there</span>
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M12 4v15M6 13l6 6 6-6" />
-              </svg>
-            </div>
-          }
-          code={`<GlassTabBar
-  className="tabs" /* position: fixed */
-  items={[{ label: 'Home', icon: 'home' }, …]}
-  selected={tab}
-  onChange={setTab}
-/>`}
+          note="Press and slide across it, or scroll the screen beneath it. Fixed to the page, or, as here, to a scroll container beside it; ink and accent come from CSS."
+          demo={<PhoneTabs />}
+          code={`const screen = useRef<HTMLDivElement>(null);
+
+<div className="phone">
+  <div ref={screen} className="screen">…</div>
+  <GlassTabBar
+    scroller={screen} /* or position: fixed on the page */
+    items={[{ label: 'Home', icon: 'home' }, …]}
+    selected={tab}
+    onChange={setTab}
+  />
+</div>`}
         />
       </div>
       <p className="sc-note">
@@ -73,11 +71,14 @@ export function Components() {
       </p>
 
       <Subhead title="Canvas and video">
-        Glass reads canvas and video once they&apos;re registered, since their pixels change without the DOM noticing.
-        Video frames are followed on their own; for a canvas, call the function <code>useGlassSource</code> returns
-        after drawing.
+        Their pixels change without the DOM noticing, so register them with <code>useGlassSource</code>. A video is
+        then followed frame by frame on its own; a canvas tells the glass when you&apos;ve drawn. Same-origin (or
+        CORS-enabled) sources only, as for any canvas read.
       </Subhead>
-      <Live />
+      <div className="sources">
+        <VideoDemo />
+        <CanvasDemo />
+      </div>
     </Section>
   );
 }
@@ -105,6 +106,47 @@ function Part({
       <p>{note}</p>
       <Code>{code}</Code>
     </article>
+  );
+}
+
+const phoneTabs = [
+  { label: 'Home', icon: 'home' },
+  { label: 'Messages', icon: 'messages' },
+  { label: 'Alerts', icon: 'bell' },
+  { label: 'Profile', icon: 'person' },
+];
+const phoneRows: Record<string, string[]> = {
+  Home: ['Morning light', 'Harbor walk', 'Glass study', 'Night market', 'Tide pools', 'Rooftops', 'Field notes'],
+  Messages: ['Ana', 'Sam', 'Jules', 'Priya', 'Leo', 'Mina', 'Theo'],
+  Alerts: ['Build passed', 'New comment', 'Release ready', 'Deploy done', 'Review asked', 'Mentioned', 'Weekly digest'],
+  Profile: ['Account', 'Appearance', 'Notifications', 'Privacy', 'Storage', 'Help', 'About'],
+};
+
+/** A phone-sized screen that scrolls under its own tab bar: GlassTabBar beside an element scroller. */
+function PhoneTabs() {
+  const screen = useRef<HTMLDivElement>(null);
+  const [tab, setTab] = useState(0);
+  const label = phoneTabs[tab].label;
+  return (
+    <div className="phone">
+      <div ref={screen} className="phone-screen">
+        <b className="phone-title">{label}</b>
+        {phoneRows[label].map((row, i) => (
+          <div key={row} className="phone-row" style={{ ['--hue' as string]: (tab * 70 + i * 32) % 360 }}>
+            <span aria-hidden="true" />
+            {row}
+          </div>
+        ))}
+      </div>
+      <GlassTabBar
+        className="phone-tabs"
+        label="Demo tabs"
+        items={phoneTabs}
+        selected={tab}
+        onChange={setTab}
+        scroller={screen}
+      />
+    </div>
   );
 }
 
@@ -165,9 +207,71 @@ function Check() {
   );
 }
 
-function Live() {
+function VideoDemo() {
+  const video = useRef<HTMLVideoElement>(null);
+  // A video is followed frame by frame once registered: nothing else to call.
+  useGlassSource(video);
+  const [playing, setPlaying] = useState(false);
+  useEffect(() => {
+    const v = video.current!;
+    // Start only for visitors who haven't asked for reduced motion; the button plays it either way.
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) v.play().catch(() => {});
+  }, []);
+  return (
+    <figure className="source">
+      <div className="live live-video">
+        <video
+          ref={video}
+          src="/media/glass-loop.mp4"
+          poster="/media/glass-loop.jpg"
+          muted
+          loop
+          playsInline
+          onPlay={() => setPlaying(true)}
+          onPause={() => setPlaying(false)}
+          aria-label="A looping clip of moving color, stripes and the word Video"
+        />
+        <Glass
+          className="video-lens"
+          preset="magnifier"
+          material={{ bevel: 40, refraction: -20 }}
+          drag
+          tabIndex={0}
+          aria-label="Movable magnifier. Use the arrow keys to move it."
+        />
+        <Glass className="video-bar" preset="liquid">
+          <button
+            type="button"
+            onClick={() => (playing ? video.current?.pause() : video.current?.play())}
+            aria-label={playing ? 'Pause' : 'Play'}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              {playing ? <path d="M8 5.5v13M16 5.5v13" /> : <path d="M8 5.5v13l10.5-6.5z" />}
+            </svg>
+          </button>
+          <span>Glass over live video</span>
+        </Glass>
+      </div>
+      <figcaption>
+        <b>Video</b> Register it once; every frame reaches the glass. Drag the magnifier.
+      </figcaption>
+      <Code>{`const video = useRef<HTMLVideoElement>(null);
+useGlassSource(video); // follows every frame
+
+<div className="player">
+  <video ref={video} src="/clip.mp4" autoPlay muted loop playsInline />
+  <Glass preset="liquid" className="controls">…</Glass>
+</div>
+
+// Without React:
+scene.registerSource(videoElement);`}</Code>
+    </figure>
+  );
+}
+
+function CanvasDemo() {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const changed = useGlassSource(canvas);
+  const redraw = useGlassSource(canvas);
   useEffect(() => {
     const c = canvas.current!;
     const ctx = c.getContext('2d')!;
@@ -186,7 +290,7 @@ function Live() {
         ctx.arc(x, h / 2 + Math.sin(t / 700 + i) * h * 0.28, 40, 0, Math.PI * 2);
         ctx.fill();
       }
-      changed();
+      redraw();
     };
     const observer = new IntersectionObserver(([entry]) => (visible = entry.isIntersecting));
     observer.observe(c);
@@ -195,20 +299,32 @@ function Live() {
       cancelAnimationFrame(frame);
       observer.disconnect();
     };
-  }, [changed]);
+  }, [redraw]);
   return (
-    <div className="split">
+    <figure className="source">
       <div className="live">
         <canvas ref={canvas} width={1200} height={600} aria-label="Animated circles" />
-        <Glass className="live-lens" preset="magnifier" material={{ bevel: 44, refraction: -22 }} />
+        <Glass className="live-lens" preset="magnifier" material={{ bevel: 44, refraction: -22 }} drag />
       </div>
-      <Code>{`const canvas = useRef(null);
-const changed = useGlassSource(canvas);
+      <figcaption>
+        <b>Canvas</b> Call the returned function after each draw. Drag the lens.
+      </figcaption>
+      <Code>{`const canvas = useRef<HTMLCanvasElement>(null);
+const redraw = useGlassSource(canvas);
 
-function draw() {
-  paint(canvas.current.getContext('2d'));
-  changed(); // resample the canvas
-}`}</Code>
-    </div>
+useEffect(() => {
+  const ctx = canvas.current!.getContext('2d')!;
+  let frame = requestAnimationFrame(function draw(t) {
+    paint(ctx, t); // your drawing
+    redraw();      // the glass resamples the canvas
+    frame = requestAnimationFrame(draw);
+  });
+  return () => cancelAnimationFrame(frame);
+}, [redraw]);
+
+// Without React:
+const source = scene.registerSource(canvasElement);
+source.invalidate(); // after each draw`}</Code>
+    </figure>
   );
 }

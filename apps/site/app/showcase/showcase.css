@@ -1,6 +1,6 @@
 /* ------------------------------------------------------------------------------------------
  * Showcase. Light by default, dark under prefers-color-scheme, and either forced by
- * data-theme on .sc. `color-scheme` also drives the OneGlass controls' light-dark() colours.
+ * data-theme on .sc. `color-scheme` also drives the OneGlass controls' light-dark() colors.
  * ---------------------------------------------------------------------------------------- */
 .sc {
   color-scheme: light;
@@ -387,7 +387,7 @@ html:has(.sc[data-theme='dark']) {
 }
 .sc-facts {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 24px;
   margin: 40px 0 0;
   padding: 0;
@@ -945,8 +945,8 @@ html:has(.sc[data-theme='dark']) {
   font-size: 14px;
 }
 .check input,
-.lab-row input {
-  accent-color: var(--accent);
+.lab-slider {
+  width: 100%;
 }
 .lab-note {
   margin: 12px 0;
@@ -1248,10 +1248,36 @@ html:has(.sc[data-theme='dark']) {
   background: var(--surface);
   box-shadow:
     0 0 0 2px var(--accent),
-    18px 10px 0 0 #ff6a3d;
+    10px 14px 22px 2px rgb(255 106 61 / 0.85);
 }
 .see-conic {
   background: conic-gradient(from 90deg, #ff6a3d, #ffc53d, #30c85e, #4d7cff, #c084fc, #ff6a3d);
+}
+.see-transform {
+  display: grid;
+  place-items: center;
+  width: 58%;
+  height: 58px;
+  border-radius: 14px;
+  background: linear-gradient(120deg, #4d7cff, #c084fc);
+  color: #fff;
+  font:
+    700 24px / 1 Georgia,
+    serif;
+  transform: rotate(-12deg);
+}
+.see-image,
+.see-filter {
+  width: 64%;
+  height: 64px;
+  border-radius: 14px;
+}
+.see-image {
+  background: url('/media/glass-loop.jpg') center / cover;
+}
+.see-filter {
+  background: linear-gradient(90deg, #ff6a3d, #4d7cff);
+  filter: grayscale(1);
 }
 .see-glass {
   display: grid;
@@ -1395,4 +1421,200 @@ html:has(.sc[data-theme='dark']) {
   .sc-footer {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* ---- Bar settings: the navbar's and tab bar's glass ---- */
+.bar-settings-button {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+  color: var(--ink);
+  cursor: pointer;
+}
+.bar-settings-button svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.bar-settings {
+  position: fixed;
+  inset: 76px 16px auto auto;
+  width: min(320px, calc(100vw - 32px));
+  margin: 0;
+  padding: 16px 18px 18px;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 12px 48px rgb(0 0 0 / 0.16);
+}
+.bar-settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.bar-settings p {
+  margin: 2px 0 12px;
+  color: var(--ink-3);
+  font-size: 14px;
+}
+.bar-settings .segmented {
+  margin-bottom: 6px;
+}
+.bar-setting {
+  display: grid;
+  gap: 6px;
+  margin-top: 12px;
+  font-size: 14px;
+}
+.bar-setting span {
+  display: flex;
+  justify-content: space-between;
+  color: var(--ink-2);
+}
+.bar-setting output {
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+.bar-slider {
+  width: 100%;
+}
+
+/* ---- Canvas and video ---- */
+.sources {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+.source {
+  margin: 0;
+}
+.source figcaption {
+  margin: 12px 4px 0;
+  color: var(--ink-3);
+  font-size: 14px;
+}
+.source figcaption b {
+  margin-right: 6px;
+  color: var(--ink);
+}
+.source .code {
+  margin-top: 14px;
+}
+.live-video video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: #15171c;
+}
+.video-lens {
+  position: absolute;
+  left: 58%;
+  top: 14%;
+  width: 26%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+}
+.video-bar {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 52px;
+  padding: 0 8px;
+  border-radius: 999px;
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+}
+.video-bar button {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  color: inherit;
+  cursor: pointer;
+}
+.video-bar svg {
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+@media (max-width: 860px) {
+  .sources {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* ---- The tab bar demo: a phone screen that scrolls beneath its own bar ---- */
+.phone {
+  position: relative;
+  width: min(300px, 100%);
+  height: 360px;
+  margin: 0 auto;
+  border-radius: 38px;
+  overflow: hidden;
+  background: var(--surface);
+  box-shadow:
+    0 0 0 1px var(--line),
+    0 12px 40px rgb(0 0 0 / 0.12);
+}
+.phone-screen {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 22px 14px 96px;
+  scrollbar-width: none;
+}
+.phone-title {
+  display: block;
+  margin: 0 6px 12px;
+  font-size: 26px;
+  letter-spacing: -0.02em;
+}
+.phone-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 58px;
+  margin-bottom: 8px;
+  padding: 0 14px;
+  border-radius: 18px;
+  background: hsl(var(--hue) 85% 62% / 0.9);
+  color: #15171c;
+  font-weight: 600;
+}
+.phone-row span {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.55);
+}
+.phone-tabs {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 12px;
+  height: 66px;
+  color: var(--ink);
+  accent-color: var(--accent);
 }

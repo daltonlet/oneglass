@@ -150,7 +150,7 @@ def compare_body(evaluate,screenshot,region,expect_stripes=False,expect_optics=F
 
 
 def motion_probe(evaluate,screenshot):
-    # Encode document Y as a colour phase. Both readings come from a single real screenshot:
+    # Encode document Y as a color phase. Both readings come from a single real screenshot:
     # one inside the glass, one in the native body immediately below it.
     point=evaluate("""async ()=>{
       const c=document.createElement('canvas');c.width=1;c.height=Math.ceil(document.body.scrollHeight);

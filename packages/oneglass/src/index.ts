@@ -1,7 +1,7 @@
 import { Backend } from './backend';
 import { makeOptics } from './optics';
 import { fixedDocumentLens, isViewportFixed } from './fixed-document';
-import { geometry, isPageRoot, raster, readScene, type DisplayList } from './scene-reader';
+import { geometry, isPageRoot, onImageLoad, raster, readScene, type DisplayList, type Extent } from './scene-reader';
 import { onMediaChange, prefersReducedTransparency } from './host-style';
 import { lensMaterial, type MaterialChangeOptions } from './lens-material';
 import { chromeElastic } from './scroll-elastic';
@@ -34,17 +34,32 @@ export {
 export { createTabBar, tabIcons, type TabBarOptions, type TabBarUpdate, type TabItem } from './tab-bar';
 export {
   bindDrag,
-  bindMenu,
   bindSlider,
   bindSwitch,
   thumbHeld,
   thumbRest,
   type DragOptions,
   type GlassDrag,
-  type MenuOptions,
   type SwitchOptions,
   type ThumbOptions,
 } from './controls';
+export { bindMenu, type MenuOptions } from './menu';
+export {
+  anchorPopover,
+  popoverOpen,
+  popoverClose,
+  type AnchoredPopover,
+  type PopoverOptions,
+  type PopoverSide,
+} from './popover';
+export {
+  listNavigation,
+  pressDragSelect,
+  LIST_ITEMS,
+  type ListNavigation,
+  type ListNavigationOptions,
+  type PressDragOptions,
+} from './list-navigation';
 export type { ScrollSource } from './scroll-source';
 export { materialSpring, type MaterialChangeOptions, type MaterialTransition } from './lens-material';
 export {
@@ -59,13 +74,15 @@ export {
   switchLift,
   tabLift,
   scrollKeepalive,
+  springEasing,
   touchDisplayBoost,
   type DisplayBoostOptions,
+  type SpringEasing,
   type DeformSpec,
   type LiftSpec,
   type SpringSpec,
 } from './motion';
-import { opticalReach } from './material';
+import { opticalReach, resolveMaterial } from './material';
 import { scrollKeepalive as holdScrollKeepalive, touchDisplayBoost as holdDisplayBoost } from './motion';
 
 interface Stats {
@@ -166,6 +183,8 @@ export interface LensOptions {
  */
 export type LensState = 'pending' | 'live' | 'unavailable';
 export interface GlassScene {
+  /** What the scene reads and scrolls with: the document, or an element scroller. */
+  readonly root: SceneRoot;
   attachLens(element: HTMLElement, material?: GlassMaterial, options?: LensOptions): Lens;
   registerSource(element: SourceElement): { invalidate(): void; dispose(): void };
   invalidate(): void;
@@ -190,6 +209,36 @@ const ignored = (target: Node) =>
   (target instanceof Element ? target : target.parentElement)?.closest(
     '[data-glass-lens],[data-glass-exclude]',
   );
+/**
+ * The attribute and text records in a batch that left their attribute or text as they found it:
+ * the value before the batch's first change to it equals the value now. React 19 clears an
+ * input's `name` and sets it back, and sets `type` again, every time the input re-renders, and
+ * frameworks often write an attribute or text that hasn't changed. On the showcase those writes
+ * fully invalidated the scene about ten times per scroll through it, and each full invalidation
+ * repainted and uploaded every resident tile of the fixed bars (about 2 GB per round trip at the
+ * iPhone's layout, a hitch each time on the phone).
+ */
+function unchanged(records: MutationRecord[]): Set<MutationRecord> {
+  const before = new Map<Node, Map<string, string | null>>(),
+    same = new Set<MutationRecord>();
+  for (const record of records) {
+    if (record.type === 'childList') continue;
+    const key = record.attributeName ?? '#text';
+    let values = before.get(record.target);
+    if (!values) before.set(record.target, (values = new Map()));
+    if (!values.has(key)) values.set(key, record.oldValue);
+  }
+  for (const record of records) {
+    if (record.type === 'childList') continue;
+    const target = record.target,
+      now =
+        record.type === 'attributes'
+          ? (target as Element).getAttributeNS(record.attributeNamespace, record.attributeName!)
+          : target.nodeValue;
+    if (before.get(target)!.get(record.attributeName ?? '#text') === now) same.add(record);
+  }
+  return same;
+}
 /** Within one phase of a flowing frame, every lens shares one read of the viewport and scroll. */
 // When the current flowing frame started: time-based state (a rubber band's animation) is read at
 // this instant, so a lens's prepare and its later check agree on where it is.
@@ -205,6 +254,30 @@ const frameViewport = (): Rect => {
     viewportRect = viewport();
   }
   return viewportRect;
+};
+/**
+ * Elements a time-based animation is moving now (Web Animations, CSS animations and transitions;
+ * not scroll-driven or endless ones), read at most once per flowing frame.
+ */
+let animatedAt = -1,
+  animatedTargets: Element[] = [];
+const frameAnimated = (): Element[] => {
+  if (phasing && animatedAt === frame) return animatedTargets;
+  animatedAt = frame;
+  animatedTargets = [];
+  if (typeof document.getAnimations !== 'function') return animatedTargets;
+  for (const animation of document.getAnimations()) {
+    const effect = animation.effect;
+    if (
+      animation.playState === 'running' &&
+      animation.timeline === document.timeline &&
+      effect instanceof KeyframeEffect &&
+      effect.target &&
+      Number.isFinite(Number(effect.getComputedTiming().endTime))
+    )
+      animatedTargets.push(effect.target);
+  }
+  return animatedTargets;
 };
 const viewport = (): Rect => ({
   x: window.visualViewport?.offsetLeft ?? 0,
@@ -283,8 +356,8 @@ export interface GlassEngineOptions {
    */
   momentumAssist?: boolean;
   /**
-   * Honour the system's reduced-transparency setting (`prefers-reduced-transparency: reduce`):
-   * glass turns nearly opaque in the scheme's background colour, as on iOS.
+   * Honor the system's reduced-transparency setting (`prefers-reduced-transparency: reduce`):
+   * glass turns nearly opaque in the scheme's background color, as on iOS.
    * @default true
    */
   reducedTransparency?: boolean;
@@ -376,7 +449,7 @@ export function createGlassEngine({
   /**
    * One frame of every flowing lens, in phases, so layout is read in batches rather than between
    * one lens's canvas writes and the next lens's reads: every lens measures, reads and paints;
-   * then each renders in turn (the renderer serialises); then every lens checks its frame is
+   * then each renders in turn (the renderer serializes); then every lens checks its frame is
    * still current (reads); then every lens presents (writes). On the main-thread renderer each
    * frame is the shared canvas, so it is presented before the next render reuses it.
    */
@@ -450,6 +523,11 @@ export function createGlassEngine({
   onMediaChange(() => {
     for (const scene of scenes) scene.invalidate();
   }, engineEvents.signal);
+  // A CSS background image the reader asked for has arrived: paint it in.
+  const stopImages = onImageLoad(() => {
+    for (const scene of scenes) scene.invalidate();
+  });
+  engineEvents.signal.addEventListener('abort', stopImages);
   let shared: Backend | undefined;
   // Until when a flowing lens counts as in motion (300 ms after its last move).
   let motionUntil = -Infinity;
@@ -477,6 +555,51 @@ export function createGlassEngine({
       mover = null;
     }
     return mover;
+  }
+  /**
+   * Build the page-thread renderer while the page is idle, before a lens needs it: built in the
+   * first frame that moves a lens (a menu growing open, a drag starting), its context and shaders
+   * cost 58 ms in headless WebKit and about 200 ms in Chromium, and a menu's first opening showed
+   * no glass (the CSS fallback) until they were ready. One tiny draw makes the driver compile the
+   * lens and frost shaders too.
+   */
+  let warming = false;
+  function warmMover() {
+    if (warming || mover !== undefined) return;
+    warming = true;
+    const idle =
+      (window as Window & { requestIdleCallback?: (run: () => void, options?: { timeout: number }) => number })
+        .requestIdleCallback ?? ((run: () => void) => window.setTimeout(run, 300));
+    idle(
+      () => {
+        if (disposed) return;
+        const page = moverRenderer();
+        if (!page) return;
+        try {
+          // About a menu panel's size, so the drawing and frost buffers are allocated too.
+          const seed = document.createElement('canvas');
+          seed.width = 320;
+          seed.height = 400;
+          const box = { x: 20, y: 20, width: 264, height: 300 };
+          page.optics.draw(
+            {
+              id: -1,
+              revision: 0,
+              sheet: { x: 0, y: 0, width: 320, height: 400 },
+              lens: box,
+              clip: box,
+              scale: Math.min(window.devicePixelRatio || 1, 2),
+              material: { ...resolveMaterial({ preset: 'liquid' }, { dark: false }), blur: 2 },
+            },
+            seed,
+          );
+          page.optics.drop(-1);
+        } catch {
+          // Built again on first use.
+        }
+      },
+      { timeout: 2000 },
+    );
   }
   // Every viewport-fixed document lens has its own surface and resident tiles.
   const fixedLenses = new Set<ReturnType<typeof fixedDocumentLens>>();
@@ -526,6 +649,21 @@ export function createGlassEngine({
       }
       return geometryValue;
     };
+    /**
+     * Where each subtree paints, from the reads of the current content version (one map per kind
+     * of read): a later read skips subtrees outside its area. Started afresh when content changes.
+     */
+    let extentsVersion = -1;
+    const flowExtents = new Map<Element, Extent>(),
+      documentExtents = new Map<Element, Extent>();
+    const extents = (map: Map<Element, Extent>) => {
+      if (extentsVersion !== version) {
+        flowExtents.clear();
+        documentExtents.clear();
+        extentsVersion = version;
+      }
+      return map;
+    };
     // Fixed lenses share one document display list per content version.
     let documentCache: { version: number; area: Rect; list: DisplayList } | undefined;
     function documentList(area: Rect) {
@@ -545,7 +683,7 @@ export function createGlassEngine({
           })()
         : area;
       const started = performance.now();
-      const list = readScene(root, union, sources, { skipFixed: true, boxes });
+      const list = readScene(root, union, sources, { skipFixed: true, boxes, extents: extents(documentExtents) });
       counters.readMs += performance.now() - started;
       documentCache = { version, area: union, list };
       return { list, read: true };
@@ -582,7 +720,7 @@ export function createGlassEngine({
         height: Math.max(view.y + view.height, need.y + need.height) - y,
       };
       const started = performance.now();
-      const list = readScene(root, area, sources, { boxes });
+      const list = readScene(root, area, sources, { boxes, extents: extents(flowExtents) });
       counters.readMs += performance.now() - started;
       counters.sceneReads++;
       flowingCache = { version, area, list, x: world.x, y: world.y };
@@ -702,8 +840,10 @@ export function createGlassEngine({
     });
     resize.observe(element);
     const mutations = new MutationObserver((records) => {
+      const same = unchanged(records);
       const relevant = records.filter(
         (record) =>
+          !same.has(record) &&
           !ignored(record.target) &&
           (record.type !== 'childList' ||
             [...record.addedNodes, ...record.removedNodes].some((n) => !ignored(n))),
@@ -713,7 +853,14 @@ export function createGlassEngine({
       if (region) damage(region);
       else invalidate('mutation');
     });
-    mutations.observe(element, { subtree: true, attributes: true, childList: true, characterData: true });
+    mutations.observe(element, {
+      subtree: true,
+      attributes: true,
+      attributeOldValue: true,
+      childList: true,
+      characterData: true,
+      characterDataOldValue: true,
+    });
     function syncScroll(event: Event) {
       if (
         event.target === root ||
@@ -762,6 +909,7 @@ export function createGlassEngine({
     document.fonts?.addEventListener('loadingdone', () => invalidate('fonts'), { signal });
     element.addEventListener('load', () => invalidate('load'), { capture: true, signal });
     const scene: GlassScene = {
+      root,
       invalidate: () => invalidate('api'),
       registerSource(source) {
         if (dead || sources.has(source)) throw Error('Source unavailable or already registered');
@@ -779,8 +927,11 @@ export function createGlassEngine({
             };
             videoFrame = source.requestVideoFrameCallback(tick);
           }
-          for (const name of ['timeupdate', 'seeked', 'loadeddata', 'resize'])
-            source.addEventListener(name, changed, { signal: events.signal });
+          // Frame callbacks cover playback; `timeupdate` only where they don't exist, or it repainted
+          // every lens over the video four extra times a second.
+          const names = ['seeked', 'loadeddata', 'resize'];
+          if (typeof source.requestVideoFrameCallback !== 'function') names.push('timeupdate');
+          for (const name of names) source.addEventListener(name, changed, { signal: events.signal });
         }
         function stop() {
           if (!sources.delete(source)) return;
@@ -871,7 +1022,9 @@ export function createGlassEngine({
           readVersion = -1,
           texture = 0,
           last = '',
-          dirtyPixels = true;
+          dirtyPixels = true,
+          // The pending repaint is only for a live source (a video or canvas) changing under it.
+          liveOnly = false;
         let area: Rect | undefined,
           list: DisplayList | undefined,
           scale = 0,
@@ -932,8 +1085,20 @@ export function createGlassEngine({
             const r = canvas.getBoundingClientRect();
             b = { x: r.left, y: r.top, width: r.width, height: r.height };
             lens = { x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height };
+            // An animation on the lens or an ancestor (a popover growing open, a card sliding in)
+            // moves it without touching the DOM: measure it every frame, and keep frames coming,
+            // until the animation ends. (Starting one should change a style or class, as
+            // `anchorPopover` does, so the lens looks again.)
+            const animated = frameAnimated().some((target) => target.contains(host));
+            if (animated) {
+              motionUntil = Math.max(motionUntil, performance.now() + 100);
+              // In motion from its first frame, so it renders on the page thread in the frame that
+              // shows it: a menu's first opening otherwise waited on the worker for a few frames,
+              // showing no glass (or the CSS fallback), then the glass popped in.
+              movedAt = performance.now();
+            }
             if (pageScene) {
-              pinned = scrollsWithViewport(host);
+              pinned = animated || scrollsWithViewport(host);
               placed = pinned ? undefined : { version, lens };
             }
           }
@@ -1002,6 +1167,15 @@ export function createGlassEngine({
           const shifted = marginStale && !!paintedNeed && !equalRect(need, paintedNeed);
           // A list with fixed or sticky content painted it where the scroll position had it.
           const scrolled = !!list?.scrollSensitive && (paintedX !== world.x || paintedY !== world.y);
+          // A lens over a playing source repaints on every frame of it, so the wide margin (which only
+          // saves repaints when the lens moves) is pure cost: over the showcase's video it made each
+          // sheet about 2.5 times the area the lens samples, rasterized and uploaded 30 times a
+          // second. Such a repaint shrinks the sheet to the in-flow margin; moving widens it again.
+          if (dirtyPixels && liveOnly && !inMotion && !(moved || changed || shifted || scrolled)) {
+            const tight = expand(need, 16);
+            if (area && area.width * area.height > tight.width * tight.height * 1.2) area = tight;
+          }
+          liveOnly = false;
           if (moved || changed || shifted || scrolled) {
             // The sheet's margin saves repainting when the lens moves a little. An in-flow lens moves
             // only with layout, which repaints anyway, so it starts with a small margin (a fifth of
@@ -1168,12 +1342,14 @@ export function createGlassEngine({
             // The shared list holds every live source in view; repaint only if this sheet covers it.
             const box = list?.liveBoxes.get(source);
             if (box && area && intersects(box, area)) {
+              if (!dirtyPixels) liveOnly = true;
               dirtyPixels = true;
               wake();
             }
           },
         });
         frames.add(flow);
+        warmMover();
         invalidate('lens');
         return handle;
       },
@@ -1253,3 +1429,4 @@ export function createGlassEngine({
   };
 }
 export type GlassEngine = ReturnType<typeof createGlassEngine>;
+

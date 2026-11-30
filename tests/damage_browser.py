@@ -8,6 +8,15 @@ asserts that the glass over the counter changed, so a counter no lens sees can't
 Then the same for a scroller nested in the page: its scrolling is confined to its box. The fixed
 bar is checked with the scroller under it, and again after a scroll that brings tiles the bar
 deferred (damaged away from the lens, still settling) under it.
+
+Last, writes that leave the DOM as they found it cost nothing: React 19 clears an input's `name`
+and sets it back, and sets `type` again, on every render (on the showcase that fully invalidated
+the scene about ten times per scroll through it); a class or text set to what it was is the same.
+A real change in the same place is still seen.
+
+And re-reads while scrolling: the flowing glass reads the page again as lenses come into view,
+skipping subtrees whose extent (recorded by the last read of the same content) misses the area.
+After scrolling through the page, every on-screen panel must match a full repaint.
 """
 import argparse
 import hashlib
@@ -29,7 +38,7 @@ TICK = """async () => { const c = document.querySelector('.bench-clock');
   for (let i = 0; i < 15; i++) { c.textContent = '00:1' + (i % 10) + '.' + (i % 7); await new Promise(r => setTimeout(r, 60)); }
   await new Promise(r => setTimeout(r, 1200)); }"""
 FULL = "async () => { __bench.scene.invalidate(); await new Promise(r => setTimeout(r, 1800)); }"
-# A scroller of coloured, numbered rows in the field, under some of the panels.
+# A scroller of colored, numbered rows in the field, under some of the panels.
 NEST = """() => { const s = document.createElement('div'); s.id = 'nest';
   Object.assign(s.style, { position: 'absolute', zIndex: '1', left: '24px', right: '24px', top: '900px', height: '260px', overflow: 'auto', borderRadius: '18px', background: '#222' });
   for (let i = 0; i < 40; i++) { const r = document.createElement('div');
@@ -105,6 +114,44 @@ with sync_playwright() as playwright:
             stats = page.evaluate("__bench.engine.stats()")
             assert stats['nestedScrolls'] > 0 and not stats['invalidations'].get('nested-scroll'), stats['invalidations']
             page.close()
-            print(f'{name} damage passed: {len(full)} panels ({", ".join(changed)} over the counter) and the fixed bar match full repaints, also over a nested scroller')
+
+            # Re-reads that skip subtrees outside their area draw what a full read draws.
+            page = browser.new_page(viewport={'width': 440, 'height': 796}, device_scale_factor=3)
+            page.goto(f'{args.url}/playground/bench.html?n=48')
+            page.wait_for_function('window.__bench')
+            page.evaluate('__bench.ready()')
+            reads = page.evaluate("__bench.engine.stats().sceneReads")
+            page.evaluate("async () => { for (let i = 0; i < 60; i++) { scrollBy(0, 60); await new Promise(r => requestAnimationFrame(r)); } }")
+            page.wait_for_timeout(1200)
+            assert page.evaluate("__bench.engine.stats().sceneReads") > reads, 'scrolling never re-read the page'
+            scrolled = page.evaluate(PANELS)
+            page.evaluate(FULL)
+            assert scrolled and scrolled == page.evaluate(PANELS), 'panels painted from skipping re-reads differ from a full repaint'
+            page.close()
+
+            # Writes that change nothing: no damage, no invalidation, no scene read.
+            page = browser.new_page(viewport={'width': 440, 'height': 796}, device_scale_factor=3)
+            page.goto(f'{args.url}/playground/bench.html?n=12')
+            page.wait_for_function('window.__bench')
+            page.evaluate('__bench.ready()')
+            page.evaluate("""() => { const c = document.querySelector('.bench-clock'), i = document.createElement('input');
+              i.type = 'range'; i.name = 'level'; i.id = 'noop-input'; c.after(i); scrollBy(0, c.getBoundingClientRect().top - 24); }""")
+            page.wait_for_timeout(1200)
+            counts = """() => { const s = __bench.engine.stats();
+              return [Object.values(s.invalidations).reduce((a, b) => a + b, 0), s.damages, s.sceneReads]; }"""
+            start = page.evaluate(counts)
+            page.evaluate("""async () => { const i = document.getElementById('noop-input'), c = document.querySelector('.bench-clock');
+              for (let k = 0; k < 10; k++) {
+                i.name = ''; i.type = 'range'; i.name = 'level';
+                c.className = c.className; c.firstChild.nodeValue = c.firstChild.nodeValue;
+                await new Promise(r => setTimeout(r, 50)); } }""")
+            page.wait_for_timeout(600)
+            assert page.evaluate(counts) == start, f'no-op writes cost {start} -> {page.evaluate(counts)}'
+            page.evaluate("() => document.getElementById('noop-input').name = 'other'")
+            page.wait_for_timeout(600)
+            seen = page.evaluate(counts)
+            assert seen[0] > start[0] or seen[1] > start[1], 'a real attribute change went unseen'
+            page.close()
+            print(f'{name} damage passed: {len(full)} panels ({", ".join(changed)} over the counter) and the fixed bar match full repaints, also over a nested scroller; re-reads while scrolling match; no-op writes cost nothing')
         finally:
             browser.close()

@@ -114,7 +114,7 @@ def test_scene(page, worker):
         before=page.evaluate("fixture.engine.stats().discarded")
         page.evaluate("""() => {fixture.panel.scrollTop=270;window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})); releaseUpload();}""")
         page.wait_for_function("(n)=>fixture.engine.stats().discarded>n",arg=before)
-        # The new region, not the obsolete frame: the lens's centre column (inspection) matches
+        # The new region, not the obsolete frame: the lens's center column (inspection) matches
         # the page's own pixels beneath it, text included. (A single hard-coded pixel landed on a
         # line of text in the band, depending on timing.)
         page.wait_for_timeout(600)
@@ -207,7 +207,7 @@ with sync_playwright() as playwright:
                 expect(slider).to_have_value("12")
                 navigation=page.get_by_role("button",name="Sections")
                 navigation.click()
-                expect(page.get_by_role("navigation",name="Sections")).to_be_visible()
+                expect(page.get_by_role("menu",name="Sections")).to_be_visible()
                 page.keyboard.press("Escape")
                 expect(navigation).to_have_attribute("aria-expanded","false")
                 box=navigation.bounding_box()
@@ -215,7 +215,7 @@ with sync_playwright() as playwright:
                 page.mouse.down()
                 expect(navigation).to_have_attribute("aria-expanded","true")
                 page.mouse.up()
-                page.get_by_role("link",name="Scroll panel").click()
+                page.get_by_role("menuitem",name="Scroll panel").click()
                 expect(navigation).to_have_attribute("aria-expanded","false")
                 assert page.url.endswith("#panel")
             page.add_init_script("window.Worker=class {constructor(){throw Error('simulated disabled worker')}}")

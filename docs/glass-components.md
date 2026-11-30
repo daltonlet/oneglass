@@ -27,7 +27,7 @@ What Rida's demo and the repository's Aave port do for each control, and what th
 
 - **Lens:** grows to 1.5× while lifted, so it is taller than the bar. It magnifies 1.107×, with a 36 px bevel, falloff 8, a −11.5 px inward pull, and a 2.6 px fringe. This is the `magnifier` preset.
 - **What the lens refracts:** the lens refracts the rendered bar, not the page. Rida re-evaluates the bar's backdrop, frost, tone, selected pill, and glyphs at the displaced coordinate inside the same shader.
-- **Labels:** labels and icons are an RG coverage texture rasterised at 1.5× and mipmapped. R holds outline glyphs and G holds filled glyphs. Under the lens or pill the filled channel shows; elsewhere the outline does.
+- **Labels:** labels and icons are an RG coverage texture rasterized at 1.5× and mipmapped. R holds outline glyphs and G holds filled glyphs. Under the lens or pill the filled channel shows; elsewhere the outline does.
 
 **Needed here**
 - A *layered* lens: one lens that samples another glass surface plus a glyph layer instead of the page. Today each lens samples only the reconstructed page.
@@ -57,7 +57,7 @@ What Rida's demo and the repository's Aave port do for each control, and what th
 
 **Needed here**
 - Per-axis `magnify`; it is a single value now.
-- A material transition driven by lift: opaque thumb colour to clear glass, which interpolates two materials.
+- A material transition driven by lift: opaque thumb color to clear glass, which interpolates two materials.
 - The lift machine.
 - A scrollable controller.
 - For the Aave look:
@@ -68,7 +68,7 @@ What Rida's demo and the repository's Aave port do for each control, and what th
 ## Slider
 
 Rida's bundles contain no slider. The closest control is the non-interactive scroll tracker beside the contents button:
-- **Groove:** 6 tall, drawn in the shader. Fill and groove colours are per mode.
+- **Groove:** 6 tall, drawn in the shader. Fill and groove colors are per mode.
 - **Glass:** clear material by default (the `clear` preset: refraction 0.9375, aberration 0.22, no frost). An option crossfades it to the bar's milky material over ζ1 r0.45.
 
 The Aave port's slider thumb is a lens:
@@ -92,7 +92,7 @@ The Aave port's slider thumb is a lens:
   - `animator`, which drives any of these from animation frames.
 - **[material.ts](../packages/oneglass/src/material.ts):**
   - `magnifyY`, for magnification that differs per axis.
-  - `mixMaterial(from, to, t)`: numbers interpolate linearly and the tint colour interpolates in RGB.
+  - `mixMaterial(from, to, t)`: numbers interpolate linearly and the tint color interpolates in RGB.
 - **[controls.ts](../packages/oneglass/src/controls.ts):** `bindSwitch` and `bindSlider` take an optional `{ lens, rest, held, grow, lift }`.
   - On press the thumb lifts: switch lift springs, about 1.5× growth, and a stronger shadow through the `--lift` custom property.
   - As it lifts, it clears from `thumbRest` (opaque white) to `thumbHeld` (Rida's 1.18 × 1.30 magnifying lens with an inward rim pull).
@@ -104,7 +104,7 @@ The Aave port's slider thumb is a lens:
 - **Layered surface** ([optics.ts](../packages/oneglass/src/optics.ts)): a fixed lens with `overflow` renders its glass into a layer. A composite pass draws the platter and the RG glyph texture over it. Inside the lifted lens it re-evaluates all of that at refracted coordinates: magnification, inward rim pull, and dispersion. It switches to the filled glyphs and casts a soft shadow. Shared GLSL chunks (`roundedBox`, `applyTone`, `applyFinish`) keep the bar and the lens on one material model.
 - **Tab bar** ([tab-bar.ts](../packages/oneglass/src/tab-bar.ts)):
   - Geometry: Rida's 66-point bar, a 57-point platter, 1.102 platter-to-slot ratio, and 25-point icons over 10.5-point labels.
-  - Glyphs rasterised at 1.5× device scale.
+  - Glyphs rasterized at 1.5× device scale.
   - Springs: tap ζ0.8 r0.45, snap ζ1 r0.3, follow ζ0.75 r0.3.
   - The `tabLift` machine, with the lens growing to 1.5×, refraction ramping with bend = (grow − 1) / 0.41, and velocity squash.
   - The platter fades as the lens lifts; the lens rubber-bands past the end tabs.

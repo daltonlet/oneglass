@@ -18,7 +18,7 @@ uniform vec4 light;    // angle (radians), sheen, sheen depth, adaptive
 uniform vec4 lobes;    // glow, glow spread, rim line, rim line width
 uniform vec2 shade;    // inner shadow, inner shadow width
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
-// Signed distance to a rounded box centred at the origin, with its outward normal.
+// Signed distance to a rounded box centered at the origin, with its outward normal.
 float roundedBox(vec2 local, vec2 halfSize, float r, out vec2 n) {
   vec2 q = abs(local) - halfSize + r;
   n = (q.x > 0.0 && q.y > 0.0) ? normalize(q) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
@@ -130,10 +130,10 @@ uniform vec2 outputPixels, canvasSize, sheetSize, origin;
 uniform vec4 glyphRect;   // canvas-local x, y, width, height
 uniform vec3 outlineInk, filledInk;
 uniform float glyphOn;
-uniform vec4 pill;        // centre, half size
+uniform vec4 pill;        // center, half size
 uniform vec4 pillColor;   // rgb, opacity
 uniform float pillRadius;
-uniform vec4 lensBox;     // centre, half size
+uniform vec4 lensBox;     // center, half size
 uniform float lensPresence;
 uniform vec3 lensShadow;  // opacity, sigma, offset
 ${MATERIAL}
@@ -207,7 +207,7 @@ void main() {
 /*
  * Frost, after Rida's frost passes: resample the backdrop around the lens into a coarser grid
  * with 2 x 2 supersampling, then apply a separable Gaussian horizontally and vertically.
- * Averaging happens in linear light (pow gamma) so bright detail blooms instead of greying;
+ * Averaging happens in linear light (pow gamma) so bright detail blooms instead of graying;
  * each pass stores gamma-encoded values to keep 8-bit storage free of banding.
  */
 const frostSource = `#version 300 es
@@ -256,8 +256,8 @@ void main() {
 const MAX_TAPS = 32;
 
 /**
- * Normalized one-sided Gaussian weights, with neighbouring taps merged into single bilinear
- * fetches at their weighted centre so `n` taps cost about `n / 2` texture reads.
+ * Normalized one-sided Gaussian weights, with neighboring taps merged into single bilinear
+ * fetches at their weighted center so `n` taps cost about `n / 2` texture reads.
  */
 export function gaussianKernel(sigma: number) {
   const taps = Math.min(MAX_TAPS, Math.max(1, Math.ceil(sigma * 3)));

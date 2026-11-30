@@ -184,6 +184,11 @@ export function fixedDocumentLens(
   };
   host.setAttribute('data-glass-lens', '');
   host.setAttribute('data-glass', 'pending');
+  // The canvas sits at z-index -1 inside the host, so the host must contain it. A position: fixed
+  // host always does; one beside an element scroller (position: absolute in a frame) didn't, and
+  // the glass painted behind the frame's background, drawn but unseen.
+  const isolation = host.style.isolation;
+  host.style.isolation = 'isolate';
   // A material transition steps here, and the lens redraws with each step.
   const look = lensMaterial(host, initial, reduce, onScheme, () => {
     if (!alive) return;
@@ -210,7 +215,7 @@ export function fixedDocumentLens(
     // Cleared by the first fractional read: that browser reports sub-pixel scroll positions itself.
     wholePixelReads = true,
     direction = 1,
-    // The side prefetch favours. It follows `direction` only after a tile of travel, so the
+    // The side prefetch favors. It follows `direction` only after a tile of travel, so the
     // short reversals that bounce iOS toolbars don't repaint the ring from the other side.
     prefetch = 1,
     turnedAt = NaN,
@@ -241,7 +246,8 @@ export function fixedDocumentLens(
     listDamaged = false,
     // Regions changed since the list was read; tiles touching them read their own area afresh.
     patches: Rect[] = [],
-    // When content last changed in a region (`damage`), for deferring off-screen stale tiles.
+    // When content last changed in a region (`damage`) or a live source changed away from the lens,
+    // for deferring off-screen stale tiles.
     damagedAt = -Infinity,
     listAt = -Infinity;
   let owners: (number | undefined)[] = [];
@@ -249,8 +255,7 @@ export function fixedDocumentLens(
   const paintedTiles = new Set<number>();
   const current = new Map<number, number>();
   let pumpQueued = false,
-    pumpTimer = 0,
-    liveAt = 0;
+    pumpTimer = 0;
   // Presentation
   let shown = false,
     shownY = NaN;
@@ -611,7 +616,7 @@ export function fixedDocumentLens(
     const need = sourceWindow(v);
     const [a, b] = tileSpan(s, need.y, need.y + need.height);
     const spare = Math.max(0, s.slots - 1 - (b - a + 1));
-    // Still moving for a moment after the last change, so a stale streak doesn't recentre the ring.
+    // Still moving for a moment after the last change, so a stale streak doesn't recenter the ring.
     const moving = performance.now() - lastChange < 300;
     const forwardNow = prefetch >= 0 ? 1 : -1;
     // Within one scroll in one direction the look-ahead only grows; a window that shrank and grew
@@ -819,24 +824,52 @@ export function fixedDocumentLens(
   for (let el: HTMLElement | null = host; el; el = el.parentElement)
     position.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
   const passive = { signal: events.signal, passive: true };
-  window.addEventListener('wheel', sampler.wake, passive);
-  window.addEventListener('touchstart', sampler.wake, passive);
-  window.addEventListener('touchmove', sampler.wake, passive);
+  // A page lens wakes for any input that can scroll the page. A lens that follows its own element
+  // scroller wakes only for input over that scroller or itself: woken by every wheel and touch on
+  // the page, the showcase's phone tab bar ran a third sampler (two timers, two worker messages and
+  // a frame callback per display frame) through every page scroll, phase-locked to the same
+  // instants as the navbar's and tab bar's scroll reads, and the bars dropped frames on the iPhone.
+  const inputs: EventTarget[] = source.element ? [source.element, host] : [window];
+  for (const target of inputs)
+    for (const type of ['wheel', 'touchstart', 'touchmove']) target.addEventListener(type, sampler.wake, passive);
   window.addEventListener('keydown', sampler.wake, passive);
-  window.visualViewport?.addEventListener('scroll', placement, passive);
+  // WebKit fires visual viewport scroll events for ordinary page scrolls. A lens that follows its
+  // own element scroller draws nothing that depends on the page's scroll, so it wakes only when the
+  // visual viewport itself moved (pinch zoom, the keyboard); re-placing it on every page-scroll
+  // frame redrew the phone tab bar on every frame, off screen too.
+  let visualAt = '';
+  window.visualViewport?.addEventListener(
+    'scroll',
+    () => {
+      if (!source.element) return placement();
+      const vv = window.visualViewport!,
+        at = `${vv.offsetLeft},${vv.offsetTop},${vv.scale}`;
+      if (at === visualAt) return;
+      visualAt = at;
+      sampler.wake();
+    },
+    passive,
+  );
   window.visualViewport?.addEventListener('resize', placement, passive);
   const scroller = source.element;
-  if (scroller)
-    // The page or an outer scroller carrying the element scroller moves its content under the lens.
+  if (scroller) {
+    // The page or an outer scroller carrying the element scroller moves its content under the lens,
+    // unless it carries the lens too (a tab bar and its screen in one frame, as in the showcase's
+    // phone demo): then nothing moves relative to the lens, and re-placing it redrew it on every
+    // frame of a page scroll, off screen as well.
+    const pinned = isViewportFixed(host);
     document.addEventListener(
       'scroll',
       (event) => {
         const target = event.target;
-        if (target === document || (target instanceof Element && target !== scroller && target.contains(scroller)))
-          placement();
+        const outer = target === document ? document.documentElement : target instanceof Element ? target : null;
+        if (!outer || outer === scroller || !outer.contains(scroller)) return;
+        if (outer.contains(host) && !pinned) return;
+        placement();
       },
       { ...passive, capture: true },
     );
+  }
   let frameCounts: FrameReport | undefined;
   output.measure(options.measureFrames);
   output.start(options.worker);
@@ -893,6 +926,7 @@ export function fixedDocumentLens(
         alive = false;
         events.abort();
         look.dispose();
+        if (host.style.isolation === 'isolate') host.style.isolation = isolation;
         resize.disconnect();
         position.disconnect();
         sampler.dispose();
@@ -920,11 +954,17 @@ export function fixedDocumentLens(
       const need = sourceWindow(view);
       const [a, b] = tileSpan(strip, box.y, box.y + box.height);
       const [c, d] = tileSpan(strip, need.y, need.y + need.height);
-      const now = performance.now();
-      const all = now - liveAt > 500;
-      if (all) liveAt = now;
+      // Tiles the lens shows repaint on every change. Its prefetched tiles go stale too, but a
+      // playing source is damage that never settles, so like other damage away from the lens they
+      // wait until it stops or they come under the lens: a video in the prefetch ring had each bar
+      // repaint and upload its tiles twice a second, in bursts while the page scrolled past it.
+      let away = false;
       for (let k = a; k <= b; k++)
-        if ((k >= c - 1 && k <= d + 1) || all) if (current.has(k)) current.set(k, STALE);
+        if (current.has(k)) {
+          current.set(k, STALE);
+          if (k < c || k > d) away = true;
+        }
+      if (away) damagedAt = performance.now();
       schedulePump();
     },
   };

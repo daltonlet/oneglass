@@ -25,7 +25,7 @@ export function Hero({ onExplore }: { onExplore: () => void }) {
         </h1>
         <p className="sc-lede">
           A WebGL engine that rebuilds the page beneath each glass element and bends it through a lens: rolled rims,
-          frost, colour fringes and light. Fixed glass keeps pace with native scrolling, iOS momentum and rubber-banding
+          frost, color fringes and light. Fixed glass keeps pace with native scrolling, iOS momentum and rubber-banding
           included.
         </p>
         <div className="sc-hero-actions">
@@ -48,6 +48,9 @@ export function Hero({ onExplore }: { onExplore: () => void }) {
         </div>
         <ul className="sc-facts">
           <li>
+            <b>Every browser</b> The same refraction in Safari, Chrome and Firefox. No SVG filters.
+          </li>
+          <li>
             <b>Any framework</b> A plain TypeScript engine, with React bindings.
           </li>
           <li>
@@ -66,6 +69,9 @@ export function Hero({ onExplore }: { onExplore: () => void }) {
             className="sc-stage-lens"
             preset="clear"
             material={{ bevel: 40, refraction: -30, dispersion: 3.5, inspection }}
+            drag
+            tabIndex={0}
+            aria-label="Movable lens. Use the arrow keys to move it."
           />
           <Glass className="sc-stage-card" preset="liquid" material={{ bevel: 22, refraction: -18, inspection }}>
             <span className="sc-stage-chip">{'<Glass />'}</span>
@@ -87,7 +93,7 @@ export function Hero({ onExplore }: { onExplore: () => void }) {
         <figcaption aria-live="polite">
           {inspection
             ? 'Each lens now draws the page it rebuilt, without optics. It lines up with everything around it: that is your DOM, read and repainted.'
-            : 'Three lenses over ordinary HTML: a heading, gradients and stripes. Switch to “What it sees”.'}
+            : 'Three lenses over ordinary HTML: a heading, gradients and stripes. Drag the round one, or switch to “What it sees”.'}
         </figcaption>
       </figure>
     </section>

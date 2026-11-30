@@ -6,7 +6,7 @@ What OneGlass can take from [lucaperullo/simple-liquid-glass](https://github.com
 
 About 14,000 lines of source, with three generations of renderer side by side:
 
-- **5.x `<LiquidGlass>`.** Captures the page with vendored html-to-image (SVG `foreignObject` serialisation, then rasterised), or on desktop Chromium uses an SVG `backdrop-filter` with displacement maps, which samples the live page with no capture at all. `renderer="auto"` picks a strategy per panel and reports why (`getDiagnostics()`).
+- **5.x `<LiquidGlass>`.** Captures the page with vendored html-to-image (SVG `foreignObject` serialization, then rasterized), or on desktop Chromium uses an SVG `backdrop-filter` with displacement maps, which samples the live page with no capture at all. `renderer="auto"` picks a strategy per panel and reports why (`getDiagnostics()`).
 - **6.0 `/next`.** The page describes glass as data (layers of rounded shapes, materials as GLSL). A renderer in a worker draws it and runs the shapes' springs on its own clock. **It doesn't read the DOM:** the backdrop is a bitmap or video you supply (`layer.setBackdrop`, `streamBackdrop`).
 - **An engine API** for custom materials, layers with glass over glass (`slg_under`) and pluggable backdrop sources.
 
@@ -29,7 +29,7 @@ The core bets differ. Theirs is speed on a supplied backdrop. Ours is fidelity t
 
 In rough order of value for the effort.
 
-### 1. A multi-lens benchmark, before any optimisation
+### 1. A multi-lens benchmark, before any optimization
 
 **What they do.** One fixture (48 panels, 200 × 120, scrolling over a photograph) and the same numbers for every change: frame rate per browser, main-thread CPU, phone frame rate, and how many surfaces really refract.
 
@@ -43,15 +43,15 @@ In rough order of value for the effort.
 
 ### 3. One layout read per frame across lenses
 
-**What they do.** `frameRect` and `frameScroll` (`core/webgl/contextPool.ts`) memoise `getBoundingClientRect` and the scroll position for one synchronous frame, and the ticker runs every panel's reads before any panel's writes.
+**What they do.** `frameRect` and `frameScroll` (`core/webgl/contextPool.ts`) memoize `getBoundingClientRect` and the scroll position for one synchronous frame, and the ticker runs every panel's reads before any panel's writes.
 
-**For us.** The engine's `wake` loop awaits each flowing lens's `draw()` in turn. Each one reads `geometry(root)` and its canvas rect, then writes canvas size and visibility, so the next lens's read can force a fresh layout. Split `draw` into a measure phase, run for every lens first, and a render-and-present phase. Memoise `geometry(root)` per frame. This matters most on pages with many flowing lenses, like the showcase's preset grid.
+**For us.** The engine's `wake` loop awaits each flowing lens's `draw()` in turn. Each one reads `geometry(root)` and its canvas rect, then writes canvas size and visibility, so the next lens's read can force a fresh layout. Split `draw` into a measure phase, run for every lens first, and a render-and-present phase. Memoize `geometry(root)` per frame. This matters most on pages with many flowing lenses, like the showcase's preset grid.
 
 ### 4. Share the display list between flowing lenses
 
 **What they do.** Siblings over one backdrop share a capture and texture: "sample in place" through a region uniform instead of copying a crop per panel.
 
-**For us.** Fixed lenses already share one display list per content version (`documentList` in `index.ts`). Flowing lenses each call `readScene` for their own area and raster their own sheet, so twelve tiles over one backdrop mean twelve reads and twelve uploads after any DOM change. Give flowing lenses the same per-version shared list. A shared tile cache, so neighbouring lenses reuse raster work, is the larger step after that.
+**For us.** Fixed lenses already share one display list per content version (`documentList` in `index.ts`). Flowing lenses each call `readScene` for their own area and raster their own sheet, so twelve tiles over one backdrop mean twelve reads and twelve uploads after any DOM change. Give flowing lenses the same per-version shared list. A shared tile cache, so neighboring lenses reuse raster work, is the larger step after that.
 
 ### 5. Compositor-driven content for animated glass
 
@@ -76,7 +76,7 @@ In rough order of value for the effort.
 ## Not worth adopting
 
 - **Its scroll prediction.** OneGlass's sampler, assists and rubber-band handling are well ahead.
-- **`foreignObject` capture.** It gives full CSS fidelity but costs whole-subtree serialisation and has canvas-tainting and timing problems in WebKit. Our reader's lazy, tile-scoped painting fits the fixed-lens design.
+- **`foreignObject` capture.** It gives full CSS fidelity but costs whole-subtree serialization and has canvas-tainting and timing problems in WebKit. Our reader's lazy, tile-scoped painting fits the fixed-lens design.
 - **Precomputed displacement maps** (`displacementCache.ts`). Our optics are analytic in the shader.
 - **Uniform diffing.** Our shader takes seven `vec4` uniforms per draw; there's nothing to save.
 - **Context-loss handling.** We already handle `webglcontextlost` and `webglcontextrestored` in both backends.

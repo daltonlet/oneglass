@@ -16,7 +16,7 @@ const steps = [
   },
   {
     title: 'Refract',
-    body: 'A WebGL 2 shader bends the tiles through the lens: rim, frost, tone, colour fringe and light. In a worker where the browser allows.',
+    body: 'A WebGL 2 shader bends the tiles through the lens: rim, frost, tone, color fringe and light. In a worker where the browser allows.',
   },
 ];
 

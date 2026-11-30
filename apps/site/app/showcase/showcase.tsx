@@ -1,8 +1,9 @@
 'use client';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import Link from 'next/link';
 import type { PresetName } from 'oneglass';
 import { Glass, GlassTabBar, useGlassEngine } from 'oneglass/react';
+import { BarSettings, useBarGlass } from './bar-settings';
 import { Hero } from './hero';
 import { HowItWorks } from './how';
 import { MaterialLab } from './material-lab';
@@ -37,33 +38,21 @@ const sections = [
  */
 export function Showcase() {
   const { choice, choose, attribute } = useTheme();
-  const [section, setSection] = useState(0);
   const [labPreset, setLabPreset] = useState<PresetName>('clear');
-  const jumping = useRef(0);
-
-  // The tab bar follows the section in view; a tap scrolls to its section.
-  useEffect(() => {
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (performance.now() < jumping.current) return;
-        for (const entry of entries)
-          if (entry.isIntersecting) setSection(sections.findIndex((s) => s.id === entry.target.id));
-      },
-      { rootMargin: '-45% 0px -50% 0px' },
-    );
-    for (const s of sections) observer.observe(document.getElementById(s.id)!);
-    return () => observer.disconnect();
-  }, []);
+  // The navbar's and tab bar's glass, set from the navbar's settings panel.
+  const bars = useBarGlass();
+  // The section in view is the tab bar's state alone: held here, every section change re-rendered
+  // the whole page, sliders included.
+  const tabs = useRef<(index: number) => void>(null);
   const go = (index: number) => {
-    setSection(index);
-    jumping.current = performance.now() + 900;
+    tabs.current?.(index);
     document.getElementById(sections[index].id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
   const at = (id: string) => sections.findIndex((s) => s.id === id);
 
   return (
     <div className="sc" data-theme={attribute}>
-      <Glass as="header" className="sc-nav" preset="liquid">
+      <Glass as="header" className="sc-nav" preset={bars.preset} material={bars.material}>
         <Link href="/" className="sc-brand">
           <span className="sc-logo" aria-hidden="true" />
           OneGlass
@@ -75,6 +64,7 @@ export function Showcase() {
             </a>
           ))}
         </nav>
+        <BarSettings glass={bars.glass} onChange={bars.set} />
         <ThemeToggle choice={choice} onChange={choose} />
         <a className="sc-cta" href={DOCS}>
           Docs
@@ -110,14 +100,56 @@ export function Showcase() {
         <Footer />
       </main>
 
-      <GlassTabBar
-        className="sc-tabs"
-        label="Showcase sections"
-        items={sections.map(({ label, icon }) => ({ label, icon }))}
-        selected={section}
-        onChange={go}
-      />
+      <SectionTabs select={tabs} onChange={go} preset={bars.preset} material={bars.material} />
     </div>
+  );
+}
+
+const items = sections.map(({ label, icon }) => ({ label, icon }));
+
+/** The tab bar, following the section in view; a tap scrolls to its section. */
+function SectionTabs({
+  select,
+  onChange,
+  preset,
+  material,
+}: {
+  select: MutableRefObject<((index: number) => void) | null>;
+  onChange: (index: number) => void;
+  preset: ReturnType<typeof useBarGlass>['preset'];
+  material: ReturnType<typeof useBarGlass>['material'];
+}) {
+  const [section, setSection] = useState(0);
+  const jumping = useRef(0);
+  select.current = (index) => {
+    setSection(index);
+    // A jump's smooth scroll passes other sections; the bar stays on its target.
+    jumping.current = performance.now() + 900;
+  };
+  useEffect(() => {
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (performance.now() < jumping.current) return;
+        for (const entry of entries)
+          if (entry.isIntersecting) setSection(sections.findIndex((s) => s.id === entry.target.id));
+      },
+      { rootMargin: '-45% 0px -50% 0px' },
+    );
+    for (const s of sections) {
+      const section = document.getElementById(s.id);
+      if (section) observer.observe(section);
+    }
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <GlassTabBar
+      className="sc-tabs"
+      label="Showcase sections"
+      items={items}
+      selected={section}
+      onChange={onChange}
+      material={{ preset, ...material }}
+    />
   );
 }
 

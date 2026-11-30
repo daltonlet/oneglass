@@ -9,8 +9,9 @@
   </picture>
 </p>
 
-OneGlass reads the page beneath a glass element straight from the DOM, rebuilds it as texture tiles, and bends it through a WebGL 2 lens: a rolled rim, frost, colour fringes and light. Glass that stays put while the page scrolls, like navbars and tab bars, follows native scrolling on the display's own schedule, including iOS Safari's momentum, toolbar transitions and rubber-band overscroll.
+OneGlass reads the page beneath a glass element straight from the DOM, rebuilds it as texture tiles, and bends it through a WebGL 2 lens: a rolled rim, frost, color fringes and light. Glass that stays put while the page scrolls, like navbars and tab bars, follows native scrolling on the display's own schedule, including iOS Safari's momentum, toolbar transitions and rubber-band overscroll.
 
+- **Real refraction in every browser.** The same glass in Safari, Chrome and Firefox, on iOS first. It isn't an SVG filter in `backdrop-filter`, which only Chromium renders.
 - **Your real content.** Text, gradients, borders, corner radii and images come straight from the DOM. There is nothing to duplicate, screenshot or register.
 - **Any framework.** A plain TypeScript engine, with first-class React bindings. Server-rendered markup; glass after hydration.
 - **Keeps up.** Fixed glass samples the scroll position twice a frame and draws from resident tiles. On iOS it stays in step with ProMotion momentum.
@@ -105,7 +106,7 @@ Mark server-rendered glass with `data-glass="pending"` so the fallback styles it
 
 1. **Read.** For each lens, the engine walks the elements beneath it: text at the browser's own measured positions, backgrounds, gradients, borders, corner radii and images.
 2. **Paint.** It paints them into texture tiles, lazily, as each tile is first needed. A `MutationObserver` and resize observers keep them current; a change repaints only what it touched.
-3. **Refract.** A WebGL 2 shader draws the tiles through the lens: rim, frost, tone curve, tint, colour fringe and light. The canvas sits behind your element's children, so your content stays on top and interactive.
+3. **Refract.** A WebGL 2 shader draws the tiles through the lens: rim, frost, tone curve, tint, color fringe and light. The canvas sits behind your element's children, so your content stays on top and interactive.
 
 The engine picks one of two kinds of lens for each element:
 
@@ -147,7 +148,7 @@ Other presets read whatever is behind them, so they work on either. The tab bar 
   ```
 
   `Glass` renders `data-glass="pending"` in its server markup, so the fallback applies before any script runs.
-- **Reduced transparency.** When the system asks for it (`prefers-reduced-transparency: reduce`), glass turns nearly opaque in the scheme's background colour, as on iOS. The engine option `reducedTransparency: false` turns this off.
+- **Reduced transparency.** When the system asks for it (`prefers-reduced-transparency: reduce`), glass turns nearly opaque in the scheme's background color, as on iOS. The engine option `reducedTransparency: false` turns this off.
 - **Reduced motion.** Controls and the tab bar skip their lift and spring animations.
 - **Your markup stays yours.** Glass is drawn on a canvas behind the element's children (`aria-hidden`, `pointer-events: none`). Roles, focus and events are untouched.
 
@@ -164,7 +165,7 @@ Glass follows the page by default. For an app shell that scrolls an element inst
 .app-scroll { position: fixed; inset: 0; overflow-y: auto; overscroll-behavior: contain; }
 ```
 
-On iOS, Safari reports an element's scroll offset on more frames than the document's (about 103 against 77 positions a second on an iPhone 17 Pro Max), so fixed glass over it moves more smoothly. The trade-offs: Safari doesn't draw a full-screen fixed element beneath its floating toolbar, and doesn't minimise its toolbars while an element scrolls. Keep page scrolling unless your app is already an app shell.
+On iOS, Safari reports an element's scroll offset on more frames than the document's (about 103 against 77 positions a second on an iPhone 17 Pro Max), so fixed glass over it moves more smoothly. The trade-offs: Safari doesn't draw a full-screen fixed element beneath its floating toolbar, and doesn't minimize its toolbars while an element scrolls. Keep page scrolling unless your app is already an app shell.
 
 For a lens over one scroll panel, pass the panel's ref. The lens is fixed relative to the panel:
 
@@ -215,7 +216,7 @@ const [held, setHeld] = useState(false);
 </div>
 ```
 
-`drag` takes `bounds` (`'parent'`, a ref, or `null`), `momentum` (default `true`), `keyboard` (default `true`), `onMove(x, y)` and `onHold(held)`. The element moves with the CSS `translate` property, so its own `transform` is left alone; it gets `data-glass-drag="idle"` or `"held"`, and `controls.css` gives it a grab cursor. Moving it any other way works too: a transform, an animation, or layout. The engine notices the move.
+`drag` takes `bounds` (`'parent'`, a ref, or `null`), `momentum` (default `true`), `keyboard` (default `true`), `focusRing` (default `false`: no focus outline; turn it on where keyboard users need to see what they're moving), `onMove(x, y)` and `onHold(held)`. The element moves with the CSS `translate` property, so its own `transform` is left alone; it gets `data-glass-drag="idle"` or `"held"`, and `controls.css` gives it a grab cursor. Moving it any other way works too: a transform, an animation, or layout. The engine notices the move.
 
 Without React: `const drag = bindDrag(element, options)`, with `drag.set(x, y, animate?)`, `drag.x`, `drag.y`, `drag.held` and `drag.dispose()`.
 
@@ -238,7 +239,9 @@ import { GlassMenu, GlassSlider, GlassSwitch } from 'oneglass/react';
 />
 ```
 
-They work with forms and assistive technology: give a switch or slider a `name` and it submits with its form (the switch keeps a hidden checkbox in step and fires `input` and `change` on it), and both take `aria-describedby`. Menu items take an `icon` and can be `disabled`; disabled items are skipped by the arrow keys and by press-and-drag. A menu can be controlled with `open` and `onOpenChange`.
+They work with forms and assistive technology: give a switch or slider a `name` and it submits with its form (the switch keeps a hidden checkbox in step and fires `input` and `change` on it), and both take `aria-describedby`. The menu is a menu button (`role="menu"`, `menuitem`s): arrow keys, Home, End and typeahead move between items, and disabled ones are skipped by the keys and by press-and-drag. Items take an `icon` and can be `disabled`. A menu can be controlled with `open` and `onOpenChange`, and `side` (`below` or `above`) and `align` say where it prefers to open.
+
+The menu picks its side once, when it opens, and never flips while open. Over a scrolling page the browser carries it with its button, so scrolling with it open costs no script and redraws no glass.
 
 ```tsx
 <form action="/settings">
@@ -270,7 +273,15 @@ Restyle them with custom properties:
 | `--lg-highlight` | menu row highlight |
 | `--lg-menu-width` | `264px` |
 
-Without React, `bindSwitch`, `bindSlider` and `bindMenu` attach the same behaviour to your own markup. `bindSwitch` takes a `field` option (a checkbox, or a getter for one) for forms; `bindMenu` returns `set(open)` and an `open` getter, and skips items that are `disabled` or `aria-disabled="true"`.
+Without React, `bindSwitch`, `bindSlider` and `bindMenu` attach the same behavior to your own markup. `bindSwitch` takes a `field` option (a checkbox, or a getter for one) for forms; `bindMenu` returns `set(open)`, an `open` getter and the `side` it opened on, and skips items that are `disabled` or `aria-disabled="true"`.
+
+The menu is built from three primitives, exported for your own selects, listboxes and popovers:
+
+- `anchorPopover(anchor, surface, options)` puts a surface in the top layer beside an anchor. It chooses the side at open and keeps it, places the surface in page coordinates so it scrolls with the page on the compositor (fixed for an anchor in a fixed bar, followed in element scrollers), grows and shrinks it with spring-eased Web Animations, and dismisses on Escape, a press outside, or a tap outside on touch (a swipe still scrolls).
+- `listNavigation(list)` keeps one highlight (`data-active`) following the pointer and focus, with roving focus, arrows, Home, End and typeahead.
+- `pressDragSelect(trigger, options)` lets the user press, drag to an item and release to pick it, after a 0.16 s hold on touch.
+
+`springEasing(spring)` turns any spring into a CSS `linear()` easing and duration, for animations the compositor runs.
 
 ### Tab bar
 
@@ -304,7 +315,7 @@ const [tab, setTab] = useState(0);
 }
 ```
 
-Items, colours and materials update in place. Without React: `createTabBar(scene, element, options)` returns a bar with `select(index)`, `update(options)` and `dispose()`.
+Items, colors and materials update in place. Without React: `createTabBar(scene, element, options)` returns a bar with `select(index)`, `update(options)` and `dispose()`.
 
 ## React API
 
@@ -368,7 +379,7 @@ A scroll container for glass to follow ([guide](#scroll-containers)). Takes `as`
 | --- | --- |
 | `GlassSwitch` | `label` (accessible name), `checked` + `onChange` or `defaultChecked`, `name` and `value` (default `on`) for forms, `aria-describedby`, `id`, `className`, `disabled` |
 | `GlassSlider` | `label`, `value` + `onChange` or `defaultValue` (50), `min` (0), `max` (100), `step` (1), `name`, `aria-describedby`, `id`, `className` (sets the width; default 200 px), `disabled` |
-| `GlassMenu` | `label` (button content), `aria-label` (when `label` isn't text), `items: { label, href?, onSelect?, separator?, disabled?, icon? }[]`, `open` + `onOpenChange` or uncontrolled, `preset` (default `liquid`), `material`, `className` |
+| `GlassMenu` | `label` (button content), `aria-label` (when `label` isn't text), `items: { label, href?, onSelect?, separator?, disabled?, icon? }[]`, `open` + `onOpenChange` or uncontrolled, `preset` (default `liquid`), `material`, `side` (default `below`), `align` (default `auto`), `className` |
 
 The switch is a `role="switch"` button with a 10 px larger hit area. The slider is a native `input type="range"`. The menu panel opens in the browser's top layer (the `popover` attribute), so an `overflow: hidden` container can't clip it; arrow keys, Home and End move between items and Escape closes.
 
@@ -403,7 +414,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 | `worker` | `true` | Render in a worker through a transferred canvas when the browser supports it. |
 | `maxOutputScale` | `3` | Highest canvas pixels per CSS pixel for fixed lenses. `2` draws 44% of the pixels on a 3× phone, which suits frosted glass. |
 | `textureBudget` | 48 MB | Byte ceiling for each fixed lens's resident tiles. |
-| `reducedTransparency` | `true` | Honour `prefers-reduced-transparency`. |
+| `reducedTransparency` | `true` | Honor `prefers-reduced-transparency`. |
 | `scrollPrediction` | `true` | Extrapolate the sampled scroll offset for fixed lenses. |
 | `scrollLatency` | `0` | Milliseconds of predicted lead. Raise only after checking on the target device. |
 | `scrollKeepalive` | `true` | Keep iOS Safari delivering fresh scroll offsets during toolbar transitions. |
@@ -440,7 +451,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 
 ### Also exported
 
-`presets`, `presetNames`, `isPresetName`, `parameters` (every parameter's range, step and unit, for building your own controls), `resolveMaterial`, `mixMaterial`, `createTabBar`, `tabIcons`, `bindDrag`, `bindSwitch`, `bindSlider`, `bindMenu`, `thumbRest`, `thumbHeld`, and the motion primitives behind the controls: `Spring`, `liftMachine`, `deform`, `rubberBand`, `bounces` (whether an element allows a bounce on an axis: not under `overscroll-behavior: none`), `softLimit`, `animator`, `scrollKeepalive` and `touchDisplayBoost`.
+`presets`, `presetNames`, `isPresetName`, `parameters` (every parameter's range, step and unit, for building your own controls), `resolveMaterial`, `mixMaterial`, `createTabBar`, `tabIcons`, `bindDrag`, `bindSwitch`, `bindSlider`, `bindMenu`, `anchorPopover`, `listNavigation`, `pressDragSelect`, `thumbRest`, `thumbHeld`, and the motion primitives behind the controls: `Spring`, `liftMachine`, `deform`, `rubberBand`, `bounces` (whether an element allows a bounce on an axis: not under `overscroll-behavior: none`), `softLimit`, `animator`, `springEasing`, `scrollKeepalive` and `touchDisplayBoost`.
 
 ## Materials
 
@@ -458,7 +469,7 @@ Every field carries JSDoc with what it does, its default and its range, so your 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/presets-dark.jpg" />
-    <img alt="A grid of twelve tiles, each showing one preset as a glass pill over the same backdrop of type, colour and stripes." src="../../docs/images/presets-light.jpg" width="820" />
+    <img alt="A grid of twelve tiles, each showing one preset as a glass pill over the same backdrop of type, color and stripes." src="../../docs/images/presets-light.jpg" width="820" />
   </picture>
 </p>
 
@@ -503,9 +514,9 @@ Defaults apply where neither the preset nor your material sets a value. Ranges a
 | `lift` | 0 | −0.5 – 1 | Tone curve on luminance, keeping chroma: L′ = lift + gain·L − curve·L². |
 | `gain` | 1 | 0 – 2 | The tone curve's linear term. |
 | `curve` | 0 | −1 – 1 | The tone curve's squared term. |
-| `saturation` | 1.08 | 0 – 3 | Colour saturation; 1 leaves it unchanged. |
+| `saturation` | 1.08 | 0 – 3 | Color saturation; 1 leaves it unchanged. |
 | `tint` | 0.08 | 0 – 1 | Mix toward `tintColor` after the tone curve. |
-| `tintColor` | `#ffffff` | any CSS color | The tint's colour. |
+| `tintColor` | `#ffffff` | any CSS color | The tint's color. |
 | **Light** | | | |
 | `lightAngle` | 0° | −180 – 180 | Direction the light comes from, clockwise from the top. |
 | `specular` | 0.35 | 0 – 2 | Gleam of the rolled edge facing the light. |
@@ -531,17 +542,21 @@ Defaults apply where neither the preset nor your material sets a value. Ranges a
 The engine repaints the page from the DOM. It reads:
 
 - text, at the browser's own measured positions;
-- solid colours and linear, radial and repeating gradients, including layered patterns sized, positioned and repeated with `background-size`, `-position` and `-repeat`;
+- solid colors, and linear, radial and conic gradients (repeating ones too), including layered patterns sized, positioned and repeated with `background-size`, `-position` and `-repeat`;
+- background images from URLs, from the same origin or served with CORS, sized, positioned and repeated likewise;
 - borders and per-corner elliptical radii;
-- opacity;
+- box shadows, outer and inset, blurred and spread;
+- `::before` and `::after` that are absolutely positioned (underlines, overlays, badges, rules);
+- 2D transforms (`transform`, `translate`, `rotate`, `scale`): rotated, scaled and skewed content, nested or not;
+- opacity and `filter`: blur, drop shadow and the color functions;
 - `<img>` images from the same origin, or served with CORS;
 - `<video>` and `<canvas>` elements you register.
 
 It leaves out:
 
-- pseudo-elements (`::before`, `::after`): use a real element for decoration you want refracted;
-- box shadows, filters, `conic-gradient` and CSS transforms on the content behind the glass;
-- background images from URLs, and SVG images;
+- in-flow pseudo-elements and generated text (`content: "→"`): their boxes can't be measured;
+- 3D transforms, which draw at their on-screen bounding box;
+- SVG images, as `<img>` or CSS backgrounds;
 - other glass: lenses don't refract each other yet;
 - `position: fixed` elements, in the backdrop of a fixed lens;
 - anything under `data-glass-exclude`. Use it on content that changes constantly (a clock, a counter) so it doesn't trigger re-reads.
@@ -559,7 +574,7 @@ Turn on `inspection` to see exactly what a lens sampled.
 
 ## Browser support
 
-WebGL 2 is required for the glass; without it, lenses report `data-glass="unavailable"` and `fallback.css` takes over. Rendering moves to a worker where `OffscreenCanvas` and module workers are available, and runs on the main thread otherwise. Tested in Safari on iOS and macOS, and in Chrome on macOS.
+OneGlass draws the same glass in Safari, Chrome and Firefox: refraction comes from its own WebGL renderer, not from SVG filters in `backdrop-filter`, which only Chromium supports. WebGL 2 is required; without it, lenses report `data-glass="unavailable"` and `fallback.css` takes over. Rendering moves to a worker where `OffscreenCanvas` and module workers are available, and runs on the main thread otherwise. Tested in Safari on iOS and macOS, and in Chrome on macOS.
 
 The workers load as separate chunks in webpack (Next.js), Turbopack (Next.js 15.5 production builds) and Vite 6, all checked in Chromium and WebKit. TypeScript resolves `oneglass/react` under every `moduleResolution`, including the `node` setting Next.js writes into new projects.
 
@@ -577,4 +592,11 @@ The workers load as separate chunks in webpack (Next.js), Turbopack (Next.js 15.
 
 ## Credits
 
-OneGlass is modelled on Rida's iOS 26 web demo for its look and motion, and on his work on [bypassing iOS Safari's 60 fps limit](https://rida.dev/blog/bypassing-ios-safari-60-fps-limit). Two presets and the original port come from Aave's [Building glass for the web](https://aave.com/design/building-glass-for-the-web).
+OneGlass grew out of the work of people who showed what glass on the web could be. Thank you:
+
+- **Rida**, whose iOS 26-style web demo set the look and motion OneGlass is tuned against, and whose post on [bypassing iOS Safari's 60 fps limit](https://rida.dev/blog/bypassing-ios-safari-60-fps-limit) showed how to make it move at the display's full rate. OneGlass adapts both into an engine.
+- **Aave**, whose [Building glass for the web](https://aave.com/design/building-glass-for-the-web) laid out the lens principles so clearly. The `aaveSwitch` and `aaveDome` presets carry their name.
+- **Sam Asante**, whose [liquid-glass](https://github.com/samasante/liquid-glass) is a fantastic derivation of Aave's lens principles into a lens over the live DOM.
+- **Luca Perullo**, whose [simple-liquid-glass](https://github.com/lucaperullo/simple-liquid-glass) benchmark tooling set the bar for measuring glass honestly, and shaped how OneGlass measures itself.
+
+From there, OneGlass brings its own: a scene reader that rebuilds the DOM into texture tiles, a compositor that redraws only what changed, and fixed glass that samples the scroll position twice a frame to keep up with native scrolling, momentum and rubber-banding on every browser.

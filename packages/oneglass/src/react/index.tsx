@@ -297,7 +297,7 @@ export function useGlassDrag(host: RefObject<HTMLElement | null>, drag: boolean 
   const latest = useRef(options);
   latest.current = options;
   const enabled = !!drag;
-  const { bounds, momentum, keyboard } = options;
+  const { bounds, momentum, keyboard, focusRing } = options;
   useClientLayoutEffect(() => {
     const element = host.current;
     if (!enabled || !element) return;
@@ -305,11 +305,12 @@ export function useGlassDrag(host: RefObject<HTMLElement | null>, drag: boolean 
       bounds: bounds === undefined || bounds === null || bounds === 'parent' ? bounds : () => bounds.current,
       momentum,
       keyboard,
+      focusRing,
       onMove: (x, y) => latest.current.onMove?.(x, y),
       onHold: (held) => latest.current.onHold?.(held),
     });
     return () => binding.dispose();
-  }, [host, enabled, bounds, momentum, keyboard]);
+  }, [host, enabled, bounds, momentum, keyboard, focusRing]);
 }
 
 /** Where to hand an attached lens: a ref object, or a function called with it and with null. */
@@ -489,7 +490,7 @@ export interface GlassTabBarProps extends Omit<TabBarOptions, 'onChange' | 'sele
 }
 /**
  * A floating tab bar with a lens that lifts and follows the finger between tabs. Position it
- * with CSS (usually `position: fixed` along the bottom). Items, colours and materials update in
+ * with CSS (usually `position: fixed` along the bottom). Items, colors and materials update in
  * place; ink defaults to the bar's CSS `color` and the glass follows its `color-scheme`.
  */
 export function GlassTabBar({
@@ -567,7 +568,7 @@ export interface GlassSwitchProps {
 
 /**
  * An iOS 26 switch: a 64 × 28 track whose 37 × 24 thumb lifts into a magnifying glass lens while
- * held, squashes with speed, and can be dragged across. Needs `oneglass/controls.css`. Colours
+ * held, squashes with speed, and can be dragged across. Needs `oneglass/controls.css`. Colors
  * follow the page's `color-scheme`; override them with `--lg-switch-on`, `--lg-switch-off`.
  *
  * @example
@@ -673,7 +674,7 @@ export interface GlassSliderProps {
  * A slider with a 6 px groove, an accent fill and the switch's glass thumb, built on a native
  * `input type="range"` (so keyboard and assistive technology work as usual). Keyboard changes
  * glide; a held thumb lifts into a lens and follows the finger, rubber-banding past the ends.
- * Needs `oneglass/controls.css`. Override colours with `--lg-accent` and `--lg-slider-track`.
+ * Needs `oneglass/controls.css`. Override colors with `--lg-accent` and `--lg-slider-track`.
  *
  * @example
  * <GlassSlider label="Volume" value={volume} onChange={setVolume} />
@@ -711,6 +712,10 @@ export function GlassSlider({
   useClientLayoutEffect(() => {
     if (value !== undefined && input.current && input.current.valueAsNumber !== value) control.current?.set(value);
   }, [value]);
+  // The input's starting value, fixed at mount. React keeps a changing `defaultValue` in the value
+  // attribute, which moves an untouched range input by itself, so the effect above saw no change
+  // and the thumb stayed where it was.
+  const [initial] = useState(() => value ?? defaultValue);
   return (
     <span className={className ? `lg-slider ${className}` : 'lg-slider'}>
       <span className="lg-slider-track" />
@@ -728,7 +733,7 @@ export function GlassSlider({
         min={min}
         max={max}
         step={step}
-        defaultValue={value ?? defaultValue}
+        defaultValue={initial}
         disabled={disabled}
       />
     </span>
@@ -770,17 +775,25 @@ export interface GlassMenuProps {
   preset?: PresetName;
   /** Parameters over the preset, for both button and panel. */
   material?: GlassMaterial;
+  /**
+   * The side the panel opens on when it fits there; chosen once per opening, never flipped while
+   * open.
+   * @default 'below'
+   */
+  side?: 'below' | 'above';
+  /** Which edges of the button and panel line up. @default 'auto' (the panel opens inward) */
+  align?: 'start' | 'end' | 'center' | 'auto';
   className?: string;
 }
 
 /**
  * A glass button that opens a glass menu, after the iOS 26 contents menu: a 48 px capsule and a
  * 264 px panel (32 px corners, 42 px rows) that grows from the button. The panel opens in the
- * browser's top layer, so containers with `overflow: hidden` can't clip it, and stays beside
- * the button as the page scrolls.
+ * browser's top layer, so containers with `overflow: hidden` can't clip it, on a side chosen once
+ * when it opens, and the page carries it with the button as it scrolls (see `bindMenu`).
  *
  * Click to toggle, or press and drag to an item and release to pick it. Arrow keys, Home and End
- * move between items; Escape closes. Needs `oneglass/controls.css`.
+ * move between items, typing jumps to one; Escape closes. Needs `oneglass/controls.css`.
  *
  * @example
  * <GlassMenu label="Sort" items={[{ label: 'Newest', onSelect: () => sort('new') }, { label: 'Help', href: '/help' }]} />
@@ -793,24 +806,30 @@ export function GlassMenu({
   onOpenChange,
   preset = 'liquid',
   material,
+  side,
+  align,
   className,
 }: GlassMenuProps) {
   const id = useId(),
     button = useRef<HTMLButtonElement>(null),
-    panel = useRef<HTMLElement>(null),
+    panel = useRef<HTMLDivElement>(null),
     control = useRef<ReturnType<typeof bindMenu> | null>(null),
     change = useRef(onOpenChange),
     latest = useRef(items);
   change.current = onOpenChange;
   latest.current = items;
   useClientLayoutEffect(() => {
-    const bound = bindMenu(button.current!, panel.current!, { onOpenChange: (next) => change.current?.(next) });
+    const bound = bindMenu(button.current!, panel.current!, {
+      side,
+      align,
+      onOpenChange: (next) => change.current?.(next),
+    });
     control.current = bound;
     return () => {
       bound.dispose();
       control.current = null;
     };
-  }, []);
+  }, [side, align]);
   useClientLayoutEffect(() => {
     if (open !== undefined && control.current && control.current.open !== open) control.current.set(open);
   }, [open]);
@@ -821,7 +840,7 @@ export function GlassMenu({
         <Glass as="span" className="lg-menu-glass" preset={preset} material={{ radius: 24, ...material }} />
         <span data-glass-exclude>{label}</span>
       </button>
-      <nav id={id} className="lg-menu-panel" aria-label={name} ref={panel} hidden>
+      <div id={id} className="lg-menu-panel" role="menu" aria-label={name} ref={panel} hidden>
         <Glass as="span" className="lg-menu-glass" preset={preset} material={{ radius: 32, ...material }} />
         <div className="lg-menu-content" data-glass-exclude>
           {items.map((item, i) => (
@@ -852,7 +871,7 @@ export function GlassMenu({
             </Fragment>
           ))}
         </div>
-      </nav>
+      </div>
     </div>
   );
 }

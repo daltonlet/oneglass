@@ -80,10 +80,13 @@ with sync_playwright() as playwright:
             # A named switch keeps its form checkbox in step.
             page.wait_for_function("document.querySelector('input[name=notifications]').checked===false")
             page.get_by_role('button', name='Sort: Newest').click()
-            page.get_by_role('button', name='Oldest').click()
+            page.get_by_role('menuitem', name='Oldest').click()
             page.wait_for_selector('text=Sort: Oldest')
-            page.locator('.live').scroll_into_view_if_needed()
-            page.wait_for_function(LIVE_ALL, arg='.live-lens', timeout=10000)
+            # Canvas and video demos, and the tab bar beside the phone demo's scroller.
+            page.locator('.sources').scroll_into_view_if_needed()
+            page.wait_for_function(LIVE_ALL, arg='.live-lens, .video-lens, .video-bar', timeout=10000)
+            page.locator('.phone').scroll_into_view_if_needed()
+            page.wait_for_function(LIVE_ALL, arg='.phone-tabs', timeout=10000)
             # The visibility grid's lenses draw, and every lens host reports a state.
             page.locator('.see-grid').scroll_into_view_if_needed()
             page.wait_for_function(LIVE_ALL, arg='.see-lens', timeout=10000)

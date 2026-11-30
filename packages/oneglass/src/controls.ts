@@ -56,7 +56,7 @@ const smoothstep = (a: number, b: number, x: number) => {
 
 /**
  * Lift, squash, and material for a glass thumb. `place` positions it; the thumb is scaled about
- * its centre, so its layout box stays put.
+ * its center, so its layout box stays put.
  */
 function glassThumb(thumb: HTMLElement, options: ThumbOptions) {
   const rest = options.rest ?? thumbRest,
@@ -269,7 +269,7 @@ export function bindSlider(
   const events = new AbortController(),
     on = { signal: events.signal };
   const glass = glassThumb(thumb, options);
-  // The filled part of the track ends under the thumb's centre.
+  // The filled part of the track ends under the thumb's center.
   const root = input.parentElement;
   const fill = () => root?.style.setProperty('--lg-fill', `${(follow.value + thumb.offsetWidth / 2).toFixed(1)}px`);
   // Keyboard and programmatic changes glide (Rida's follow spring); a held thumb tracks the finger.
@@ -363,260 +363,6 @@ export function bindSlider(
     },
   };
 }
-/** Options for `bindMenu`. */
-export interface MenuOptions {
-  /** Called when the menu opens or closes. */
-  onOpenChange?: (open: boolean) => void;
-  /** Called with the item a press-and-drag or a click picked, before its own click runs. */
-  onSelect?: (item: HTMLElement) => void;
-}
-
-// Rida's contents menu: a panel that grows from the button over ζ0.75 r0.35 and shrinks back over
-// ζ0.8 r0.49. The CSS transitions in controls.css approximate those springs.
-const OPEN_MS = 420,
-  CLOSE_MS = 300,
-  // Opening starts from a square this size centred on the button.
-  SEED = 18,
-  // Panel distance from the button and from the viewport edges.
-  GAP = 8,
-  VIEWPORT_INSET = 16;
-
-/**
- * A button that opens a panel of links or actions, after the iOS 26 contents menu. The panel is
- * shown in the browser's top layer (the `popover` attribute) so no container can clip it, placed
- * beside the button, and grown from the button's centre.
- *
- * Input: a click toggles it; press and hold (or press and drag) opens it, and releasing over an
- * item picks it. Arrow keys move between items, Home and End jump, Escape closes and returns
- * focus to the button, and a press outside closes it.
- *
- * Markup: a `button` and a panel element (any element; it gets `popover="manual"`) whose
- * `a[href]` and `button` descendants are the items. See `GlassMenu` for the React version.
- */
-export function bindMenu(button: HTMLButtonElement, panel: HTMLElement, options: MenuOptions = {}) {
-  const events = new AbortController(),
-    on = { signal: events.signal };
-  let opened = false,
-    held = false,
-    timer = 0,
-    hideTimer = 0,
-    pointer: number | null = null,
-    startX = 0,
-    startY = 0;
-  const popover = typeof panel.showPopover === 'function';
-  if (popover) panel.setAttribute('popover', 'manual');
-  button.setAttribute('aria-expanded', 'false');
-  if (panel.id) button.setAttribute('aria-controls', panel.id);
-  // Items: links and buttons, less disabled ones (`disabled`, or `aria-disabled="true"` on a link).
-  const ITEM = 'a[href]:not([aria-disabled="true"]),button:not([disabled]):not([aria-disabled="true"])';
-  const items = () => Array.from(panel.querySelectorAll<HTMLElement>(ITEM));
-
-  /** Place the panel beside the button, inside the viewport, and aim its growth at the button. */
-  function place() {
-    const b = button.getBoundingClientRect(),
-      width = panel.offsetWidth,
-      height = panel.offsetHeight;
-    const vw = document.documentElement.clientWidth,
-      vh = window.innerHeight;
-    // Align the edge nearer the middle of the screen with the button's, so the panel opens inward.
-    let left = b.left + b.width / 2 < vw / 2 ? b.left : b.right - width;
-    left = Math.max(VIEWPORT_INSET, Math.min(vw - VIEWPORT_INSET - width, left));
-    const below = b.bottom + GAP + height <= vh - VIEWPORT_INSET || b.top - GAP - height < VIEWPORT_INSET;
-    const top = below ? b.bottom + GAP : b.top - GAP - height;
-    panel.style.left = `${Math.round(left)}px`;
-    panel.style.top = `${Math.round(Math.max(VIEWPORT_INSET, top))}px`;
-    // The seed square, as clip-path insets from each side of the panel.
-    const cx = b.left + b.width / 2 - left,
-      cy = b.top + b.height / 2 - top;
-    const clamp = (v: number, max: number) => Math.max(0, Math.min(max, v));
-    panel.style.setProperty('--lg-seed-top', `${clamp(cy - SEED / 2, height)}px`);
-    panel.style.setProperty('--lg-seed-right', `${clamp(width - cx - SEED / 2, width)}px`);
-    panel.style.setProperty('--lg-seed-bottom', `${clamp(height - cy - SEED / 2, height)}px`);
-    panel.style.setProperty('--lg-seed-left', `${clamp(cx - SEED / 2, width)}px`);
-    panel.style.setProperty('--lg-origin', `${clamp(cx, width)}px ${clamp(cy, height)}px`);
-    panel.dataset.side = below ? 'below' : 'above';
-  }
-  function set(open: boolean, focus = false) {
-    if (opened === open) {
-      if (focus) (open ? items()[0] : button)?.focus();
-      return;
-    }
-    opened = open;
-    clearTimeout(hideTimer);
-    button.setAttribute('aria-expanded', String(open));
-    if (open) {
-      panel.hidden = false;
-      if (popover && !panel.matches(':popover-open')) panel.showPopover();
-      panel.dataset.state = 'closed';
-      place();
-      // Start from the seed, then grow on the next frame so the transition runs.
-      void panel.offsetWidth;
-      requestAnimationFrame(() => {
-        if (opened) panel.dataset.state = 'open';
-      });
-    } else {
-      panel.dataset.state = 'closed';
-      for (const item of items()) delete item.dataset.active;
-      hideTimer = window.setTimeout(
-        () => {
-          if (opened) return;
-          if (popover && panel.matches(':popover-open')) panel.hidePopover();
-          panel.hidden = true;
-        },
-        reducedMotion() ? 0 : CLOSE_MS,
-      );
-    }
-    if (focus) (open ? items()[0] : button)?.focus();
-    options.onOpenChange?.(open);
-  }
-  function cancel() {
-    clearTimeout(timer);
-    pointer = null;
-    delete button.dataset.pressed;
-  }
-  /** The item under a point, if it is in this panel. */
-  const itemAt = (x: number, y: number) => {
-    const hit = document.elementFromPoint(x, y)?.closest<HTMLElement>(ITEM);
-    return hit && panel.contains(hit) ? hit : null;
-  };
-
-  button.addEventListener(
-    'pointerdown',
-    (e) => {
-      if (!e.isPrimary || e.button !== 0) return;
-      pointer = e.pointerId;
-      startX = e.clientX;
-      startY = e.clientY;
-      held = false;
-      button.setPointerCapture(pointer);
-      button.dataset.pressed = 'true';
-      // Rida opens on a 0.16 s hold.
-      timer = window.setTimeout(() => {
-        held = true;
-        set(true);
-      }, 160);
-    },
-    on,
-  );
-  button.addEventListener(
-    'pointermove',
-    (e) => {
-      if (pointer !== e.pointerId) return;
-      if (!held && Math.hypot(e.clientX - startX, e.clientY - startY) > 7) {
-        held = true;
-        set(true);
-      }
-      if (!held) return;
-      // While dragging, highlight the item under the finger.
-      const hit = itemAt(e.clientX, e.clientY);
-      for (const item of items()) {
-        if (item === hit) item.dataset.active = 'true';
-        else delete item.dataset.active;
-      }
-    },
-    on,
-  );
-  button.addEventListener(
-    'pointerup',
-    (e) => {
-      if (pointer !== e.pointerId) return;
-      cancel();
-      if (!held) return;
-      const hit = itemAt(e.clientX, e.clientY);
-      if (hit) {
-        options.onSelect?.(hit);
-        hit.click();
-      }
-    },
-    on,
-  );
-  button.addEventListener(
-    'pointercancel',
-    () => {
-      cancel();
-      if (held) set(false);
-      held = false;
-    },
-    on,
-  );
-  button.addEventListener(
-    'click',
-    (e) => {
-      // A press that opened the menu by holding has already done its work.
-      if (held && e.detail) {
-        held = false;
-        return;
-      }
-      set(!opened, e.detail === 0);
-    },
-    on,
-  );
-  panel.addEventListener(
-    'click',
-    (e) => {
-      const item = (e.target as Element).closest<HTMLElement>('a,button');
-      if (!item) return;
-      if (e.isTrusted) options.onSelect?.(item);
-      set(false);
-    },
-    on,
-  );
-  document.addEventListener(
-    'pointerdown',
-    (e) => {
-      if (opened && !button.contains(e.target as Node) && !panel.contains(e.target as Node)) set(false);
-    },
-    on,
-  );
-  document.addEventListener(
-    'keydown',
-    (e) => {
-      if (!opened) return;
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        set(false, true);
-        return;
-      }
-      if (!panel.contains(document.activeElement) && button !== document.activeElement) return;
-      const list = items(),
-        index = list.indexOf(document.activeElement as HTMLElement);
-      const next =
-        e.key === 'ArrowDown'
-          ? (index + 1) % list.length
-          : e.key === 'ArrowUp'
-            ? (index - 1 + list.length) % list.length
-            : e.key === 'Home'
-              ? 0
-              : e.key === 'End'
-                ? list.length - 1
-                : -1;
-      if (next < 0) return;
-      e.preventDefault();
-      list[next]?.focus();
-    },
-    on,
-  );
-  // Keep the panel beside the button while the page scrolls or resizes.
-  const follow = () => opened && place();
-  window.addEventListener('resize', follow, on);
-  document.addEventListener('scroll', follow, { ...on, passive: true, capture: true });
-  panel.hidden = true;
-  panel.dataset.state = 'closed';
-  return {
-    /** Open or close; `focus` moves focus into the panel or back to the button. */
-    set,
-    get open() {
-      return opened;
-    },
-    dispose() {
-      cancel();
-      clearTimeout(hideTimer);
-      events.abort();
-      if (popover && panel.matches(':popover-open')) panel.hidePopover();
-    },
-  };
-}
-
 /** Options for `bindDrag`. */
 export interface DragOptions {
   /**
@@ -629,6 +375,13 @@ export interface DragOptions {
   momentum?: boolean;
   /** Arrow keys move a focused element 2 px, or 12 px with Shift. @default true */
   keyboard?: boolean;
+  /**
+   * Show the browser's focus outline when the element has keyboard focus. Off by default, since
+   * glass usually carries its own shape; turn it on where keyboard users need to see what they're
+   * moving. A pointer press never shows it.
+   * @default false
+   */
+  focusRing?: boolean;
   /** Called with the offset whenever it changes. */
   onMove?: (x: number, y: number) => void;
   /** Called when a pointer takes hold of the element and when it lets go. */
@@ -651,10 +404,51 @@ const SETTLE = { dampingRatio: 0.86, response: 0.36 },
 export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
   const events = new AbortController(),
     on = { signal: events.signal };
-  const { momentum = true, keyboard = true } = options;
-  const saved = { touchAction: element.style.touchAction, userSelect: element.style.userSelect };
+  const { momentum = true, keyboard = true, focusRing = false } = options;
+  const saved = {
+    touchAction: element.style.touchAction,
+    userSelect: element.style.userSelect,
+    webkitUserSelect: element.style.webkitUserSelect,
+  };
   element.style.touchAction = 'none';
-  element.style.userSelect = 'none';
+  element.style.userSelect = element.style.webkitUserSelect = 'none';
+  // No text callout on a long press (iOS).
+  const callout = element.style.getPropertyValue('-webkit-touch-callout');
+  element.style.setProperty('-webkit-touch-callout', 'none');
+  // No focus outline unless asked for (an inline style, so it's undone exactly on dispose).
+  const outline = element.style.outline;
+  if (!focusRing) element.style.outline = 'none';
+  // While a drag holds the pointer, nothing on the page can be selected (Safari still reads only the
+  // prefixed property). A selection drag otherwise highlighted text and autoscrolled the page.
+  const root = document.documentElement.style;
+  let pageSelect: [string, string] | undefined;
+  // Desktop Safari can still start a selection (and autoscroll the page, and the overflow boxes
+  // that hold fixed glass) during a drag, so the events that begin one are cancelled too.
+  const cancel = (e: Event) => e.preventDefault();
+  const holdSelection = (on: boolean) => {
+    if (on && !pageSelect) {
+      pageSelect = [root.userSelect, root.webkitUserSelect];
+      root.userSelect = root.webkitUserSelect = 'none';
+      getSelection()?.removeAllRanges();
+      document.addEventListener('selectstart', cancel, true);
+      document.addEventListener('dragstart', cancel, true);
+    } else if (!on && pageSelect) {
+      [root.userSelect, root.webkitUserSelect] = pageSelect;
+      pageSelect = undefined;
+      document.removeEventListener('selectstart', cancel, true);
+      document.removeEventListener('dragstart', cancel, true);
+    }
+  };
+  // The compatibility mousedown that follows a press would start a selection where pointerdown's
+  // cancel doesn't carry over.
+  element.addEventListener(
+    'mousedown',
+    (e) => {
+      if (e.button === 0 && !(e.target instanceof Element && e.target !== element && e.target.closest('a, button, input, select, textarea, label, [contenteditable]')))
+        e.preventDefault();
+    },
+    on,
+  );
   element.dataset.glassDrag = 'idle';
   const x = new Spring(0, SETTLE),
     y = new Spring(0, SETTLE);
@@ -751,6 +545,13 @@ export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
       )
         return;
       pointer = e.pointerId;
+      // A mouse press would start a text selection; take focus directly instead.
+      if (e.pointerType === 'mouse') {
+        e.preventDefault();
+        // Focus from a press isn't keyboard focus: no outline either way.
+        if (element.tabIndex >= 0) element.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
+      }
+      holdSelection(true);
       element.setPointerCapture(pointer);
       grabX = e.clientX - x.value;
       grabY = e.clientY - y.value;
@@ -779,7 +580,7 @@ export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
   );
   // `touch-action: none` alone isn't enough in Safari: set at runtime, it doesn't reach children
   // that were already styled, so a drag that starts on a label inside the element scrolled the
-  // page too. Cancelling the touch's moves while a drag holds it stops that.
+  // page too. Canceling the touch's moves while a drag holds it stops that.
   element.addEventListener(
     'touchmove',
     (e) => {
@@ -790,6 +591,7 @@ export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
   const release = (e: PointerEvent) => {
     if (pointer !== e.pointerId) return;
     pointer = null;
+    holdSelection(false);
     element.dataset.glassDrag = 'idle';
     options.onHold?.(false);
     // The release speed over the last 100 ms of movement, zero if the pointer had come to rest.
@@ -824,10 +626,11 @@ export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
       },
       on,
     );
-  // When the bounds change size, bring the element back inside them.
+  // When the bounds or the element change size, bring the element back inside them.
   const resize = new ResizeObserver(() => pointer === null && settle());
   const box = boundsElement();
   if (box) resize.observe(box);
+  resize.observe(element);
   return {
     /** The current offset. */
     get x() {
@@ -858,8 +661,12 @@ export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
       events.abort();
       resize.disconnect();
       drive.dispose();
+      holdSelection(false);
       element.style.touchAction = saved.touchAction;
       element.style.userSelect = saved.userSelect;
+      element.style.webkitUserSelect = saved.webkitUserSelect;
+      element.style.setProperty('-webkit-touch-callout', callout);
+      element.style.outline = outline;
       delete element.dataset.glassDrag;
     },
   };
