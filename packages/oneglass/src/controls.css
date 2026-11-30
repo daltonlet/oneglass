@@ -1,7 +1,7 @@
 /*
  * OneGlass controls: switch, slider, menu and tab bar. Sizes follow Rida's iOS 26 controls.
  *
- * Colours use light-dark(), so they follow the page's `color-scheme` (set `color-scheme: light
+ * Colors use light-dark(), so they follow the page's `color-scheme` (set `color-scheme: light
  * dark` to follow the system). Each can be overridden with the custom property in its var().
  */
 .lg-foreground {
@@ -222,11 +222,10 @@
   text-overflow: ellipsis;
   outline: none;
   cursor: pointer;
-  transition: background-color 0.15s ease;
   -webkit-tap-highlight-color: transparent;
 }
-.lg-menu-item:hover,
-.lg-menu-item:focus-visible,
+/* One highlight, set by bindMenu: the item under the pointer or the focused one. It moves at once,
+   as in iOS, rather than cross-fading between rows. */
 .lg-menu-item[data-active] {
   background: var(--lg-highlight, light-dark(rgb(0 0 0 / 0.11), rgb(255 255 255 / 0.12)));
 }

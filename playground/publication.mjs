@@ -41,7 +41,7 @@ export function publication(studiesHref) {
   return `<section class="publication-intro">
       <p class="kicker"><span class="chip chip-coral">Field notes</span><span class="chip chip-sky">WebGL&nbsp;2</span><span class="chip chip-lime">Worker rendered</span></p>
       <h1>Light in <em>transit</em><span>.</span></h1>
-      <p class="lede">Scroll the page underneath the glass pill. Type, rules, and colour fields bend into its rim before they reach it. Use alignment view to compare the reconstructed page with the original.</p>
+      <p class="lede">Scroll the page underneath the glass pill. Type, rules, and color fields bend into its rim before they reach it. Use alignment view to compare the reconstructed page with the original.</p>
     </section>
     <section class="spectrum" aria-label="Spectrum field"><div class="spectrum-bars" aria-hidden="true"></div><h2>Every vertical edge bends at the rim.</h2></section>
     <section id="plates" aria-label="Registration plates">
@@ -61,7 +61,7 @@ const scene = engine.createScene({ root: document.body });
 scene.attachLens(navbar, { radius: 999, refraction: 20 });</code></pre>
       <p>Prediction extends the newest reading by the measured velocity over the presentation delay. It resets on reversal, eases out when the page settles, and never leads past either end of the document.</p>
     </section>
-    <section class="swatches" aria-label="Colour swatches">${swatchMarkup}</section>
+    <section class="swatches" aria-label="Color swatches">${swatchMarkup}</section>
     <section id="register" class="print-register"><h2>Type register</h2>${rows}</section>
     <footer><a href="${studiesHref}">Lens and control studies ↗</a><span>Glass studies · Document navbar</span></footer>`;
 }

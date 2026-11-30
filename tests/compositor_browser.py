@@ -114,7 +114,7 @@ def test_scene(page, worker):
         before=page.evaluate("fixture.engine.stats().discarded")
         page.evaluate("""() => {fixture.panel.scrollTop=270;window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})); releaseUpload();}""")
         page.wait_for_function("(n)=>fixture.engine.stats().discarded>n",arg=before)
-        # The new region, not the obsolete frame: the lens's centre column (inspection) matches
+        # The new region, not the obsolete frame: the lens's center column (inspection) matches
         # the page's own pixels beneath it, text included. (A single hard-coded pixel landed on a
         # line of text in the band, depending on timing.)
         page.wait_for_timeout(600)

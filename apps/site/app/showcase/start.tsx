@@ -87,7 +87,7 @@ export function GetStarted() {
 
       <Subhead title="What the glass can see">
         The engine repaints the page from the DOM, so it sees most of what CSS draws, but not all of it. Each tile below
-        has a magnifying lens over its right side: what is missing in the lens is missing from the glass.
+        has a magnifying lens over its right side (drag it around): what is missing in the lens is missing from the glass.
       </Subhead>
       <Visibility />
     </Section>
@@ -121,17 +121,35 @@ const seen: { label: string; ok: boolean; note: string; content: ReactNode }[] =
   },
   {
     label: '::before and ::after',
-    ok: false,
-    note: 'Use real elements for decoration.',
+    ok: true,
+    note: 'Absolutely positioned ones: underlines, overlays, badges.',
     content: <span className="see-pseudo">Glass</span>,
   },
   {
     label: 'Box shadows',
-    ok: false,
-    note: 'The box shows, its shadow doesn’t.',
+    ok: true,
+    note: 'Outer and inset, blurred and spread.',
     content: <span className="see-shadow" />,
   },
-  { label: 'Conic gradients', ok: false, note: 'Linear or radial ones work.', content: <span className="see-conic" /> },
+  { label: 'Conic gradients', ok: true, note: 'And repeating ones.', content: <span className="see-conic" /> },
+  {
+    label: 'Transforms',
+    ok: true,
+    note: '2D: rotate, scale, skew, nested. Not 3D.',
+    content: <span className="see-transform">Tilt</span>,
+  },
+  {
+    label: 'Background images',
+    ok: true,
+    note: 'Same-origin or CORS; sized and repeated.',
+    content: <span className="see-image" />,
+  },
+  {
+    label: 'Filters',
+    ok: true,
+    note: 'Blur, drop shadow and the color filters.',
+    content: <span className="see-filter" />,
+  },
   {
     label: 'Other glass',
     ok: false,
@@ -156,6 +174,7 @@ function Visibility() {
               className="see-lens"
               preset="clear"
               material={{ magnify: 1.15, bevel: 14, refraction: -8, dispersion: 0 }}
+              drag
             />
           </span>
           <span className={item.ok ? 'see-label see-yes' : 'see-label see-no'}>

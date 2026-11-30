@@ -64,7 +64,7 @@ uv run -q --with playwright==1.58.0 python tests/tabbar_browser.py --url 'http:/
 
 Run the tab bar suite again with `&scroller` added to the URL. The navbar suite compares glass and page pixels, checks the static optics, and exercises jumps, reloads and native smooth scrolling. In Safari, WebDriver screenshots don't capture a coherent compositor frame, so treat its motion figures as unreliable there ([details](docs/fixed-navbar-audit.md#measurements)).
 
-Scroll behaviour on iOS can only be judged on a device. Check in the iOS Simulator first, then on a phone with `?debug`.
+Scroll behavior on iOS can only be judged on a device. Check in the iOS Simulator first, then on a phone with `?debug`.
 
 ## Sources
 

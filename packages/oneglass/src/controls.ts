@@ -56,7 +56,7 @@ const smoothstep = (a: number, b: number, x: number) => {
 
 /**
  * Lift, squash, and material for a glass thumb. `place` positions it; the thumb is scaled about
- * its centre, so its layout box stays put.
+ * its center, so its layout box stays put.
  */
 function glassThumb(thumb: HTMLElement, options: ThumbOptions) {
   const rest = options.rest ?? thumbRest,
@@ -269,7 +269,7 @@ export function bindSlider(
   const events = new AbortController(),
     on = { signal: events.signal };
   const glass = glassThumb(thumb, options);
-  // The filled part of the track ends under the thumb's centre.
+  // The filled part of the track ends under the thumb's center.
   const root = input.parentElement;
   const fill = () => root?.style.setProperty('--lg-fill', `${(follow.value + thumb.offsetWidth / 2).toFixed(1)}px`);
   // Keyboard and programmatic changes glide (Rida's follow spring); a held thumb tracks the finger.
@@ -375,7 +375,7 @@ export interface MenuOptions {
 // ζ0.8 r0.49. The CSS transitions in controls.css approximate those springs.
 const OPEN_MS = 420,
   CLOSE_MS = 300,
-  // Opening starts from a square this size centred on the button.
+  // Opening starts from a square this size centered on the button.
   SEED = 18,
   // Panel distance from the button and from the viewport edges.
   GAP = 8,
@@ -384,7 +384,7 @@ const OPEN_MS = 420,
 /**
  * A button that opens a panel of links or actions, after the iOS 26 contents menu. The panel is
  * shown in the browser's top layer (the `popover` attribute) so no container can clip it, placed
- * beside the button, and grown from the button's centre.
+ * beside the button, and grown from the button's center.
  *
  * Input: a click toggles it; press and hold (or press and drag) opens it, and releasing over an
  * item picks it. Arrow keys move between items, Home and End jump, Escape closes and returns
@@ -479,6 +479,40 @@ export function bindMenu(button: HTMLButtonElement, panel: HTMLElement, options:
     const hit = document.elementFromPoint(x, y)?.closest<HTMLElement>(ITEM);
     return hit && panel.contains(hit) ? hit : null;
   };
+  /**
+   * One highlight, as in iOS: the item under the pointer, or the focused one. Separate `:hover` and
+   * focus highlights showed two items at once after a keyboard open, and cross-faded between rows
+   * as the pointer moved, which read as flicker.
+   */
+  const highlight = (item: HTMLElement | null) => {
+    for (const each of items()) {
+      if (each === item) each.dataset.active = 'true';
+      else delete each.dataset.active;
+    }
+  };
+  panel.addEventListener(
+    'pointermove',
+    (e) => {
+      if (e.pointerType === 'touch') return;
+      const item = itemAt(e.clientX, e.clientY);
+      // Over a separator or a disabled item, nothing is highlighted.
+      if (!item) return highlight(null);
+      if ('active' in item.dataset) return;
+      highlight(item);
+      // Keyboard navigation carries on from the highlighted item.
+      if (panel.contains(document.activeElement)) item.focus({ preventScroll: true });
+    },
+    on,
+  );
+  panel.addEventListener('pointerleave', () => highlight(null), on);
+  panel.addEventListener(
+    'focusin',
+    (e) => {
+      const item = (e.target as Element).closest?.<HTMLElement>(ITEM);
+      if (item && panel.contains(item)) highlight(item);
+    },
+    on,
+  );
 
   button.addEventListener(
     'pointerdown',
@@ -508,11 +542,7 @@ export function bindMenu(button: HTMLButtonElement, panel: HTMLElement, options:
       }
       if (!held) return;
       // While dragging, highlight the item under the finger.
-      const hit = itemAt(e.clientX, e.clientY);
-      for (const item of items()) {
-        if (item === hit) item.dataset.active = 'true';
-        else delete item.dataset.active;
-      }
+      highlight(itemAt(e.clientX, e.clientY));
     },
     on,
   );
@@ -779,7 +809,7 @@ export function bindDrag(element: HTMLElement, options: DragOptions = {}) {
   );
   // `touch-action: none` alone isn't enough in Safari: set at runtime, it doesn't reach children
   // that were already styled, so a drag that starts on a label inside the element scrolled the
-  // page too. Cancelling the touch's moves while a drag holds it stops that.
+  // page too. Canceling the touch's moves while a drag holds it stops that.
   element.addEventListener(
     'touchmove',
     (e) => {

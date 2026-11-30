@@ -175,7 +175,7 @@ async function run(): Promise<string> {
     requestAnimationFrame(frame);
   });
   const elapsed = (performance.now() - started) / 1000;
-  const travelled = travel;
+  const traveled = travel;
   clearInterval(mutator);
   observer?.disconnect();
   const after = engine.stats();
@@ -214,7 +214,7 @@ async function run(): Promise<string> {
         ]
       : []),
     `changes: full invalidations ${invalidated || 'none'} · damage regions ${delta.damages} · fixed strip plans ${delta.stripPlans}`,
-    `fixed ring: ${after.ringSlots} slots at ${after.ringScale}× (max texture ${after.maxTextureSize}) · tiles painted ${delta.tilesFirst} first, ${delta.tilesAgain} again · scrolled ${(travelled / 128).toFixed(0)} tile heights`,
+    `fixed ring: ${after.ringSlots} slots at ${after.ringScale}× (max texture ${after.maxTextureSize}) · tiles painted ${delta.tilesFirst} first, ${delta.tilesAgain} again · scrolled ${(traveled / 128).toFixed(0)} tile heights`,
     `prefetch flips ${delta.prefetchFlips} · last repeat paints:`,
     ...after.tileTrace.slice(-8).map((entry) => `  ${entry}`),
   ].join('\n');

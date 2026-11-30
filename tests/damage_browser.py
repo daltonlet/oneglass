@@ -29,7 +29,7 @@ TICK = """async () => { const c = document.querySelector('.bench-clock');
   for (let i = 0; i < 15; i++) { c.textContent = '00:1' + (i % 10) + '.' + (i % 7); await new Promise(r => setTimeout(r, 60)); }
   await new Promise(r => setTimeout(r, 1200)); }"""
 FULL = "async () => { __bench.scene.invalidate(); await new Promise(r => setTimeout(r, 1800)); }"
-# A scroller of coloured, numbered rows in the field, under some of the panels.
+# A scroller of colored, numbered rows in the field, under some of the panels.
 NEST = """() => { const s = document.createElement('div'); s.id = 'nest';
   Object.assign(s.style, { position: 'absolute', zIndex: '1', left: '24px', right: '24px', top: '900px', height: '260px', overflow: 'auto', borderRadius: '18px', background: '#222' });
   for (let i = 0; i < 40; i++) { const r = document.createElement('div');

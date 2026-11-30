@@ -77,7 +77,7 @@ export interface GlassMaterial {
    */
   magnifyY?: number;
   /**
-   * Colour fringe: how far red and blue separate along the rim at full refraction, in CSS px.
+   * Color fringe: how far red and blue separate along the rim at full refraction, in CSS px.
    * @default 0.9
    * @range 0–24
    */
@@ -93,7 +93,7 @@ export interface GlassMaterial {
    */
   blur?: number;
   /**
-   * Gamma the frost averages colours in. `2.2` blurs in linear light, as real frosted glass does;
+   * Gamma the frost averages colors in. `2.2` blurs in linear light, as real frosted glass does;
    * lower values keep dark detail, such as text, more visible.
    * @default 2.2
    * @range 0.5–3
@@ -122,19 +122,19 @@ export interface GlassMaterial {
    */
   curve?: number;
   /**
-   * Colour saturation of what is seen through the glass. `1` leaves it unchanged.
+   * Color saturation of what is seen through the glass. `1` leaves it unchanged.
    * @default 1.08
    * @range 0–3
    */
   saturation?: number;
   /**
-   * How far to mix toward `tintColor` after the tone curve. `0` is untinted, `1` is solid colour.
+   * How far to mix toward `tintColor` after the tone curve. `0` is untinted, `1` is solid color.
    * @default 0.08
    * @range 0–1
    */
   tint?: number;
   /**
-   * Colour to tint toward. Any CSS colour.
+   * Color to tint toward. Any CSS color.
    * @default '#ffffff'
    */
   tintColor?: string;
@@ -365,7 +365,7 @@ export function mixMaterial(from: GlassMaterial, to: GlassMaterial, t: number): 
 
 /**
  * A resolved material part way from `from` to `to`, for a lens's material transition. Every
- * parameter and the tint colour interpolate; `radius` and `inspection` take `to`'s at once (the
+ * parameter and the tint color interpolate; `radius` and `inspection` take `to`'s at once (the
  * shape follows the element, and a debug view shouldn't fade).
  */
 export function mixResolved(from: ResolvedMaterial, to: ResolvedMaterial, t: number): ResolvedMaterial {
@@ -403,7 +403,7 @@ export function normalize(material: GlassMaterial): ResolvedMaterial {
 /** The reach of the optics beyond the lens, for sizing the source window. */
 export function opticalReach(m: ResolvedMaterial, size?: { width: number; height: number }) {
   if (m.inspection) return 2;
-  // Minification looks further out from the lens centre.
+  // Minification looks further out from the lens center.
   const least = Math.min(m.magnify, m.magnifyY || m.magnify);
   const zoom = size && least < 1 ? ((1 / least - 1) * Math.max(size.width, size.height)) / 2 : 0;
   return Math.ceil(Math.abs(m.refraction) + m.dispersion + m.blur * 3 + zoom + 3);
@@ -455,14 +455,14 @@ export type PresetName =
  * | `crystal` | Thick cut crystal: deep fold, wide dispersion, corner glow. |
  */
 export const presets = {
-  /** Liquid: Rida's fit of iOS regular glass: inward rolled rim, frost σ10, milky tone (black → 151, white → 253). Becomes `liquidDark` where the color scheme is dark. */
+  /** Liquid: Rida's fit of iOS regular glass (inward rolled rim, milky tone: black → 151, white → 253) with a stronger rim and color fringe and light frost (σ1.5 to his σ10), so the refraction beneath reads. Becomes `liquidDark` where the color scheme is dark. */
   liquid: {
     label: 'Liquid',
     dark: 'liquidDark',
     description:
-      "Rida's fit of iOS regular glass: inward rolled rim, frost σ10, milky tone (black → 151, white → 253). Becomes Liquid · dark where the page's color-scheme is dark.",
+      "Rida's fit of iOS regular glass (inward rolled rim, milky tone: black → 151, white → 253) with a stronger rim and color fringe and light frost (σ1.5 to his σ10), so the refraction beneath reads. Becomes Liquid · dark where the page's color-scheme is dark.",
     material: {
-      refraction: -15, bevel: 15, curvature: 2.5, dispersion: 0, blur: 10, frostGamma: 1.4,
+      refraction: -36, bevel: 15, curvature: 2.5, dispersion: 3, blur: 1.5, frostGamma: 1.4,
       lift: 0.592, gain: 0.4, curve: 0, saturation: 0.9, tint: 0,
       lightAngle: 0, specular: 0.125, specularWidth: 1.2, specularPower: 3, glint: 1,
       sheen: 0.075, sheenDepth: 6, innerShadow: 0.02, innerShadowWidth: 10,
@@ -474,7 +474,7 @@ export const presets = {
     light: 'liquid',
     description: "Rida's dark-mode fit: L' = 0.157 + 0.85L − 0.34L², saturation 1.2, frost averaged in gamma 0.8.",
     material: {
-      refraction: -15, bevel: 15, curvature: 2.5, dispersion: 0, blur: 10, frostGamma: 0.8,
+      refraction: -36, bevel: 15, curvature: 2.5, dispersion: 3, blur: 1.5, frostGamma: 0.8,
       lift: 0.157, gain: 0.85, curve: 0.34, saturation: 1.2, tint: 0,
       lightAngle: 0, specular: 0.17, specularWidth: 1.2, specularPower: 3, glint: 1,
       sheen: 0.055, sheenDepth: 5.5, innerShadow: 0.02, innerShadowWidth: 10,
@@ -529,7 +529,7 @@ export const presets = {
     label: 'Studio',
     description: 'The original studio pill: content bends into the rim before it arrives, light frost and a white veil.',
     material: {
-      refraction: 20, bevel: 0, curvature: 2.2, dispersion: 1.4, blur: 3,
+      refraction: 20, bevel: 0, curvature: 2.2, dispersion: 1.4, blur: 2,
       lift: 0, gain: 1, saturation: 1.08, tint: 0.2, tintColor: '#ffffff',
       lightAngle: -24, specular: 0.37, specularWidth: 1.1, specularPower: 1, glint: 0.45, sheen: 0.06, sheenDepth: 30,
     },
@@ -539,18 +539,18 @@ export const presets = {
     label: 'Frosted',
     description: 'Heavy satin frost with a lifted, saturated body. Legible over any content.',
     material: {
-      refraction: -10, bevel: 20, curvature: 2, dispersion: 0.6, blur: 16,
+      refraction: -10, bevel: 20, curvature: 2, dispersion: 0.6, blur: 11,
       lift: 0.25, gain: 0.72, curve: 0, saturation: 1.35, tint: 0,
       lightAngle: 0, specular: 0.2, specularWidth: 2, specularPower: 2, glint: 0.8, sheen: 0.08, sheenDepth: 10,
       innerShadow: 0.04, innerShadowWidth: 12,
     },
   },
-  /** Smoked: Dark tinted glass for light text: deep tint, vivid colour, crisp rim highlight. */
+  /** Smoked: Dark tinted glass for light text: deep tint, vivid color, crisp rim highlight. */
   smoked: {
     label: 'Smoked',
-    description: 'Dark tinted glass for light text: deep tint, vivid colour, crisp rim highlight.',
+    description: 'Dark tinted glass for light text: deep tint, vivid color, crisp rim highlight.',
     material: {
-      refraction: -14, bevel: 18, curvature: 2.5, dispersion: 1.2, blur: 10, frostGamma: 1,
+      refraction: -14, bevel: 18, curvature: 2.5, dispersion: 1.2, blur: 7, frostGamma: 1,
       lift: 0, gain: 0.9, curve: 0.2, saturation: 1.4, tint: 0.55, tintColor: '#0b0f14',
       lightAngle: 0, specular: 0.3, specularWidth: 1.4, specularPower: 2.5, glint: 0.6, sheen: 0.04, sheenDepth: 6,
       rimLine: 0.12, rimLineWidth: 1,

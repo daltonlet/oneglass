@@ -1,7 +1,7 @@
 'use client';
 import { useMemo, useState } from 'react';
 import { parameters, presetNames, presets, type GlassMaterial, type ParameterSpec, type PresetName } from 'oneglass';
-import { Glass } from 'oneglass/react';
+import { Glass, GlassSlider } from 'oneglass/react';
 import { Art, type ArtKind } from './art';
 import { Code } from './code';
 
@@ -101,21 +101,22 @@ export function MaterialLab({ preset, onPreset }: { preset: PresetName; onPreset
               {parameters
                 .filter((p) => p.group === group)
                 .map((p) => (
-                  <label key={p.key} className="lab-row">
-                    <span>{p.label}</span>
-                    <input
-                      type="range"
+                  <div key={p.key} className="lab-row">
+                    <span aria-hidden="true">{p.label}</span>
+                    <GlassSlider
+                      label={p.label}
+                      className="lab-slider"
                       min={p.min}
                       max={p.max}
                       step={p.step}
                       value={value(p)}
-                      onChange={(e) => setOverrides((m) => ({ ...m, [p.key]: Number(e.target.value) }))}
+                      onChange={(next) => setOverrides((m) => ({ ...m, [p.key]: next }))}
                     />
                     <output>
                       {+value(p).toFixed(2)}
                       {p.unit === '°' ? '°' : ''}
                     </output>
-                  </label>
+                  </div>
                 ))}
             </details>
           ))}

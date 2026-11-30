@@ -3,7 +3,7 @@ import type { GlassEngine } from 'oneglass';
 /**
  * A frame meter that answers one question first: does the glass keep up with the page while it
  * scrolls? Every figure is a share of display refreshes that were on time, so higher is better
- * throughout, coloured green (95% and up), amber (85% and up), or red. "Last scroll" covers the
+ * throughout, colored green (95% and up), amber (85% and up), or red. "Last scroll" covers the
  * most recent gesture including its momentum; "Since reset" accumulates until Reset is pressed.
  *
  * Rows:

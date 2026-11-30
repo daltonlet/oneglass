@@ -419,7 +419,7 @@ export function touchDisplayBoost({
 /**
  * Scroll keepalive, after Rida's note on iOS Safari: while the toolbars resize the viewport,
  * WebKit delivers the page's scroll offset to the main thread only about ten times a second.
- * A scroll-driven animation on a property the compositor can't run (a background colour
+ * A scroll-driven animation on a property the compositor can't run (a background color
  * between two transparent values) makes WebKit service the scroll timeline on the main thread
  * every frame, which keeps the offset fresh. It paints nothing.
  *

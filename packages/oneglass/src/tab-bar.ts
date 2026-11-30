@@ -1,5 +1,6 @@
 import type { GlassScene, Lens } from './index';
 import { mixMaterial, normalize, parseColor, type GlassMaterial } from './material';
+import { isPageRoot } from './scene-reader';
 import {
   bounces,
   deform,
@@ -91,7 +92,7 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
     rest = mixMaterial(held, { ...held, refraction: 0, magnify: 1, magnifyY: 0, dispersion: 0, rimLine: 0 }, 1);
   }
   lensMaterials();
-  // Ink and platter colours: the options, else the bar's own CSS and color scheme.
+  // Ink and platter colors: the options, else the bar's own CSS and color scheme.
   let ink: [number, number, number] = [0, 0, 0],
     selectedInk = ink,
     pillColor: [number, number, number, number] = [0, 0, 0, 0.075];
@@ -145,7 +146,13 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
   scroller.append(track);
   host.append(scroller);
 
+  // A bar beside its scene's scroller (outside it, as an app shell's tab bar sits below its main
+  // scroller) stays put while the content scrolls, as a viewport-fixed bar does: it gets the fixed
+  // lens and its layered surface, also when the whole frame moves with the page.
+  const root = scene.root;
+  const beside = !isPageRoot(root) && !(root as HTMLElement).contains(host);
   const lens: Lens = scene.attachLens(host, barMaterial(), {
+    fixed: beside || undefined,
     overflow,
     onScheme() {
       readColors();
@@ -154,7 +161,9 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
     },
   });
   if (!lens.layers || !lens.glyphs)
-    console.warn('createTabBar: the host must be position: fixed (without a transformed ancestor) over a document scene.');
+    console.warn(
+      'createTabBar: the host must be position: fixed (without a transformed ancestor), or sit beside the element scroller its scene follows.',
+    );
   readColors();
 
   // Geometry in host-local CSS pixels.
@@ -477,7 +486,7 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
     },
     select: (i: number) => select(Math.max(0, Math.min(items.length - 1, i)), false),
     /**
-     * Change items, label, materials, colours or `onChange` in place. The selection is kept
+     * Change items, label, materials, colors or `onChange` in place. The selection is kept
      * (clamped to the new items). Only `overflow` needs a new bar.
      */
     update(next: TabBarUpdate) {

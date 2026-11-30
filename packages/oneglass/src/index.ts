@@ -1,7 +1,7 @@
 import { Backend } from './backend';
 import { makeOptics } from './optics';
 import { fixedDocumentLens, isViewportFixed } from './fixed-document';
-import { geometry, isPageRoot, raster, readScene, type DisplayList } from './scene-reader';
+import { geometry, isPageRoot, onImageLoad, raster, readScene, type DisplayList } from './scene-reader';
 import { onMediaChange, prefersReducedTransparency } from './host-style';
 import { lensMaterial, type MaterialChangeOptions } from './lens-material';
 import { chromeElastic } from './scroll-elastic';
@@ -166,6 +166,8 @@ export interface LensOptions {
  */
 export type LensState = 'pending' | 'live' | 'unavailable';
 export interface GlassScene {
+  /** What the scene reads and scrolls with: the document, or an element scroller. */
+  readonly root: SceneRoot;
   attachLens(element: HTMLElement, material?: GlassMaterial, options?: LensOptions): Lens;
   registerSource(element: SourceElement): { invalidate(): void; dispose(): void };
   invalidate(): void;
@@ -283,8 +285,8 @@ export interface GlassEngineOptions {
    */
   momentumAssist?: boolean;
   /**
-   * Honour the system's reduced-transparency setting (`prefers-reduced-transparency: reduce`):
-   * glass turns nearly opaque in the scheme's background colour, as on iOS.
+   * Honor the system's reduced-transparency setting (`prefers-reduced-transparency: reduce`):
+   * glass turns nearly opaque in the scheme's background color, as on iOS.
    * @default true
    */
   reducedTransparency?: boolean;
@@ -376,7 +378,7 @@ export function createGlassEngine({
   /**
    * One frame of every flowing lens, in phases, so layout is read in batches rather than between
    * one lens's canvas writes and the next lens's reads: every lens measures, reads and paints;
-   * then each renders in turn (the renderer serialises); then every lens checks its frame is
+   * then each renders in turn (the renderer serializes); then every lens checks its frame is
    * still current (reads); then every lens presents (writes). On the main-thread renderer each
    * frame is the shared canvas, so it is presented before the next render reuses it.
    */
@@ -450,6 +452,11 @@ export function createGlassEngine({
   onMediaChange(() => {
     for (const scene of scenes) scene.invalidate();
   }, engineEvents.signal);
+  // A CSS background image the reader asked for has arrived: paint it in.
+  const stopImages = onImageLoad(() => {
+    for (const scene of scenes) scene.invalidate();
+  });
+  engineEvents.signal.addEventListener('abort', stopImages);
   let shared: Backend | undefined;
   // Until when a flowing lens counts as in motion (300 ms after its last move).
   let motionUntil = -Infinity;
@@ -762,6 +769,7 @@ export function createGlassEngine({
     document.fonts?.addEventListener('loadingdone', () => invalidate('fonts'), { signal });
     element.addEventListener('load', () => invalidate('load'), { capture: true, signal });
     const scene: GlassScene = {
+      root,
       invalidate: () => invalidate('api'),
       registerSource(source) {
         if (dead || sources.has(source)) throw Error('Source unavailable or already registered');

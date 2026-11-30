@@ -12,7 +12,10 @@ export type Op =
   | { kind: 'draw'; top: number; bottom: number; paint: Painter }
   | { kind: 'text'; top: number; bottom: number; expand(): Op[]; ops?: Op[] }
   | { kind: 'push'; paint: Painter }
-  | { kind: 'pop' };
+  | { kind: 'pop' }
+  // A filtered element draws into a layer of its own, filtered as a whole when it's composited.
+  | { kind: 'layer'; filter: string }
+  | { kind: 'unlayer' };
 
 export interface DisplayList {
   ops: Op[];
@@ -77,6 +80,10 @@ function inset(corners: Corners | undefined, d: number): Corners | undefined {
 }
 function rounded(ctx: PaintContext, b: Rect, corners: Corners | undefined) {
   ctx.beginPath();
+  boxPath(ctx, b, corners);
+}
+/** Add a box to the current path, for shapes with holes. */
+function boxPath(ctx: PaintContext, b: Rect, corners: Corners | undefined) {
   if (corners) ctx.roundRect(b.x, b.y, b.width, b.height, corners);
   else ctx.rect(b.x, b.y, b.width, b.height);
 }
@@ -162,10 +169,10 @@ const channels = (color: string) => {
   return { rgb: `${m[1]}, ${m[2]}, ${m[3]}`, alpha };
 };
 /**
- * CSS interpolates gradients in premultiplied colour, so a fade to `transparent` (computed as
- * rgba(0, 0, 0, 0)) keeps its hue all the way out. Canvas gradients don't: they pass through grey.
- * Give each fully transparent stop its neighbours' colour at zero alpha, split in two where the
- * neighbours differ.
+ * CSS interpolates gradients in premultiplied color, so a fade to `transparent` (computed as
+ * rgba(0, 0, 0, 0)) keeps its hue all the way out. Canvas gradients don't: they pass through gray.
+ * Give each fully transparent stop its neighbors' color at zero alpha, split in two where the
+ * neighbors differ.
  */
 function clearStops(stops: Stop[]): Stop[] {
   const out: Stop[] = [];
@@ -333,6 +340,180 @@ function radialGradient(ctx: PaintContext, inner: string, b: Rect, repeating: bo
   ctx.restore();
 }
 // A tiled, axis-aligned hard stop with a transparent tail (a ruled pattern).
+
+/** A conic gradient: CSS starts at the top and turns clockwise; the canvas starts at the right. */
+function conicGradient(ctx: PaintContext, inner: string, b: Rect, repeating: boolean) {
+  if (!('createConicGradient' in ctx)) return;
+  const args = splitTop(inner);
+  let from = 0,
+    cx = b.x + b.width / 2,
+    cy = b.y + b.height / 2;
+  const head = args[0];
+  if (/^(from|at)\b/.test(head)) {
+    const turn = /from\s+(-?[\d.]+)(deg|turn|rad|grad)/.exec(head);
+    if (turn) from = angleTurns(+turn[1], turn[2]);
+    const at = /at\s+(.+)$/.exec(head);
+    if (at) {
+      const [x, y = 'center'] = at[1].trim().split(/\s+/);
+      cx = b.x + positionToken(x, b.width);
+      cy = b.y + positionToken(y, b.height);
+    }
+    args.shift();
+  }
+  // Angle stop positions in degrees, for the length parser (percentages are of the full turn).
+  const stops = parseStops(
+    args.map((arg) =>
+      arg.replace(/(-?[\d.]+)(deg|turn|rad|grad)\b/g, (_, n, unit) => `${angleTurns(+n, unit) * 360}px`),
+    ),
+    360,
+  );
+  if (!stops.length) return;
+  const gradient = ctx.createConicGradient(from * 2 * Math.PI - Math.PI / 2, cx, cy);
+  applyStops(gradient, stops, 360, repeating);
+  ctx.fillStyle = gradient;
+  ctx.fillRect(b.x, b.y, b.width, b.height);
+}
+function angleTurns(n: number, unit: string) {
+  return unit === 'deg' ? n / 360 : unit === 'rad' ? n / (2 * Math.PI) : unit === 'grad' ? n / 400 : n;
+}
+function positionToken(token: string, span: number) {
+  const words: Record<string, number> = { left: 0, top: 0, center: 0.5, right: 1, bottom: 1 };
+  return token in words ? words[token] * span : lengthPercentage(token, span);
+}
+
+/**
+ * An element's own 2D transform: the individual `translate`, `rotate` and `scale` properties, then
+ * `transform`, as CSS composes them. Null for none, or for a 3D transform (drawn untransformed).
+ */
+function ownTransform(s: CSSStyleDeclaration): DOMMatrix | null {
+  const parts = [s.translate, s.rotate, s.scale, s.transform];
+  if (parts.every((p) => !p || p === 'none')) return null;
+  let m = new DOMMatrix();
+  if (s.translate && s.translate !== 'none') {
+    const [x = 0, y = 0] = s.translate.split(/\s+/).map(parseFloat);
+    m = m.translate(x, y);
+  }
+  if (s.rotate && s.rotate !== 'none') {
+    const angle = /(-?[\d.]+)(deg|rad|turn|grad)\s*$/.exec(s.rotate);
+    // Only a rotation about z (the plain form) is 2D.
+    if (!angle || /^\s*(x|y)\b|^\s*-?[\d.]+\s+-?[\d.]+\s+-?[\d.]+\s/.test(s.rotate)) return null;
+    m = m.rotate(angleTurns(+angle[1], angle[2]) * 360);
+  }
+  if (s.scale && s.scale !== 'none') {
+    const [x = 1, y = x] = s.scale.split(/\s+/).map(parseFloat);
+    m = m.scale(x, y);
+  }
+  if (s.transform && s.transform !== 'none') {
+    const own = new DOMMatrix(s.transform);
+    if (!own.is2D) return null;
+    m = m.multiply(own);
+  }
+  return m.is2D ? m : null;
+}
+
+/** Box shadows, as `box-shadow` computes them: `color x y blur spread [inset]`. */
+interface Shadow {
+  inset: boolean;
+  x: number;
+  y: number;
+  blur: number;
+  spread: number;
+  color: string;
+}
+function parseShadows(value: string): Shadow[] {
+  if (!value || value === 'none') return [];
+  const shadows: Shadow[] = [];
+  for (const layer of splitTop(value)) {
+    const color = /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]*\)|#[0-9a-f]{3,8}\b/i.exec(layer)?.[0] ?? 'black';
+    const rest = layer.replace(color, ' ');
+    const [x = 0, y = 0, blur = 0, spread = 0] = (rest.match(/-?[\d.]+px/g) ?? []).map(parseFloat);
+    if (opaqueColor(color)) shadows.push({ inset: /\binset\b/.test(rest), x, y, blur, spread, color });
+  }
+  return shadows;
+}
+/** How far a box's outer shadows reach past it. */
+function shadowReach(shadows: Shadow[]) {
+  let reach = 0;
+  for (const s of shadows)
+    if (!s.inset) reach = Math.max(reach, Math.abs(s.x) + s.blur + s.spread, Math.abs(s.y) + s.blur + s.spread);
+  return reach;
+}
+const grow = (b: Rect, d: number): Rect => ({ x: b.x - d, y: b.y - d, width: b.width + 2 * d, height: b.height + 2 * d });
+const expandCorners = (corners: Corners | undefined, d: number) =>
+  corners?.map((c) => ({ x: Math.max(0, c.x + d), y: Math.max(0, c.y + d) }));
+// Shapes are drawn this far away and their shadows offset back, so only the shadow lands.
+const AWAY = 32768;
+/**
+ * Shadows as CSS draws them. Outer ones sit beneath the box and are clipped out of it (they don't
+ * show through a translucent background); inset ones fall inside the padding box. Canvas shadow
+ * blur and offsets ignore the transform, so they are scaled to the tile's pixels here.
+ */
+function shadowPainter(shadows: Shadow[], b: Rect, r: Corners | undefined, inset: boolean): Painter | undefined {
+  const layers = shadows.filter((s) => s.inset === inset);
+  if (!layers.length) return;
+  return (ctx) => {
+    const m = ctx.getTransform();
+    // CSS paints the first shadow on top.
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const s = layers[i];
+      ctx.save();
+      ctx.beginPath();
+      if (inset) rounded(ctx, b, r);
+      else {
+        ctx.rect(b.x - AWAY / 2, b.y - AWAY / 2, b.width + AWAY, b.height + AWAY);
+        boxPath(ctx, b, r);
+      }
+      ctx.clip('evenodd');
+      ctx.shadowColor = s.color;
+      ctx.shadowBlur = s.blur * Math.hypot(m.a, m.b);
+      ctx.shadowOffsetX = (s.x + AWAY) * m.a;
+      ctx.shadowOffsetY = s.y * m.d;
+      ctx.fillStyle = '#000';
+      ctx.beginPath();
+      const shape = (d: number) => ({ x: b.x - d - AWAY, y: b.y - d, width: b.width + 2 * d, height: b.height + 2 * d });
+      if (inset) {
+        // A frame around the box with the (shrunken) box as its hole: its shadow falls inward.
+        const big = Math.max(b.width, b.height) + s.blur * 2 + Math.abs(s.x) + Math.abs(s.y) + 64;
+        const outer = shape(big);
+        ctx.rect(outer.x, outer.y, outer.width, outer.height);
+        boxPath(ctx, shape(-s.spread), expandCorners(r, -s.spread));
+        ctx.fill('evenodd');
+      } else {
+        rounded(ctx, shape(s.spread), expandCorners(r, s.spread));
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  };
+}
+
+/** Background images by URL, loaded once per page; listeners hear when one becomes drawable. */
+const images = new Map<string, HTMLImageElement | null>();
+const imageListeners = new Set<() => void>();
+/** Call `listener` whenever a CSS background image the reader asked for finishes loading. */
+export function onImageLoad(listener: () => void) {
+  imageListeners.add(listener);
+  return () => void imageListeners.delete(listener);
+}
+function backgroundImage(url: string): HTMLImageElement | undefined {
+  // SVG images can taint the canvas in WebKit, as for <img>.
+  if (/\.svg(\?|#|$)/i.test(url) || url.startsWith('data:image/svg')) return;
+  let image = images.get(url);
+  if (image === undefined) {
+    image = new Image();
+    // Another origin's image is drawable only with CORS; without it, it fails to load and is left out.
+    if (!/^(data|blob):/.test(url) && new URL(url, location.href).origin !== location.origin)
+      image.crossOrigin = 'anonymous';
+    image.decoding = 'async';
+    const img = image;
+    img.onload = () => imageListeners.forEach((listener) => listener());
+    img.onerror = () => images.set(url, null);
+    img.src = url;
+    images.set(url, img);
+  }
+  return image && image.complete && image.naturalWidth ? image : undefined;
+}
+
 function stripeLayer(layer: string, size: number[] | undefined, b: Rect): Painter | undefined {
   const m =
     /^linear-gradient\((?:(to (?:right|bottom)|90deg|180deg),\s*)?(rgba?\([^)]*\)|#[\da-f]+)\s+([\d.]+)px,\s*(?:transparent|rgba\(0, 0, 0, 0\))\s+([\d.]+)px\)$/i.exec(
@@ -369,13 +550,32 @@ interface LayerTiling {
  * Where a gradient layer is drawn: `background-size`, `-position` and `-repeat` for layer `i`. A
  * gradient has no intrinsic size, so `auto`, `cover` and `contain` fill the box.
  */
-function layerTiling(style: CSSStyleDeclaration, i: number, b: Rect): LayerTiling {
+function layerTiling(
+  style: CSSStyleDeclaration,
+  i: number,
+  b: Rect,
+  intrinsic?: { width: number; height: number },
+): LayerTiling {
   const pick = (list: string[]) => list[i % list.length];
   const size = pick(splitTop(style.backgroundSize || 'auto')).split(/\s+/);
   const sized = (token: string | undefined, span: number) =>
     !token || token === 'auto' || token === 'cover' || token === 'contain' ? span : lengthPercentage(token, span);
-  const width = Math.max(0, sized(size[0], b.width)),
+  let width = Math.max(0, sized(size[0], b.width)),
     height = Math.max(0, sized(size[1], b.height));
+  // An image has a size of its own: `auto` keeps it (or its ratio), `cover` and `contain` scale it.
+  if (intrinsic && intrinsic.width > 0 && intrinsic.height > 0) {
+    const { width: iw, height: ih } = intrinsic;
+    if (size[0] === 'cover' || size[0] === 'contain') {
+      const scale = (size[0] === 'cover' ? Math.max : Math.min)(b.width / iw, b.height / ih);
+      width = iw * scale;
+      height = ih * scale;
+    } else {
+      const w = size[0] && size[0] !== 'auto' ? lengthPercentage(size[0], b.width) : undefined;
+      const h = size[1] && size[1] !== 'auto' ? lengthPercentage(size[1], b.height) : undefined;
+      width = w ?? (h !== undefined ? (h * iw) / ih : iw);
+      height = h ?? (w !== undefined ? (w * ih) / iw : ih);
+    }
+  }
   const x = lengthPercentage(pick(splitTop(style.backgroundPositionX || '0%')), b.width - width),
     y = lengthPercentage(pick(splitTop(style.backgroundPositionY || '0%')), b.height - height);
   const repeat = pick(splitTop(style.backgroundRepeat || 'repeat')).split(/\s+/);
@@ -422,11 +622,24 @@ function imagePainter(style: CSSStyleDeclaration, b: Rect): Painter | undefined 
       painters.push(stripe);
       return;
     }
-    const m = /^(repeating-)?(linear|radial)-gradient\(([\s\S]*)\)$/.exec(layer);
+    const url = /^url\((['"]?)(.*)\1\)$/.exec(layer)?.[2];
+    if (url) {
+      painters.push((ctx) => {
+        const image = backgroundImage(url);
+        if (!image) return;
+        const tiles = layerTiling(style, i, b, { width: image.naturalWidth, height: image.naturalHeight });
+        eachTile(tiles, b, (rect) => ctx.drawImage(image, rect.x, rect.y, rect.width, rect.height));
+      });
+      // Start loading now, so the image is likelier to be ready when the tile is painted.
+      backgroundImage(url);
+      return;
+    }
+    const m = /^(repeating-)?(linear|radial|conic)-gradient\(([\s\S]*)\)$/.exec(layer);
     if (!m) return;
     const [, repeating, type, inner] = m;
     const paint = (rect: Rect) => (ctx: PaintContext) => {
       if (type === 'linear') linearGradient(ctx, inner, rect, !!repeating);
+      else if (type === 'conic') conicGradient(ctx, inner, rect, !!repeating);
       else radialGradient(ctx, inner, rect, !!repeating);
     };
     painters.push((ctx) => {
@@ -513,11 +726,51 @@ export function readScene(
     width: b.width,
     height: b.height,
   });
-  const draw = (b: Rect, paint: Painter) =>
-    ops.push({ kind: 'draw', top: b.y, bottom: b.y + b.height, paint });
+  // How far paint inside the current filtered element can spread past its boxes (a blur's reach),
+  // so each op still lands in every tile it touches.
+  let spill = 0;
+  // `b` is where the paint goes, in the current frame; `cull` is where it lands on the page.
+  const draw = (b: Rect, paint: Painter, cull: Rect = b) =>
+    ops.push({ kind: 'draw', top: cull.y - spill, bottom: cull.y + cull.height + spill, paint });
+  /**
+   * Transforms. Inside a transformed element the reader draws in that element's untransformed
+   * layout space (its "frame") with the canvas transformed to match. The page reports only
+   * transformed bounding boxes, so each box is placed by its center: an affine map takes a box's
+   * center to its bounding box's center, and `offsetWidth`/`offsetHeight` give its own size.
+   */
+  let frame: DOMMatrix | null = null,
+    inverse: DOMMatrix | null = null;
+  const centerIn = (actual: Rect, f: DOMMatrix | null = inverse) => {
+    const x = actual.x + actual.width / 2,
+      y = actual.y + actual.height / 2;
+    if (!f) return { x, y };
+    const p = f.transformPoint(new DOMPoint(x, y));
+    return { x: p.x, y: p.y };
+  };
+  /** The page-space bounding box of a rect in the current frame. */
+  const onPage = (r: Rect): Rect => {
+    if (!frame) return r;
+    const xs: number[] = [],
+      ys: number[] = [];
+    for (const [x, y] of [
+      [r.x, r.y],
+      [r.x + r.width, r.y],
+      [r.x, r.y + r.height],
+      [r.x + r.width, r.y + r.height],
+    ]) {
+      const p = frame.transformPoint(new DOMPoint(x, y));
+      xs.push(p.x);
+      ys.push(p.y);
+    }
+    const x = Math.min(...xs),
+      y = Math.min(...ys);
+    return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
+  };
 
   function text(node: Text, style: CSSStyleDeclaration, block: Rect) {
     const value = node.data;
+    // The frame this text is drawn in, and the page-to-frame map that places its words.
+    const textFrame = inverse;
     if (!/\S/.test(value)) return;
     const size = parseFloat(style.fontSize) || 16;
     const font = [style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily].join(' ');
@@ -543,6 +796,30 @@ export function readScene(
       if (collapse) content = content.replace(/\s+/g, ' ');
       if (transform === 'uppercase') content = content.toUpperCase();
       else if (transform === 'lowercase') content = content.toLowerCase();
+      if (textFrame) {
+        // Transformed text: the word's box on the page is rotated or scaled, so place it by its
+        // center in the frame and draw it at its own font size and measured width.
+        const c = centerIn(b, textFrame);
+        out.push({
+          kind: 'draw',
+          top: b.y,
+          bottom: b.y + b.height,
+          paint: (ctx) => {
+            ctx.font = font;
+            ctx.fillStyle = fill;
+            if ('letterSpacing' in ctx) ctx.letterSpacing = spacing === 'normal' ? '0px' : spacing;
+            const metrics = ctx.measureText(content);
+            const ascent = metrics.fontBoundingBoxAscent ?? size * 0.8;
+            const descent = metrics.fontBoundingBoxDescent ?? size * 0.2;
+            const x = c.x - metrics.width / 2,
+              baseline = c.y + (ascent - descent) / 2;
+            ctx.fillText(content, x, baseline);
+            if (decoration.includes('underline')) ctx.fillRect(x, baseline + size * 0.08, metrics.width, Math.max(1, size / 16));
+            if (decoration.includes('line-through')) ctx.fillRect(x, baseline - size * 0.3, metrics.width, Math.max(1, size / 16));
+          },
+        });
+        return true;
+      }
       out.push({
         kind: 'draw',
         top: b.y,
@@ -599,6 +876,121 @@ export function readScene(
     });
   }
 
+  /**
+   * A box's own paint, in CSS order: outer shadows, background color and images, inset shadows,
+   * borders. Shared by elements and the pseudo-elements the reader can place.
+   */
+  function paintBox(s: CSSStyleDeclaration, b: Rect, r: Corners | undefined, shadows: Shadow[], cull = onPage(b)) {
+    const reach = shadowReach(shadows);
+    if (reach && intersects(grow(cull, reach), area)) {
+      const outer = shadowPainter(shadows, b, r, false);
+      if (outer) draw(grow(b, reach), outer, grow(cull, reach));
+    }
+    if (!intersects(cull, area)) return;
+    const bg = s.backgroundColor,
+      image = imagePainter(s, b);
+    // A solid color fills the shape itself, unclipped, so a blur filter can spread past it as in CSS.
+    if (opaqueColor(bg))
+      draw(
+        b,
+        (ctx) => {
+          ctx.fillStyle = bg;
+          rounded(ctx, b, r);
+          ctx.fill();
+        },
+        cull,
+      );
+    if (image)
+      draw(
+        b,
+        (ctx) => {
+          ctx.save();
+          rounded(ctx, b, r);
+          ctx.clip();
+          image(ctx);
+          ctx.restore();
+        },
+        cull,
+      );
+    const inner = shadowPainter(shadows, b, r, true);
+    if (inner) draw(b, inner, cull);
+    const sides = (['top', 'right', 'bottom', 'left'] as const).map((side) => ({
+      side,
+      w: s.getPropertyValue('border-' + side + '-style') === 'none' ? 0 : parseFloat(s.getPropertyValue('border-' + side + '-width')) || 0,
+      color: s.getPropertyValue('border-' + side + '-color'),
+    }));
+    const uniform = sides.every((e) => e.w === sides[0].w && e.color === sides[0].color);
+    if (r && uniform && sides[0].w > 0 && opaqueColor(sides[0].color)) {
+      const { w, color } = sides[0];
+      draw(
+        b,
+        (ctx) => {
+          ctx.strokeStyle = color;
+          ctx.lineWidth = w;
+          rounded(ctx, { x: b.x + w / 2, y: b.y + w / 2, width: b.width - w, height: b.height - w }, inset(r, w / 2));
+          ctx.stroke();
+        },
+        cull,
+      );
+    } else
+      for (const { side, w, color } of sides)
+        if (w > 0 && opaqueColor(color))
+          draw(
+            b,
+            (ctx) => {
+              ctx.fillStyle = color;
+              const horizontal = side === 'top' || side === 'bottom';
+              ctx.fillRect(
+                b.x + (side === 'right' ? b.width - w : 0),
+                b.y + (side === 'bottom' ? b.height - w : 0),
+                horizontal ? b.width : w,
+                horizontal ? w : b.height,
+              );
+            },
+            cull,
+          );
+  }
+  /**
+   * `::before` and `::after` have no box the page can measure, so only those the reader can place
+   * are drawn: absolutely positioned against their own (positioned) element, where the computed
+   * insets and size are the used ones. That covers decoration (underlines, overlays, badges,
+   * rules); in-flow generated content and its text are left out.
+   */
+  function pseudo(el: Element, s: CSSStyleDeclaration, b: Rect, which: '::before' | '::after') {
+    if (s.position === 'static') return;
+    const p = getComputedStyle(el, which);
+    if (!p.content || p.content === 'none' || p.content === 'normal') return;
+    if (p.display === 'none' || p.visibility === 'hidden' || p.position !== 'absolute' || p.transform !== 'none') return;
+    const n = (v: string) => parseFloat(v) || 0;
+    let width = parseFloat(p.width),
+      height = parseFloat(p.height);
+    if (!Number.isFinite(width) || !Number.isFinite(height)) return;
+    if (p.boxSizing !== 'border-box') {
+      width += n(p.paddingLeft) + n(p.paddingRight) + n(p.borderLeftWidth) + n(p.borderRightWidth);
+      height += n(p.paddingTop) + n(p.paddingBottom) + n(p.borderTopWidth) + n(p.borderBottomWidth);
+    }
+    const box = {
+      x: b.x + n(s.borderLeftWidth) + n(p.left) + n(p.marginLeft),
+      y: b.y + n(s.borderTopWidth) + n(p.top) + n(p.marginTop),
+      width,
+      height,
+    };
+    const alpha = Number(p.opacity);
+    if (!alpha) return;
+    if (alpha !== 1)
+      ops.push({
+        kind: 'push',
+        paint: (ctx) => {
+          ctx.save();
+          ctx.globalAlpha *= alpha;
+        },
+      });
+    paintBox(p, box, cornerRadii(p, box), parseShadows(p.boxShadow));
+    if (alpha !== 1) ops.push({ kind: 'pop' });
+  }
+  const before = (el: Element, s: CSSStyleDeclaration, b: Rect) => pseudo(el, s, b, '::before');
+  const after = (el: Element, s: CSSStyleDeclaration, b: Rect) => pseudo(el, s, b, '::after');
+
   function walk(el: Element) {
     if (
       el.hasAttribute('data-glass-lens') ||
@@ -623,10 +1015,42 @@ export function readScene(
       el !== document.documentElement &&
       el !== document.body &&
       (s.overflowX !== 'visible' || s.overflowY !== 'visible');
-    if (!visible && clips) return;
+    // A box outside the area can still cast a shadow into it.
+    if (!visible && clips && !(s.boxShadow !== 'none' && intersects(grow(b, shadowReach(parseShadows(s.boxShadow))), area)))
+      return;
     if (visible && (s.position === 'fixed' || s.position === 'sticky')) list.scrollSensitive = true;
-    const r = cornerRadii(s, b),
-      alpha = Number(s.opacity);
+    // Where the element draws: its page box, or inside a transformed frame its layout box there.
+    let box = b;
+    const outerFrame = frame,
+      outerInverse = inverse;
+    // Only scale, rotation and skew change an element's box on the page; a translation leaves its
+    // size alone and its page box is already right. So the transform properties (four reads per
+    // element) are read only when the page box and the layout size disagree, or inside a frame.
+    const html = el instanceof HTMLElement;
+    const resized =
+      html && (Math.abs(b.width - el.offsetWidth) > 0.5 || Math.abs(b.height - el.offsetHeight) > 0.5);
+    let own = html && (resized || frame) ? ownTransform(s) : null;
+    if ((own || frame) && el instanceof HTMLElement) {
+      const width = el.offsetWidth,
+        height = el.offsetHeight,
+        center = centerIn(b);
+      if (own) {
+        // center = T + O + M·(size/2 − O), so the untransformed top-left T follows.
+        const [ox = 0, oy = 0] = s.transformOrigin.split(' ').map(parseFloat);
+        const v = own.transformPoint(new DOMPoint(width / 2 - ox, height / 2 - oy));
+        box = { x: center.x - ox - v.x, y: center.y - oy - v.y, width, height };
+        own = new DOMMatrix()
+          .translate(box.x + ox, box.y + oy)
+          .multiply(own)
+          .translate(-(box.x + ox), -(box.y + oy));
+        frame = (frame ?? new DOMMatrix()).multiply(own);
+        inverse = frame.inverse();
+      } else box = { x: center.x - width / 2, y: center.y - height / 2, width, height };
+    } else own = null;
+    const r = cornerRadii(s, box),
+      alpha = Number(s.opacity),
+      shadows = parseShadows(s.boxShadow),
+      filter = s.filter && s.filter !== 'none' && !/url\(/.test(s.filter) ? s.filter : '';
     if (alpha !== 1)
       ops.push({
         kind: 'push',
@@ -635,60 +1059,36 @@ export function readScene(
           ctx.globalAlpha *= alpha;
         },
       });
+    // A filter applies to the element and everything in it as one image, so they draw into a layer
+    // that is filtered when it's composited (see `raster`).
+    const spillBefore = spill;
+    if (filter) {
+      for (const [, n] of filter.matchAll(/(?:blur|drop-shadow)\([^)]*?(-?[\d.]+)px/g)) spill += Math.abs(+n) * 3;
+    }
+    if (filter) ops.push({ kind: 'layer', filter });
     // An element scroller's own box sits at its current scroll offset in content coordinates, so
     // it can't go into tiles that outlive that offset. Its background is the ground instead.
-    if (visible && (el !== element || isPageRoot(root))) {
-      const bg = s.backgroundColor,
-        image = imagePainter(s, b);
-      if (opaqueColor(bg) || image)
-        draw(b, (ctx) => {
+    if (own) {
+      const m = own;
+      ops.push({
+        kind: 'push',
+        paint: (ctx) => {
           ctx.save();
-          rounded(ctx, b, r);
-          ctx.clip();
-          if (opaqueColor(bg)) {
-            ctx.fillStyle = bg;
-            ctx.fillRect(b.x, b.y, b.width, b.height);
-          }
-          image?.(ctx);
-          ctx.restore();
-        });
-      const sides = (['top', 'right', 'bottom', 'left'] as const).map((side) => ({
-        side,
-        w: s.getPropertyValue('border-' + side + '-style') === 'none' ? 0 : parseFloat(s.getPropertyValue('border-' + side + '-width')) || 0,
-        color: s.getPropertyValue('border-' + side + '-color'),
-      }));
-      const uniform = sides.every((e) => e.w === sides[0].w && e.color === sides[0].color);
-      if (r && uniform && sides[0].w > 0 && opaqueColor(sides[0].color)) {
-        const { w, color } = sides[0];
-        draw(b, (ctx) => {
-          ctx.strokeStyle = color;
-          ctx.lineWidth = w;
-          rounded(ctx, { x: b.x + w / 2, y: b.y + w / 2, width: b.width - w, height: b.height - w }, inset(r, w / 2));
-          ctx.stroke();
-        });
-      } else
-        for (const { side, w, color } of sides)
-          if (w > 0 && opaqueColor(color))
-            draw(b, (ctx) => {
-              ctx.fillStyle = color;
-              const horizontal = side === 'top' || side === 'bottom';
-              ctx.fillRect(
-                b.x + (side === 'right' ? b.width - w : 0),
-                b.y + (side === 'bottom' ? b.height - w : 0),
-                horizontal ? b.width : w,
-                horizontal ? w : b.height,
-              );
-            });
+          ctx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
+        },
+      });
     }
+    if (el !== element || isPageRoot(root)) paintBox(s, box, r, shadows, b);
     if (clips)
       ops.push({
         kind: 'push',
         paint: (ctx) => {
           ctx.save();
-          rounded(ctx, b, r);
+          rounded(ctx, box, r);
           ctx.clip();
         },
       });
+    if (visible) before(el, s, box);
     if (el instanceof HTMLImageElement || el instanceof HTMLVideoElement || el instanceof HTMLCanvasElement) {
       if (visible && (el instanceof HTMLImageElement || registered.has(el))) {
         if (!(el instanceof HTMLImageElement)) {
@@ -697,13 +1097,17 @@ export function readScene(
         }
         const fit = s.objectFit,
           position = s.objectPosition;
-        draw(b, (ctx) => {
-          ctx.save();
-          rounded(ctx, b, r);
-          ctx.clip();
-          drawMedia(ctx, el, b, fit, position);
-          ctx.restore();
-        });
+        draw(
+          box,
+          (ctx) => {
+            ctx.save();
+            rounded(ctx, box, r);
+            ctx.clip();
+            drawMedia(ctx, el, box, fit, position);
+            ctx.restore();
+          },
+          b,
+        );
       }
     } else {
       // A closed <details> shows only its summary. Browsers hide the rest without giving it
@@ -715,7 +1119,13 @@ export function readScene(
         else if (visible && child instanceof Text) text(child, s, b);
       }
     }
+    if (visible) after(el, s, box);
     if (clips) ops.push({ kind: 'pop' });
+    if (own) ops.push({ kind: 'pop' });
+    frame = outerFrame;
+    inverse = outerInverse;
+    if (filter) ops.push({ kind: 'unlayer' });
+    spill = spillBefore;
     if (alpha !== 1) ops.push({ kind: 'pop' });
   }
   const element = root instanceof Document ? root.documentElement : root;
@@ -753,7 +1163,9 @@ export function raster(
     height = pixelSize?.height ?? Math.max(1, Math.round(area.height * scale));
   if (sheet.width !== width) sheet.width = width;
   if (sheet.height !== height) sheet.height = height;
-  const ctx = sheet.getContext('2d') as PaintContext;
+  const base = sheet.getContext('2d') as PaintContext;
+  let ctx = base;
+  const layers: { parent: PaintContext; canvas: HTMLCanvasElement | OffscreenCanvas; filter: string }[] = [];
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.clearRect(0, 0, width, height);
   const sx = width / area.width,
@@ -765,7 +1177,21 @@ export function raster(
     for (const op of items) {
       if (op.kind === 'push') op.paint(ctx);
       else if (op.kind === 'pop') ctx.restore();
-      else if (op.bottom < top || op.top > bottom) continue;
+      else if (op.kind === 'layer') {
+        const canvas = layerCanvas(width, height, layers.length);
+        const layer = canvas.getContext('2d') as PaintContext;
+        layer.setTransform(1, 0, 0, 1, 0, 0);
+        layer.clearRect(0, 0, width, height);
+        layer.setTransform(ctx.getTransform());
+        layers.push({ parent: ctx, canvas, filter: op.filter });
+        ctx = layer;
+      } else if (op.kind === 'unlayer') {
+        const layer = layers.pop();
+        if (!layer) continue;
+        ctx = layer.parent;
+        const m = ctx.getTransform();
+        composite(ctx, layer.canvas, layer.filter, Math.hypot(m.a, m.b));
+      } else if (op.bottom < top || op.top > bottom) continue;
       else if (op.kind === 'draw') op.paint(ctx);
       else {
         op.ops ??= op.expand();
@@ -776,4 +1202,221 @@ export function raster(
   ctx.save();
   run(list.ops);
   ctx.restore();
+}
+
+/** Canvases for filter layers, one per nesting depth, reused across rasters. */
+const layerPool: (HTMLCanvasElement | OffscreenCanvas)[] = [];
+function layerCanvas(width: number, height: number, depth: number) {
+  let canvas = layerPool[depth];
+  if (!canvas) {
+    canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(width, height) : document.createElement('canvas');
+    layerPool[depth] = canvas;
+  }
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  return canvas;
+}
+/**
+ * Draw a filtered layer onto its parent. Where the canvas has `filter`, it applies to the whole
+ * layer as it's drawn, lengths scaled to the tile (canvas filters take device pixels). Where it
+ * doesn't (WebKit), the CSS filter functions are applied to the layer's pixels: the color functions
+ * as the Filter Effects color matrices, `blur` as three box blurs, `drop-shadow` as a canvas
+ * shadow. Either way the glass sees the filtered element.
+ */
+function composite(ctx: PaintContext, layer: HTMLCanvasElement | OffscreenCanvas, filter: string, scale: number) {
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  // The types promise `filter` on every 2D context; WebKit's doesn't have it.
+  if (typeof (ctx as { filter?: unknown }).filter === 'string') {
+    ctx.filter = filter.replace(/(-?[\d.]+)px/g, (_, n) => `${+n * scale}px`);
+    ctx.drawImage(layer, 0, 0);
+  } else ctx.drawImage(applyFilter(layer, filter, scale), 0, 0);
+  ctx.restore();
+}
+
+/** A 4 × 5 color matrix, row-major, on [r, g, b, a, 1] in 0..1. */
+type Matrix = number[];
+const identity: Matrix = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0];
+/** `a · b`: `b` applies first. */
+function multiply(a: Matrix, b: Matrix): Matrix {
+  const out: Matrix = [];
+  for (let r = 0; r < 4; r++)
+    for (let c = 0; c < 5; c++) {
+      let v = c === 4 ? a[r * 5 + 4] : 0;
+      for (let k = 0; k < 4; k++) v += a[r * 5 + k] * b[k * 5 + c];
+      out.push(v);
+    }
+  return out;
+}
+// prettier-ignore
+const rgb = (m: number[]): Matrix => [
+  m[0], m[1], m[2], 0, 0,
+  m[3], m[4], m[5], 0, 0,
+  m[6], m[7], m[8], 0, 0,
+  0, 0, 0, 1, 0,
+];
+const amount = (arg: string) => {
+  const v = parseFloat(arg);
+  return Number.isFinite(v) ? (arg.trim().endsWith('%') ? v / 100 : v) : 1;
+};
+/** The Filter Effects color matrix of a CSS filter function, or undefined if it isn't one. */
+// prettier-ignore
+function colorMatrix(name: string, arg: string): Matrix | undefined {
+  if (name === 'grayscale') {
+    const a = 1 - Math.min(1, Math.max(0, amount(arg)));
+    return rgb([
+      0.2126 + 0.7874 * a, 0.7152 - 0.7152 * a, 0.0722 - 0.0722 * a,
+      0.2126 - 0.2126 * a, 0.7152 + 0.2848 * a, 0.0722 - 0.0722 * a,
+      0.2126 - 0.2126 * a, 0.7152 - 0.7152 * a, 0.0722 + 0.9278 * a,
+    ]);
+  }
+  if (name === 'sepia') {
+    const a = 1 - Math.min(1, Math.max(0, amount(arg)));
+    return rgb([
+      0.393 + 0.607 * a, 0.769 - 0.769 * a, 0.189 - 0.189 * a,
+      0.349 - 0.349 * a, 0.686 + 0.314 * a, 0.168 - 0.168 * a,
+      0.272 - 0.272 * a, 0.534 - 0.534 * a, 0.131 + 0.869 * a,
+    ]);
+  }
+  if (name === 'saturate') {
+    const s = Math.max(0, amount(arg));
+    return rgb([
+      0.213 + 0.787 * s, 0.715 - 0.715 * s, 0.072 - 0.072 * s,
+      0.213 - 0.213 * s, 0.715 + 0.285 * s, 0.072 - 0.072 * s,
+      0.213 - 0.213 * s, 0.715 - 0.715 * s, 0.072 + 0.928 * s,
+    ]);
+  }
+  if (name === 'hue-rotate') {
+    const m = /(-?[\d.]+)(deg|rad|turn|grad)?/.exec(arg);
+    const angle = m ? angleTurns(+m[1], m[2] ?? 'deg') * 2 * Math.PI : 0;
+    const c = Math.cos(angle), s = Math.sin(angle);
+    return rgb([
+      0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928,
+      0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.14, 0.072 - c * 0.072 - s * 0.283,
+      0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072,
+    ]);
+  }
+  if (name === 'brightness') {
+    const b = Math.max(0, amount(arg));
+    return [b, 0, 0, 0, 0, 0, b, 0, 0, 0, 0, 0, b, 0, 0, 0, 0, 0, 1, 0];
+  }
+  if (name === 'contrast') {
+    const c = Math.max(0, amount(arg)), o = 0.5 - 0.5 * c;
+    return [c, 0, 0, 0, o, 0, c, 0, 0, o, 0, 0, c, 0, o, 0, 0, 0, 1, 0];
+  }
+  if (name === 'invert') {
+    const a = Math.min(1, Math.max(0, amount(arg))), k = 1 - 2 * a;
+    return [k, 0, 0, 0, a, 0, k, 0, 0, a, 0, 0, k, 0, a, 0, 0, 0, 1, 0];
+  }
+  if (name === 'opacity') {
+    const a = Math.min(1, Math.max(0, amount(arg)));
+    return [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, a, 0];
+  }
+}
+function applyMatrix(data: Uint8ClampedArray, m: Matrix) {
+  for (let i = 0; i < data.length; i += 4) {
+    if (!data[i + 3]) continue;
+    const r = data[i] / 255,
+      g = data[i + 1] / 255,
+      b = data[i + 2] / 255,
+      a = data[i + 3] / 255;
+    data[i] = 255 * (m[0] * r + m[1] * g + m[2] * b + m[3] * a + m[4]);
+    data[i + 1] = 255 * (m[5] * r + m[6] * g + m[7] * b + m[8] * a + m[9]);
+    data[i + 2] = 255 * (m[10] * r + m[11] * g + m[12] * b + m[13] * a + m[14]);
+    data[i + 3] = 255 * (m[15] * r + m[16] * g + m[17] * b + m[18] * a + m[19]);
+  }
+}
+/** A Gaussian blur of standard deviation `sigma` (pixels), as three box blurs on premultiplied color. */
+function gaussian(image: ImageData, sigma: number) {
+  if (sigma < 0.5) return;
+  const { width: w, height: h, data } = image;
+  const px = new Float32Array(data.length);
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3] / 255;
+    px[i] = data[i] * a;
+    px[i + 1] = data[i + 1] * a;
+    px[i + 2] = data[i + 2] * a;
+    px[i + 3] = data[i + 3];
+  }
+  // Box widths whose three passes approximate the Gaussian (Kovesi).
+  const ideal = Math.sqrt(4 * sigma * sigma + 1);
+  let low = Math.floor(ideal);
+  if (low % 2 === 0) low--;
+  const high = low + 2,
+    lows = Math.round((12 * sigma * sigma - 3 * low * low - 12 * low - 9) / (-4 * low - 4));
+  const tmp = new Float32Array(px.length);
+  const pass = (src: Float32Array, dst: Float32Array, r: number, horizontal: boolean) => {
+    const lines = horizontal ? h : w,
+      length = horizontal ? w : h,
+      step = horizontal ? 4 : w * 4;
+    for (let line = 0; line < lines; line++) {
+      const start = horizontal ? line * w * 4 : line * 4;
+      for (let c = 0; c < 4; c++) {
+        let sum = 0;
+        for (let k = -r; k <= r; k++) sum += src[start + Math.min(length - 1, Math.max(0, k)) * step + c];
+        for (let x = 0; x < length; x++) {
+          dst[start + x * step + c] = sum / (2 * r + 1);
+          sum +=
+            src[start + Math.min(length - 1, x + r + 1) * step + c] - src[start + Math.max(0, x - r) * step + c];
+        }
+      }
+    }
+  };
+  for (let i = 0; i < 3; i++) {
+    const r = ((i < lows ? low : high) - 1) / 2;
+    pass(px, tmp, r, true);
+    pass(tmp, px, r, false);
+  }
+  for (let i = 0; i < data.length; i += 4) {
+    const a = px[i + 3];
+    data[i + 3] = a;
+    const inverse = a > 0 ? 255 / a : 0;
+    data[i] = px[i] * inverse;
+    data[i + 1] = px[i + 1] * inverse;
+    data[i + 2] = px[i + 2] * inverse;
+  }
+}
+/** The layer with its CSS `filter` functions applied in order, for canvases without `filter`. */
+function applyFilter(layer: HTMLCanvasElement | OffscreenCanvas, filter: string, scale: number) {
+  const { width, height } = layer;
+  const work = layerCanvas(width, height, 32);
+  const wctx = work.getContext('2d') as PaintContext;
+  wctx.setTransform(1, 0, 0, 1, 0, 0);
+  wctx.clearRect(0, 0, width, height);
+  wctx.drawImage(layer, 0, 0);
+  let image = wctx.getImageData(0, 0, width, height);
+  let pending: Matrix | undefined;
+  const flush = () => {
+    if (pending) applyMatrix(image.data, pending);
+    pending = undefined;
+  };
+  for (const [, name, arg] of filter.matchAll(/([a-z-]+)\(((?:[^()]|\([^()]*\))*)\)/g)) {
+    const m = colorMatrix(name, arg);
+    if (m) {
+      // Consecutive color functions compose into one matrix.
+      pending = multiply(m, pending ?? identity);
+      continue;
+    }
+    flush();
+    if (name === 'blur') gaussian(image, (parseFloat(arg) || 0) * scale);
+    else if (name === 'drop-shadow') {
+      const color =
+        /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]*\)|#[0-9a-f]{3,8}\b/i.exec(arg)?.[0] ?? 'black';
+      const [x = 0, y = 0, blur = 0] = (arg.replace(color, ' ').match(/-?[\d.]+px/g) ?? []).map(parseFloat);
+      wctx.putImageData(image, 0, 0);
+      const shadow = layerCanvas(width, height, 33),
+        sctx = shadow.getContext('2d') as PaintContext;
+      sctx.setTransform(1, 0, 0, 1, 0, 0);
+      sctx.clearRect(0, 0, width, height);
+      sctx.shadowColor = color;
+      sctx.shadowBlur = blur * scale;
+      sctx.shadowOffsetX = x * scale;
+      sctx.shadowOffsetY = y * scale;
+      sctx.drawImage(work, 0, 0);
+      image = sctx.getImageData(0, 0, width, height);
+    }
+  }
+  flush();
+  wctx.putImageData(image, 0, 0);
+  return work;
 }

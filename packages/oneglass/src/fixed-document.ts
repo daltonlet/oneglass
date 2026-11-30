@@ -184,6 +184,11 @@ export function fixedDocumentLens(
   };
   host.setAttribute('data-glass-lens', '');
   host.setAttribute('data-glass', 'pending');
+  // The canvas sits at z-index -1 inside the host, so the host must contain it. A position: fixed
+  // host always does; one beside an element scroller (position: absolute in a frame) didn't, and
+  // the glass painted behind the frame's background, drawn but unseen.
+  const isolation = host.style.isolation;
+  host.style.isolation = 'isolate';
   // A material transition steps here, and the lens redraws with each step.
   const look = lensMaterial(host, initial, reduce, onScheme, () => {
     if (!alive) return;
@@ -210,7 +215,7 @@ export function fixedDocumentLens(
     // Cleared by the first fractional read: that browser reports sub-pixel scroll positions itself.
     wholePixelReads = true,
     direction = 1,
-    // The side prefetch favours. It follows `direction` only after a tile of travel, so the
+    // The side prefetch favors. It follows `direction` only after a tile of travel, so the
     // short reversals that bounce iOS toolbars don't repaint the ring from the other side.
     prefetch = 1,
     turnedAt = NaN,
@@ -611,7 +616,7 @@ export function fixedDocumentLens(
     const need = sourceWindow(v);
     const [a, b] = tileSpan(s, need.y, need.y + need.height);
     const spare = Math.max(0, s.slots - 1 - (b - a + 1));
-    // Still moving for a moment after the last change, so a stale streak doesn't recentre the ring.
+    // Still moving for a moment after the last change, so a stale streak doesn't recenter the ring.
     const moving = performance.now() - lastChange < 300;
     const forwardNow = prefetch >= 0 ? 1 : -1;
     // Within one scroll in one direction the look-ahead only grows; a window that shrank and grew
@@ -893,6 +898,7 @@ export function fixedDocumentLens(
         alive = false;
         events.abort();
         look.dispose();
+        if (host.style.isolation === 'isolate') host.style.isolation = isolation;
         resize.disconnect();
         position.disconnect();
         sampler.dispose();

@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import type { PresetName } from 'oneglass';
 import { Glass, GlassTabBar, useGlassEngine } from 'oneglass/react';
+import { BarSettings, useBarGlass } from './bar-settings';
 import { Hero } from './hero';
 import { HowItWorks } from './how';
 import { MaterialLab } from './material-lab';
@@ -39,6 +40,8 @@ export function Showcase() {
   const { choice, choose, attribute } = useTheme();
   const [section, setSection] = useState(0);
   const [labPreset, setLabPreset] = useState<PresetName>('clear');
+  // The navbar's and tab bar's glass, set from the navbar's settings panel.
+  const bars = useBarGlass();
   const jumping = useRef(0);
 
   // The tab bar follows the section in view; a tap scrolls to its section.
@@ -63,7 +66,7 @@ export function Showcase() {
 
   return (
     <div className="sc" data-theme={attribute}>
-      <Glass as="header" className="sc-nav" preset="liquid">
+      <Glass as="header" className="sc-nav" preset={bars.preset} material={bars.material}>
         <Link href="/" className="sc-brand">
           <span className="sc-logo" aria-hidden="true" />
           OneGlass
@@ -75,6 +78,7 @@ export function Showcase() {
             </a>
           ))}
         </nav>
+        <BarSettings glass={bars.glass} onChange={bars.set} />
         <ThemeToggle choice={choice} onChange={choose} />
         <a className="sc-cta" href={DOCS}>
           Docs
@@ -116,6 +120,7 @@ export function Showcase() {
         items={sections.map(({ label, icon }) => ({ label, icon }))}
         selected={section}
         onChange={go}
+        material={{ preset: bars.preset, ...bars.material }}
       />
     </div>
   );

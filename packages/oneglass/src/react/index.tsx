@@ -489,7 +489,7 @@ export interface GlassTabBarProps extends Omit<TabBarOptions, 'onChange' | 'sele
 }
 /**
  * A floating tab bar with a lens that lifts and follows the finger between tabs. Position it
- * with CSS (usually `position: fixed` along the bottom). Items, colours and materials update in
+ * with CSS (usually `position: fixed` along the bottom). Items, colors and materials update in
  * place; ink defaults to the bar's CSS `color` and the glass follows its `color-scheme`.
  */
 export function GlassTabBar({
@@ -567,7 +567,7 @@ export interface GlassSwitchProps {
 
 /**
  * An iOS 26 switch: a 64 × 28 track whose 37 × 24 thumb lifts into a magnifying glass lens while
- * held, squashes with speed, and can be dragged across. Needs `oneglass/controls.css`. Colours
+ * held, squashes with speed, and can be dragged across. Needs `oneglass/controls.css`. Colors
  * follow the page's `color-scheme`; override them with `--lg-switch-on`, `--lg-switch-off`.
  *
  * @example
@@ -673,7 +673,7 @@ export interface GlassSliderProps {
  * A slider with a 6 px groove, an accent fill and the switch's glass thumb, built on a native
  * `input type="range"` (so keyboard and assistive technology work as usual). Keyboard changes
  * glide; a held thumb lifts into a lens and follows the finger, rubber-banding past the ends.
- * Needs `oneglass/controls.css`. Override colours with `--lg-accent` and `--lg-slider-track`.
+ * Needs `oneglass/controls.css`. Override colors with `--lg-accent` and `--lg-slider-track`.
  *
  * @example
  * <GlassSlider label="Volume" value={volume} onChange={setVolume} />
@@ -711,6 +711,10 @@ export function GlassSlider({
   useClientLayoutEffect(() => {
     if (value !== undefined && input.current && input.current.valueAsNumber !== value) control.current?.set(value);
   }, [value]);
+  // The input's starting value, fixed at mount. React keeps a changing `defaultValue` in the value
+  // attribute, which moves an untouched range input by itself, so the effect above saw no change
+  // and the thumb stayed where it was.
+  const [initial] = useState(() => value ?? defaultValue);
   return (
     <span className={className ? `lg-slider ${className}` : 'lg-slider'}>
       <span className="lg-slider-track" />
@@ -728,7 +732,7 @@ export function GlassSlider({
         min={min}
         max={max}
         step={step}
-        defaultValue={value ?? defaultValue}
+        defaultValue={initial}
         disabled={disabled}
       />
     </span>

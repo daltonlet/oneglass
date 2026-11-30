@@ -9,8 +9,9 @@
   </picture>
 </p>
 
-OneGlass reads the page beneath a glass element straight from the DOM, rebuilds it as texture tiles, and bends it through a WebGL 2 lens: a rolled rim, frost, colour fringes and light. Glass that stays put while the page scrolls, like navbars and tab bars, follows native scrolling on the display's own schedule, including iOS Safari's momentum, toolbar transitions and rubber-band overscroll.
+OneGlass reads the page beneath a glass element straight from the DOM, rebuilds it as texture tiles, and bends it through a WebGL 2 lens: a rolled rim, frost, color fringes and light. Glass that stays put while the page scrolls, like navbars and tab bars, follows native scrolling on the display's own schedule, including iOS Safari's momentum, toolbar transitions and rubber-band overscroll.
 
+- **Real refraction in every browser.** The same glass in Safari, Chrome and Firefox, on iOS first. It isn't an SVG filter in `backdrop-filter`, which only Chromium renders.
 - **Your real content.** Text, gradients, borders, corner radii and images come straight from the DOM. There is nothing to duplicate, screenshot or register.
 - **Any framework.** A plain TypeScript engine, with first-class React bindings. Server-rendered markup; glass after hydration.
 - **Keeps up.** Fixed glass samples the scroll position twice a frame and draws from resident tiles. On iOS it stays in step with ProMotion momentum.
@@ -105,7 +106,7 @@ Mark server-rendered glass with `data-glass="pending"` so the fallback styles it
 
 1. **Read.** For each lens, the engine walks the elements beneath it: text at the browser's own measured positions, backgrounds, gradients, borders, corner radii and images.
 2. **Paint.** It paints them into texture tiles, lazily, as each tile is first needed. A `MutationObserver` and resize observers keep them current; a change repaints only what it touched.
-3. **Refract.** A WebGL 2 shader draws the tiles through the lens: rim, frost, tone curve, tint, colour fringe and light. The canvas sits behind your element's children, so your content stays on top and interactive.
+3. **Refract.** A WebGL 2 shader draws the tiles through the lens: rim, frost, tone curve, tint, color fringe and light. The canvas sits behind your element's children, so your content stays on top and interactive.
 
 The engine picks one of two kinds of lens for each element:
 
@@ -147,7 +148,7 @@ Other presets read whatever is behind them, so they work on either. The tab bar 
   ```
 
   `Glass` renders `data-glass="pending"` in its server markup, so the fallback applies before any script runs.
-- **Reduced transparency.** When the system asks for it (`prefers-reduced-transparency: reduce`), glass turns nearly opaque in the scheme's background colour, as on iOS. The engine option `reducedTransparency: false` turns this off.
+- **Reduced transparency.** When the system asks for it (`prefers-reduced-transparency: reduce`), glass turns nearly opaque in the scheme's background color, as on iOS. The engine option `reducedTransparency: false` turns this off.
 - **Reduced motion.** Controls and the tab bar skip their lift and spring animations.
 - **Your markup stays yours.** Glass is drawn on a canvas behind the element's children (`aria-hidden`, `pointer-events: none`). Roles, focus and events are untouched.
 
@@ -164,7 +165,7 @@ Glass follows the page by default. For an app shell that scrolls an element inst
 .app-scroll { position: fixed; inset: 0; overflow-y: auto; overscroll-behavior: contain; }
 ```
 
-On iOS, Safari reports an element's scroll offset on more frames than the document's (about 103 against 77 positions a second on an iPhone 17 Pro Max), so fixed glass over it moves more smoothly. The trade-offs: Safari doesn't draw a full-screen fixed element beneath its floating toolbar, and doesn't minimise its toolbars while an element scrolls. Keep page scrolling unless your app is already an app shell.
+On iOS, Safari reports an element's scroll offset on more frames than the document's (about 103 against 77 positions a second on an iPhone 17 Pro Max), so fixed glass over it moves more smoothly. The trade-offs: Safari doesn't draw a full-screen fixed element beneath its floating toolbar, and doesn't minimize its toolbars while an element scrolls. Keep page scrolling unless your app is already an app shell.
 
 For a lens over one scroll panel, pass the panel's ref. The lens is fixed relative to the panel:
 
@@ -270,7 +271,7 @@ Restyle them with custom properties:
 | `--lg-highlight` | menu row highlight |
 | `--lg-menu-width` | `264px` |
 
-Without React, `bindSwitch`, `bindSlider` and `bindMenu` attach the same behaviour to your own markup. `bindSwitch` takes a `field` option (a checkbox, or a getter for one) for forms; `bindMenu` returns `set(open)` and an `open` getter, and skips items that are `disabled` or `aria-disabled="true"`.
+Without React, `bindSwitch`, `bindSlider` and `bindMenu` attach the same behavior to your own markup. `bindSwitch` takes a `field` option (a checkbox, or a getter for one) for forms; `bindMenu` returns `set(open)` and an `open` getter, and skips items that are `disabled` or `aria-disabled="true"`.
 
 ### Tab bar
 
@@ -304,7 +305,7 @@ const [tab, setTab] = useState(0);
 }
 ```
 
-Items, colours and materials update in place. Without React: `createTabBar(scene, element, options)` returns a bar with `select(index)`, `update(options)` and `dispose()`.
+Items, colors and materials update in place. Without React: `createTabBar(scene, element, options)` returns a bar with `select(index)`, `update(options)` and `dispose()`.
 
 ## React API
 
@@ -403,7 +404,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 | `worker` | `true` | Render in a worker through a transferred canvas when the browser supports it. |
 | `maxOutputScale` | `3` | Highest canvas pixels per CSS pixel for fixed lenses. `2` draws 44% of the pixels on a 3× phone, which suits frosted glass. |
 | `textureBudget` | 48 MB | Byte ceiling for each fixed lens's resident tiles. |
-| `reducedTransparency` | `true` | Honour `prefers-reduced-transparency`. |
+| `reducedTransparency` | `true` | Honor `prefers-reduced-transparency`. |
 | `scrollPrediction` | `true` | Extrapolate the sampled scroll offset for fixed lenses. |
 | `scrollLatency` | `0` | Milliseconds of predicted lead. Raise only after checking on the target device. |
 | `scrollKeepalive` | `true` | Keep iOS Safari delivering fresh scroll offsets during toolbar transitions. |
@@ -458,7 +459,7 @@ Every field carries JSDoc with what it does, its default and its range, so your 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/presets-dark.jpg" />
-    <img alt="A grid of twelve tiles, each showing one preset as a glass pill over the same backdrop of type, colour and stripes." src="../../docs/images/presets-light.jpg" width="820" />
+    <img alt="A grid of twelve tiles, each showing one preset as a glass pill over the same backdrop of type, color and stripes." src="../../docs/images/presets-light.jpg" width="820" />
   </picture>
 </p>
 
@@ -503,9 +504,9 @@ Defaults apply where neither the preset nor your material sets a value. Ranges a
 | `lift` | 0 | −0.5 – 1 | Tone curve on luminance, keeping chroma: L′ = lift + gain·L − curve·L². |
 | `gain` | 1 | 0 – 2 | The tone curve's linear term. |
 | `curve` | 0 | −1 – 1 | The tone curve's squared term. |
-| `saturation` | 1.08 | 0 – 3 | Colour saturation; 1 leaves it unchanged. |
+| `saturation` | 1.08 | 0 – 3 | Color saturation; 1 leaves it unchanged. |
 | `tint` | 0.08 | 0 – 1 | Mix toward `tintColor` after the tone curve. |
-| `tintColor` | `#ffffff` | any CSS color | The tint's colour. |
+| `tintColor` | `#ffffff` | any CSS color | The tint's color. |
 | **Light** | | | |
 | `lightAngle` | 0° | −180 – 180 | Direction the light comes from, clockwise from the top. |
 | `specular` | 0.35 | 0 – 2 | Gleam of the rolled edge facing the light. |
@@ -531,17 +532,21 @@ Defaults apply where neither the preset nor your material sets a value. Ranges a
 The engine repaints the page from the DOM. It reads:
 
 - text, at the browser's own measured positions;
-- solid colours and linear, radial and repeating gradients, including layered patterns sized, positioned and repeated with `background-size`, `-position` and `-repeat`;
+- solid colors, and linear, radial and conic gradients (repeating ones too), including layered patterns sized, positioned and repeated with `background-size`, `-position` and `-repeat`;
+- background images from URLs, from the same origin or served with CORS, sized, positioned and repeated likewise;
 - borders and per-corner elliptical radii;
-- opacity;
+- box shadows, outer and inset, blurred and spread;
+- `::before` and `::after` that are absolutely positioned (underlines, overlays, badges, rules);
+- 2D transforms (`transform`, `translate`, `rotate`, `scale`): rotated, scaled and skewed content, nested or not;
+- opacity and `filter`: blur, drop shadow and the color functions;
 - `<img>` images from the same origin, or served with CORS;
 - `<video>` and `<canvas>` elements you register.
 
 It leaves out:
 
-- pseudo-elements (`::before`, `::after`): use a real element for decoration you want refracted;
-- box shadows, filters, `conic-gradient` and CSS transforms on the content behind the glass;
-- background images from URLs, and SVG images;
+- in-flow pseudo-elements and generated text (`content: "→"`): their boxes can't be measured;
+- 3D transforms, which draw at their on-screen bounding box;
+- SVG images, as `<img>` or CSS backgrounds;
 - other glass: lenses don't refract each other yet;
 - `position: fixed` elements, in the backdrop of a fixed lens;
 - anything under `data-glass-exclude`. Use it on content that changes constantly (a clock, a counter) so it doesn't trigger re-reads.
@@ -559,7 +564,7 @@ Turn on `inspection` to see exactly what a lens sampled.
 
 ## Browser support
 
-WebGL 2 is required for the glass; without it, lenses report `data-glass="unavailable"` and `fallback.css` takes over. Rendering moves to a worker where `OffscreenCanvas` and module workers are available, and runs on the main thread otherwise. Tested in Safari on iOS and macOS, and in Chrome on macOS.
+OneGlass draws the same glass in Safari, Chrome and Firefox: refraction comes from its own WebGL renderer, not from SVG filters in `backdrop-filter`, which only Chromium supports. WebGL 2 is required; without it, lenses report `data-glass="unavailable"` and `fallback.css` takes over. Rendering moves to a worker where `OffscreenCanvas` and module workers are available, and runs on the main thread otherwise. Tested in Safari on iOS and macOS, and in Chrome on macOS.
 
 The workers load as separate chunks in webpack (Next.js), Turbopack (Next.js 15.5 production builds) and Vite 6, all checked in Chromium and WebKit. TypeScript resolves `oneglass/react` under every `moduleResolution`, including the `node` setting Next.js writes into new projects.
 
@@ -577,4 +582,4 @@ The workers load as separate chunks in webpack (Next.js), Turbopack (Next.js 15.
 
 ## Credits
 
-OneGlass is modelled on Rida's iOS 26 web demo for its look and motion, and on his work on [bypassing iOS Safari's 60 fps limit](https://rida.dev/blog/bypassing-ios-safari-60-fps-limit). Two presets and the original port come from Aave's [Building glass for the web](https://aave.com/design/building-glass-for-the-web).
+OneGlass is modeled on Rida's iOS 26 web demo for its look and motion, and on his work on [bypassing iOS Safari's 60 fps limit](https://rida.dev/blog/bypassing-ios-safari-60-fps-limit). Two presets and the original port come from Aave's [Building glass for the web](https://aave.com/design/building-glass-for-the-web).

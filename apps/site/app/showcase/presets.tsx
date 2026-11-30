@@ -52,7 +52,7 @@ export function PresetGallery({ onOpen }: { onOpen: (name: PresetName) => void }
 
 const OWN = { bevel: 18, refraction: -16, blur: 3, tint: 0.3, tintColor: '#7aa7ff', dispersion: 2 };
 
-/** The backdrop each preset is shown over: type, a colour field and fine stripes. */
+/** The backdrop each preset is shown over: type, a color field and fine stripes. */
 function Swatch() {
   return (
     <span className="swatch" aria-hidden="true">
