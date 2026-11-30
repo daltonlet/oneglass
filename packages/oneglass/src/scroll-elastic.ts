@@ -1,3 +1,4 @@
+import { bounces } from './motion';
 import type { ScrollSource } from './scroll-source';
 
 /**
@@ -30,7 +31,6 @@ const STIFFNESS = 20,
 export function chromeElastic(source: ScrollSource, signal: AbortSignal) {
   if (typeof navigator === 'undefined' || !/Mac OS X/.test(navigator.userAgent)) return;
   if (!/Chrome\//.test(navigator.userAgent)) return;
-  const none = (element: Element) => getComputedStyle(element).overscrollBehaviorY === 'none';
 
   let state: 'idle' | 'active' | 'animated' = 'idle',
     force = 0,
@@ -45,6 +45,12 @@ export function chromeElastic(source: ScrollSource, signal: AbortSignal) {
     spent = false,
     // The direction of the stretch that set `spent`.
     spentDirection = 0,
+    // A single event that looked like a new gesture after a bounce: its direction and size. The
+    // next event confirms it or not (see below).
+    candidate: { sign: number; size: number; tail: number } | null = null,
+    // Any wheel event over the scroller, zero-delta ones included, for measuring pauses: macOS
+    // ends a momentum tail with runs of zero deltas, which aren't a pause in the stream.
+    lastAnyAt = 0,
     // Animation
     startAt = 0,
     startStretch = 0,
@@ -77,16 +83,22 @@ export function chromeElastic(source: ScrollSource, signal: AbortSignal) {
   window.addEventListener(
     'wheel',
     (event) => {
-      // Zero vertical deltas (horizontal or empty events in a tail) carry nothing to model.
-      if (event.ctrlKey || event.deltaMode !== 0 || !event.deltaY) return;
+      if (event.ctrlKey || event.deltaMode !== 0) return;
       // An element scroller only stretches under wheel events over it, and has its own setting.
       const scroller = source.element;
       if (scroller && !(event.target instanceof Node && scroller.contains(event.target))) return;
-      if (scroller ? none(scroller) : none(document.documentElement) || none(document.body)) return;
+      const anyGap = event.timeStamp - lastAnyAt;
+      lastAnyAt = event.timeStamp;
+      // Zero vertical deltas (horizontal or empty events in a tail) carry nothing else to model.
+      if (!event.deltaY) return;
+      if (scroller ? !bounces(scroller, 'y') : !bounces(document.documentElement, 'y') || !bounces(document.body, 'y'))
+        return;
       const now = event.timeStamp,
         delta = event.deltaY;
       const gap = now - lastAt;
       lastAt = now;
+      // The tail before a pause, for telling momentum that resumes from a new gesture (below).
+      const before = Math.max(0, ...deltas.slice(-4).map(Math.abs));
       if (gap > GESTURE_GAP * 2) deltas.length = 0;
       deltas.push(delta);
       if (deltas.length > 8) deltas.shift();
@@ -102,16 +114,46 @@ export function chromeElastic(source: ScrollSource, signal: AbortSignal) {
       // and can't move a page pinned at its edge, so any of those means a new gesture too.
       // Tails jitter (1, 2, 1, 3 px) and include zero deltas, so a reversal needs 2 px against the
       // bounce, and growth must beat twice the largest of the last few deltas by 4 px.
+      //
+      // One odd event isn't enough: a 2 px reversal or a short pause inside a tail looked like a new
+      // gesture, and the rest of the tail then stretched the glass again, a ghost bounce after the
+      // real one. So such an event is only a candidate, and the next confirms it by carrying on the
+      // same way without shrinking (a new gesture builds up; a tail decays), or by being a sign
+      // itself. The candidate stays open through events of the same size (tails round to runs of
+      // equal deltas) and needs 2 px of growth to confirm, so jitter in a dying tail doesn't.
+      // Leaving the edge is real at once: judged by position, since an event's direction alone
+      // (a reversal at the top "can" scroll) says nothing about where the scroller is.
       if (spent) {
         const recent = deltas.slice(-4, -1).map(Math.abs);
-        const largest = recent.length ? Math.max(...recent) : 0;
-        const fresh =
-          gap > GESTURE_GAP * 2 ||
-          (Math.abs(delta) >= 2 && Math.sign(delta) === -spentDirection) ||
-          Math.abs(delta) > largest * 2 + 4 ||
-          !pinned;
-        if (!fresh) return;
+        const largest = Math.max(recent.length ? Math.max(...recent) : 0, deltas.length === 1 ? before : 0);
+        const size = Math.abs(delta),
+          direction = Math.sign(delta);
+        const sign =
+          anyGap > GESTURE_GAP * 2 ||
+          (size >= 2 && direction === -spentDirection) ||
+          size > largest * 2 + 4;
+        const atEdge = spentDirection < 0 ? y <= 0.5 : y >= max - 0.5;
+        const same = candidate !== null && direction === candidate.sign;
+        // A new gesture also outgrows the tail it interrupts: momentum resuming after a pause is
+        // larger than the stray event before it, but no larger than the tail was.
+        // Fingers back on the trackpad build up steadily (2, 6, 14, 26…) where no single event
+        // stands out; a tail never grows three times running.
+        const run = deltas.slice(-3);
+        const building =
+          run.length === 3 &&
+          run.every((d, i) => Math.sign(d) === direction && (!i || Math.abs(d) > Math.abs(run[i - 1]))) &&
+          Math.abs(run[2]) - Math.abs(run[0]) >= 6;
+        // A second pause confirms too: separate short swipes each follow one, a tail doesn't stall twice.
+        const paused = anyGap > GESTURE_GAP * 2;
+        const confirmed =
+          !atEdge || building || (same && (paused || (size >= candidate!.size + 2 && size > candidate!.tail)));
+        if (!confirmed) {
+          candidate =
+            same && size >= candidate!.size ? candidate : sign ? { sign: direction, size, tail: largest } : null;
+          return;
+        }
         spent = false;
+        candidate = null;
       }
       // A new gesture takes over a running animation from where it is, as Blink does.
       if (state === 'animated') {

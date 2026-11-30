@@ -4,6 +4,8 @@ import { fixedDocumentLens, isViewportFixed } from './fixed-document';
 import { geometry, isPageRoot, raster, readScene, type DisplayList } from './scene-reader';
 import { onMediaChange, prefersReducedTransparency } from './host-style';
 import { lensMaterial, type MaterialChangeOptions } from './lens-material';
+import { chromeElastic } from './scroll-elastic';
+import { elementScroll } from './scroll-source';
 import {
   contains,
   expand,
@@ -52,6 +54,7 @@ export {
   lensDeform,
   liftMachine,
   rubberBand,
+  bounces,
   softLimit,
   switchLift,
   tabLift,
@@ -188,6 +191,9 @@ const ignored = (target: Node) =>
     '[data-glass-lens],[data-glass-exclude]',
   );
 /** Within one phase of a flowing frame, every lens shares one read of the viewport and scroll. */
+// When the current flowing frame started: time-based state (a rubber band's animation) is read at
+// this instant, so a lens's prepare and its later check agree on where it is.
+let frameStarted = 0;
 let frame = 0,
   // True while a flowing frame's prepare or check phase runs; outside it, reads are fresh.
   phasing = false,
@@ -377,6 +383,7 @@ export function createGlassEngine({
   async function drawFlowing() {
     frame++;
     let started = performance.now();
+    frameStarted = started;
     const jobs: FlowJob[] = [];
     phasing = true;
     try {
@@ -739,6 +746,12 @@ export function createGlassEngine({
     window.addEventListener('resize', reposition, { signal });
     window.visualViewport?.addEventListener('resize', reposition, { signal });
     window.visualViewport?.addEventListener('scroll', wake, { signal });
+    // Chrome on macOS rubber-bands an element scroller in the compositor: its scrollTop stays at
+    // the edge and nothing in layout moves, so a lens beside it would show the content standing
+    // still while it bounces. Rerun Chrome's model (fixed lenses do the same for their scroller);
+    // it stays out where the scroller has `overscroll-behavior: none`.
+    const elastic = isPageRoot(root) ? undefined : chromeElastic(elementScroll(root as HTMLElement), signal);
+    if (elastic) window.addEventListener('wheel', () => wake(), { passive: true, signal });
     function resync() {
       for (const lens of lenses.values()) lens.hide();
       invalidate('visibility');
@@ -904,8 +917,13 @@ export function createGlassEngine({
           last = '';
         };
         const pageScene = isPageRoot(root);
+        const beside = !pageScene && !(root as HTMLElement).contains(host);
         function measure() {
-          const world = frameGeometry();
+          let world = frameGeometry();
+          // Beside an element scroller (not inside it, where it moves with the content), the lens
+          // samples the content where Chrome's rubber band has it.
+          const stretch = beside ? (elastic?.offset(phasing ? frameStarted : performance.now()) ?? 0) : 0;
+          if (stretch) world = { ...world, y: world.y - stretch };
           let lens: Rect, b: Rect;
           if (pageScene && !pinned && placed && placed.version === version) {
             lens = placed.lens;

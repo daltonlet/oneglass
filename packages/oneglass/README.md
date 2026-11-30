@@ -179,6 +179,8 @@ const panel = useRef<HTMLDivElement>(null);
 
 Without React: `engine.createScene({ root: scroller })`, and `attachLens(host, material, { fixed: true })` for a lens positioned beside it.
 
+Glass follows the scroller's rubber band too. Safari reports it; Chrome on macOS stretches a scroller in the compositor where the page can't see it, so the engine reruns Chrome's model from wheel events, for the page and for scroll containers alike. `overscroll-behavior: none` on the scroller (or the page) turns the bounce off, and with it the glass's. The same setting on a draggable element, a tab bar, a switch or a slider turns off their stretch past the ends.
+
 ### Canvas and video
 
 Glass reads a `<canvas>` or `<video>` once it's registered, because their pixels change without the DOM noticing. Video frames are then followed on their own; for a canvas, call the returned function after drawing.
@@ -438,7 +440,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 
 ### Also exported
 
-`presets`, `presetNames`, `isPresetName`, `parameters` (every parameter's range, step and unit, for building your own controls), `resolveMaterial`, `mixMaterial`, `createTabBar`, `tabIcons`, `bindDrag`, `bindSwitch`, `bindSlider`, `bindMenu`, `thumbRest`, `thumbHeld`, and the motion primitives behind the controls: `Spring`, `liftMachine`, `deform`, `rubberBand`, `softLimit`, `animator`, `scrollKeepalive` and `touchDisplayBoost`.
+`presets`, `presetNames`, `isPresetName`, `parameters` (every parameter's range, step and unit, for building your own controls), `resolveMaterial`, `mixMaterial`, `createTabBar`, `tabIcons`, `bindDrag`, `bindSwitch`, `bindSlider`, `bindMenu`, `thumbRest`, `thumbHeld`, and the motion primitives behind the controls: `Spring`, `liftMachine`, `deform`, `rubberBand`, `bounces` (whether an element allows a bounce on an axis: not under `overscroll-behavior: none`), `softLimit`, `animator`, `scrollKeepalive` and `touchDisplayBoost`.
 
 ## Materials
 

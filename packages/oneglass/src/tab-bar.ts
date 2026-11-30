@@ -1,6 +1,16 @@
 import type { GlassScene, Lens } from './index';
 import { mixMaterial, normalize, parseColor, type GlassMaterial } from './material';
-import { deform, liftMachine, reducedMotion, refreshBoost, rubberBand, Spring, tabLift, type SpringSpec } from './motion';
+import {
+  bounces,
+  deform,
+  liftMachine,
+  reducedMotion,
+  refreshBoost,
+  rubberBand,
+  Spring,
+  tabLift,
+  type SpringSpec,
+} from './motion';
 import { scrollSampler } from './scroll-sampler';
 
 /** 24 × 24 icon paths, drawn stroked for the outline glyph and filled for the selected one. */
@@ -288,12 +298,15 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
   let gesture: { origin: number; from: number; moved: boolean; settledAt: number; last: number } | null = null,
     touching = false,
     lastTick = performance.now();
+  // Past the first or last tab the lens follows on a rubber band, unless the bar has
+  // `overscroll-behavior-x: none` (read when a gesture starts).
+  let stretches = true;
+  const edge = (raw: number, clamped: number) => clamped + (stretches ? rubberBand(raw - clamped, 5 * unit, 0.12) : 0);
   function scrollTarget(g: NonNullable<typeof gesture>) {
     const lo = slotLeft(0),
       hi = slotLeft(items.length - 1);
     const raw = slotLeft(g.origin) + (g.from - scroller.scrollLeft);
-    const clamped = Math.max(lo, Math.min(hi, raw));
-    return clamped + rubberBand(raw - clamped, 5 * unit, 0.12);
+    return edge(raw, Math.max(lo, Math.min(hi, raw)));
   }
   // Runs on the phase-locked sampler: animation frames plus sub-frame timers.
   function tick() {
@@ -303,6 +316,7 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
     const offset = scroller.scrollLeft;
     if (!gesture && Math.abs(offset - base()) > 0.5 && pitch > 0)
       gesture = { origin: selected, from: base(), moved: true, settledAt: now, last: offset };
+      stretches = bounces(host, 'x');
     if (gesture) {
       if (offset !== gesture.last) {
         gesture.last = offset;
@@ -366,6 +380,7 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
       } else {
         const origin = indexAt(localX(e.touches[0].clientX));
         gesture = { origin, from: scroller.scrollLeft, moved: false, settledAt: performance.now(), last: scroller.scrollLeft };
+        stretches = bounces(host, 'x');
         if (!reducedMotion()) x.to(slotLeft(origin), tap);
       }
       if (!reducedMotion()) lift.press();
@@ -396,6 +411,7 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
       pointer = e.pointerId;
       startX = e.clientX;
       dragging = false;
+      stretches = bounces(host, 'x');
       pressedIndex = indexAt(localX(e.clientX));
       host.setPointerCapture(pointer);
       if (!reducedMotion()) {
@@ -416,7 +432,7 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
         hi = slotLeft(items.length - 1);
       const raw = localX(e.clientX) - face / 2;
       const clamped = Math.max(lo, Math.min(hi, raw));
-      x.to(clamped + rubberBand(raw - clamped, 5 * unit, 0.12), follow);
+      x.to(edge(raw, clamped), follow);
       drive.wake();
     },
     on,
