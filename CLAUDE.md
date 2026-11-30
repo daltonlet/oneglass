@@ -13,7 +13,7 @@ The user's inspiration for the library:
 ## Status (update when it changes)
 
 - Branch `engine-dx`, open as daltonlet/dalton-liquid-glass#4 (2026-11-29): the DX pass in the engine (radius from CSS, scheme-following presets, lens states and `fallback.css`, reduced transparency, `TabBar.update`, `Lens.set`), the rebuilt `/showcase`, rewritten READMEs (the package README is the user-facing doc; the root README is a contributor guide), gradient tiling, bundler checks, control form support, the simple-liquid-glass review, and the flowing-lens performance pass with its benchmark.
-- Branch `draggable-lenses` (local, on top of `engine-dx`, not pushed): lenses in motion drawn on the page thread, `bindDrag` and `<Glass drag>`, and the draggable showcase card and sandbox lens.
+- Branch `draggable-lenses` (pushed 2026-11-29, on top of `engine-dx`, no PR yet): lenses in motion drawn on the page thread, `bindDrag` and `<Glass drag>`, the draggable showcase card and sandbox lens, and springing material transitions. Drag and transitions confirmed on the iPhone.
 - `main` as of 2026-11-29. Two PRs were merged there:
   - daltonlet/dalton-liquid-glass#1 (`scroll-containers`): element-scroller support, and the restructure into this workspace with the new React bindings.
   - daltonlet/dalton-liquid-glass#2 (`react-showcase`): `/showcase` and `/sandbox`, the rebuilt controls, typing and JSDoc, and engine fixes.
