@@ -153,7 +153,7 @@ function SectionTabs({
   );
 }
 
-const DOCS = 'https://github.com/daltonlet/dalton-liquid-glass/tree/main/packages/oneglass#readme';
+const DOCS = 'https://github.com/daltonlet/oneglass/tree/main/packages/oneglass#readme';
 
 function Footer() {
   return (
@@ -168,7 +168,7 @@ function Footer() {
         <a href={DOCS}>Documentation</a>
         <Link href="/sandbox">Sandbox</Link>
         <Link href="/">Engine demos</Link>
-        <a href="https://github.com/daltonlet/dalton-liquid-glass">GitHub</a>
+        <a href="https://github.com/daltonlet/oneglass">GitHub</a>
       </nav>
       <EngineStats />
     </footer>

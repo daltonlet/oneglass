@@ -4,7 +4,7 @@
   "description": "Liquid glass for the web: WebGL refraction over live DOM, in step with native scrolling.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/daltonlet/dalton-liquid-glass.git",
+    "url": "git+https://github.com/daltonlet/oneglass.git",
     "directory": "packages/oneglass"
   },
   "keywords": [
