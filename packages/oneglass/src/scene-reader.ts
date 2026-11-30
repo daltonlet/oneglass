@@ -33,7 +33,33 @@ export interface ReadOptions {
   skipFixed?: boolean;
   /** Records the scene-space box of every element the read visits, for damage tracking. */
   boxes?: Map<Element, Rect>;
+  /**
+   * Where each subtree paints (`Extent`), recorded by a read and used by the next read of the same
+   * content to skip subtrees that miss its area. Valid only while the layout is unchanged apart
+   * from scrolling: the caller starts a new map when content changes. Keep one map per root and
+   * `skipFixed` setting.
+   */
+  extents?: Map<Element, Extent>;
 }
+
+/**
+ * Where a subtree can paint, in scene space: a rect, `false` for nowhere (hidden or excluded), or
+ * `null` when it moves with the scroll (it holds fixed or sticky content) and is always walked.
+ */
+export type Extent = Rect | null | false;
+const joinExtent = (a: Extent, b: Extent): Extent => {
+  if (a === null || b === null) return null;
+  if (a === false) return b;
+  if (b === false) return a;
+  const x = Math.min(a.x, b.x),
+    y = Math.min(a.y, b.y);
+  return {
+    x,
+    y,
+    width: Math.max(a.x + a.width, b.x + b.width) - x,
+    height: Math.max(a.y + a.height, b.y + b.height) - y,
+  };
+};
 
 export function isPageRoot(root: SceneRoot): root is Document | HTMLBodyElement | HTMLHtmlElement {
   return root instanceof Document || root === document.body || root === document.documentElement;
@@ -1042,21 +1068,38 @@ export function readScene(
   const before = (el: Element, s: CSSStyleDeclaration, b: Rect) => pseudo(el, s, b, '::before');
   const after = (el: Element, s: CSSStyleDeclaration, b: Rect) => pseudo(el, s, b, '::after');
 
-  function walk(el: Element) {
+  /**
+   * Walks one subtree into the list and returns where it paints. Reading the whole document's
+   * styles on every read cost more than the area itself (on the showcase, 1,281 elements: 3 ms
+   * for an 800 px strip, 4 ms for 2,400 px, in headless WebKit), and the flowing glass re-reads
+   * about once a screen while the page scrolls, inside a scroll frame. So a read records each
+   * subtree's extent, and the next read of the same content skips subtrees that miss its area.
+   */
+  function walk(el: Element): Extent {
+    const extent = walkInto(el);
+    options.extents?.set(el, extent);
+    return extent;
+  }
+  function walkInto(el: Element): Extent {
     if (
       el.hasAttribute('data-glass-lens') ||
       el.hasAttribute('data-glass-exclude') ||
       /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|HEAD|IFRAME|svg)$/i.test(el.tagName)
     )
-      return;
+      return false;
+    const known = options.extents?.get(el);
+    if (known === false || (known && !intersects(known, area))) return known;
     const s = getComputedStyle(el);
-    if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return;
+    if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
     // An element scroller may itself be fixed (a full-screen app shell); only its fixed
     // descendants stay put while its content scrolls.
-    if (options.skipFixed && s.position === 'fixed' && el !== element) return;
+    if (options.skipFixed && s.position === 'fixed' && el !== element) return false;
+    // Fixed and sticky content moves with the scroll: its subtree is walked every time.
+    const moves = s.position === 'fixed' || s.position === 'sticky';
     if (s.display === 'contents') {
-      for (const child of el.childNodes) if (child instanceof Element) walk(child);
-      return;
+      let extent: Extent = false;
+      for (const child of el.childNodes) if (child instanceof Element) extent = joinExtent(extent, walk(child));
+      return moves ? null : extent;
     }
     const b = local(el.getBoundingClientRect()),
       visible = intersects(b, area);
@@ -1067,8 +1110,11 @@ export function readScene(
       el !== document.body &&
       (s.overflowX !== 'visible' || s.overflowY !== 'visible');
     // A box outside the area can still cast a shadow into it.
-    if (!visible && clips && !(s.boxShadow !== 'none' && intersects(grow(b, shadowReach(parseShadows(s.boxShadow))), area)))
-      return;
+    if (!visible && clips) {
+      const reach = s.boxShadow === 'none' ? 0 : shadowReach(parseShadows(s.boxShadow));
+      const painted = grow(b, reach + spill);
+      if (!intersects(painted, area)) return moves ? null : painted;
+    }
     if (visible && (s.position === 'fixed' || s.position === 'sticky')) list.scrollSensitive = true;
     // Where the element draws: its page box, or inside a transformed frame its layout box there.
     let box = b;
@@ -1098,6 +1144,7 @@ export function readScene(
         inverse = frame.inverse();
       } else box = { x: center.x - width / 2, y: center.y - height / 2, width, height };
     } else own = null;
+    let extent: Extent = moves ? null : false;
     const r = cornerRadii(s, box),
       alpha = Number(s.opacity),
       shadows = parseShadows(s.boxShadow),
@@ -1118,6 +1165,7 @@ export function readScene(
       const rect = grow(b, spill - spillBefore);
       ops.push({ kind: 'layer', filter, top: rect.y, bottom: rect.y + rect.height, rect });
     }
+    extent = joinExtent(extent, grow(b, shadowReach(shadows) + spill));
     // An element scroller's own box sits at its current scroll offset in content coordinates, so
     // it can't go into tiles that outlive that offset. Its background is the ground instead.
     if (own) {
@@ -1167,7 +1215,7 @@ export function readScene(
       const closed = el instanceof HTMLDetailsElement && !el.open;
       for (const child of el.childNodes) {
         if (closed && !(child instanceof HTMLElement && child.tagName === 'SUMMARY')) continue;
-        if (child instanceof Element) walk(child);
+        if (child instanceof Element) extent = joinExtent(extent, walk(child));
         else if (visible && child instanceof Text) text(child, s, b);
       }
     }
@@ -1179,6 +1227,7 @@ export function readScene(
     if (filter) ops.push({ kind: 'unlayer' });
     spill = spillBefore;
     if (alpha !== 1) ops.push({ kind: 'pop' });
+    return extent;
   }
   const element = root instanceof Document ? root.documentElement : root;
   // The root's background covers its scrolling port at every offset.

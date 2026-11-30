@@ -246,7 +246,8 @@ export function fixedDocumentLens(
     listDamaged = false,
     // Regions changed since the list was read; tiles touching them read their own area afresh.
     patches: Rect[] = [],
-    // When content last changed in a region (`damage`), for deferring off-screen stale tiles.
+    // When content last changed in a region (`damage`) or a live source changed away from the lens,
+    // for deferring off-screen stale tiles.
     damagedAt = -Infinity,
     listAt = -Infinity;
   let owners: (number | undefined)[] = [];
@@ -254,8 +255,7 @@ export function fixedDocumentLens(
   const paintedTiles = new Set<number>();
   const current = new Map<number, number>();
   let pumpQueued = false,
-    pumpTimer = 0,
-    liveAt = 0;
+    pumpTimer = 0;
   // Presentation
   let shown = false,
     shownY = NaN;
@@ -824,19 +824,29 @@ export function fixedDocumentLens(
   for (let el: HTMLElement | null = host; el; el = el.parentElement)
     position.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
   const passive = { signal: events.signal, passive: true };
-  window.addEventListener('wheel', sampler.wake, passive);
-  window.addEventListener('touchstart', sampler.wake, passive);
-  window.addEventListener('touchmove', sampler.wake, passive);
+  // A page lens wakes for any input that can scroll the page. A lens that follows its own element
+  // scroller wakes only for input over that scroller or itself: woken by every wheel and touch on
+  // the page, the showcase's phone tab bar ran a third sampler (two timers, two worker messages and
+  // a frame callback per display frame) through every page scroll, phase-locked to the same
+  // instants as the navbar's and tab bar's scroll reads, and the bars dropped frames on the iPhone.
+  const inputs: EventTarget[] = source.element ? [source.element, host] : [window];
+  for (const target of inputs)
+    for (const type of ['wheel', 'touchstart', 'touchmove']) target.addEventListener(type, sampler.wake, passive);
   window.addEventListener('keydown', sampler.wake, passive);
-  // A lens that follows its own element scroller draws nothing that depends on the page's scroll
-  // (WebKit fires visual viewport scroll events for ordinary page scrolls), so it only wakes; real
-  // visual viewport moves still reach it through the viewport check in `sample`. Re-placing it on
-  // every page-scroll frame redrew the showcase's phone tab bar on every frame, off screen too.
+  // WebKit fires visual viewport scroll events for ordinary page scrolls. A lens that follows its
+  // own element scroller draws nothing that depends on the page's scroll, so it wakes only when the
+  // visual viewport itself moved (pinch zoom, the keyboard); re-placing it on every page-scroll
+  // frame redrew the phone tab bar on every frame, off screen too.
+  let visualAt = '';
   window.visualViewport?.addEventListener(
     'scroll',
     () => {
-      if (source.element) sampler.wake();
-      else placement();
+      if (!source.element) return placement();
+      const vv = window.visualViewport!,
+        at = `${vv.offsetLeft},${vv.offsetTop},${vv.scale}`;
+      if (at === visualAt) return;
+      visualAt = at;
+      sampler.wake();
     },
     passive,
   );
@@ -944,12 +954,17 @@ export function fixedDocumentLens(
       const need = sourceWindow(view);
       const [a, b] = tileSpan(strip, box.y, box.y + box.height);
       const [c, d] = tileSpan(strip, need.y, need.y + need.height);
-      const now = performance.now();
-      const all = now - liveAt > 500;
-      if (all) liveAt = now;
-      // Every frame, only the tiles the lens shows: a playing video beside a fixed bar otherwise
-      // repainted the bar's prefetched neighbor tile on every frame. The rest catch up twice a second.
-      for (let k = a; k <= b; k++) if ((k >= c && k <= d) || all) if (current.has(k)) current.set(k, STALE);
+      // Tiles the lens shows repaint on every change. Its prefetched tiles go stale too, but a
+      // playing source is damage that never settles, so like other damage away from the lens they
+      // wait until it stops or they come under the lens: a video in the prefetch ring had each bar
+      // repaint and upload its tiles twice a second, in bursts while the page scrolled past it.
+      let away = false;
+      for (let k = a; k <= b; k++)
+        if (current.has(k)) {
+          current.set(k, STALE);
+          if (k < c || k > d) away = true;
+        }
+      if (away) damagedAt = performance.now();
       schedulePump();
     },
   };

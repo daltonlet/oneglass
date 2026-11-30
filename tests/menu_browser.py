@@ -8,6 +8,10 @@ At the iPhone's layout (440 x 796 @3) it checks that the panel:
   other side would fit and while the viewport shrinks (an iOS toolbar);
 - stays the same distance from its button on every frame of a scroll, and the scroll costs the
   glass engine nothing (no invalidations, no flowing redraws);
+- keeps its alignment too: opened from a button on the screen's midline while the button is
+  still scaled from its press, it lines up with the button's unscaled edge, and stays there when
+  the button shifts a pixel across the midline and the viewport resizes (on iOS the panel jumped
+  sideways when a toolbar resize re-placed it);
 - grows from the button and back on the compositor, with its glass live at full size after;
 - answers the keyboard (arrows, Home, End, typeahead, one highlight, Escape back to the button),
   press-drag-select (press the button, drag to an item, release) and a press outside.
@@ -87,6 +91,41 @@ def stability(page, btn, label):
     page.wait_for_function(SETTLED, arg=btn, timeout=5000)
 
 
+LAYOUT_LEFT = f"""btn => {{ const b = document.querySelector(btn), r = b.getBoundingClientRect();
+  return {{panel: parseFloat(({PANEL})(btn).style.left), button: r.left + r.width / 2 - b.offsetWidth / 2 + scrollX}}; }}"""
+
+
+def alignment(page, btn, label):
+    """Open from a centered, still-pressed button; shift it across the midline and resize."""
+    width, height = page.viewport_size['width'], page.viewport_size['height']
+    scroll_button_to(page, btn, 250)
+    # The button's center half a pixel left of the midline.
+    center = """([btn, x]) => { const b = document.querySelector(btn), m = b.closest('.lg-menu');
+      m.style.left = '0px'; const r = b.getBoundingClientRect(); m.style.left = (x - (r.left + r.width / 2)) + 'px'; }"""
+    page.evaluate(center, [btn, width / 2 - 0.5])
+    # Narrow enough that neither alignment runs into the screen's edge inset.
+    page.evaluate(f"btn => ({PANEL})(btn).style.width = '200px'", btn)
+    box = page.locator(btn).bounding_box()
+    page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+    page.mouse.down()
+    page.wait_for_timeout(110)  # scaled up from the press, short of the 160 ms hold
+    page.mouse.up()
+    page.wait_for_function(f"btn => !({PANEL})(btn).hidden", arg=btn)
+    first = page.evaluate(LAYOUT_LEFT, btn)
+    assert abs(first['panel'] - round(first['button'])) <= 1, f'{label}: placed from the pressed scale {first}'
+    page.wait_for_function(SETTLED, arg=btn, timeout=5000)
+    page.evaluate(center, [btn, width / 2 + 0.5])
+    page.set_viewport_size({'width': width, 'height': height - 40})
+    page.wait_for_timeout(250)
+    after = page.evaluate(LAYOUT_LEFT, btn)
+    assert abs(after['panel'] - round(after['button'])) <= 1, f'{label}: alignment flipped on a re-place {first} {after}'
+    page.set_viewport_size({'width': width, 'height': height})
+    page.keyboard.press('Escape')
+    page.wait_for_function(SETTLED, arg=btn, timeout=5000)
+    page.evaluate(f"btn => {{ document.querySelector(btn).closest('.lg-menu').style.left = ''; ({PANEL})(btn).style.width = ''; }}", btn)
+    print(f'  {label}: alignment chosen at open, from the unscaled button, and kept')
+
+
 with sync_playwright() as playwright:
     for name in args.browsers:
         browser = getattr(playwright, name).launch()
@@ -102,6 +141,7 @@ with sync_playwright() as playwright:
             page.wait_for_function("document.getElementById('nav-glass').dataset.glass === 'live'", timeout=15000)
             assert page.get_attribute(btn, 'aria-haspopup') == 'menu'
             stability(page, btn, 'bindMenu')
+            alignment(page, btn, 'bindMenu')
 
             # Grows from the button on the compositor, then its glass is live at full size.
             scroll_button_to(page, btn, 200)
@@ -168,6 +208,7 @@ with sync_playwright() as playwright:
                 rbtn = '#sort-menu-test'
                 menu.evaluate("(el, id) => el.id = id", rbtn[1:])
                 stability(page, rbtn, 'GlassMenu')
+                alignment(page, rbtn, 'GlassMenu')
                 page.click(rbtn)
                 page.get_by_role('menuitem', name='Oldest').click()
                 page.wait_for_selector('text=Sort: Oldest')

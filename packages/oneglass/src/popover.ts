@@ -14,7 +14,7 @@ export interface PopoverOptions {
   /**
    * Which edges line up: the anchor's and the surface's left edges (`start`), right edges
    * (`end`), centers, or `auto`: the edge nearer the middle of the screen, so the surface opens
-   * inward.
+   * inward (chosen at open, like the side).
    * @default 'auto'
    */
   align?: 'start' | 'end' | 'center' | 'auto';
@@ -53,7 +53,7 @@ export interface AnchoredPopover {
   readonly open: boolean;
   /** The side the surface opened on; it keeps it until it closes. */
   readonly side: PopoverSide;
-  /** Place the surface again, on the same side (after its content changed size, say). */
+  /** Place the surface again, on the same side and alignment (after its content changed size, say). */
   place(): void;
   dispose(): void;
 }
@@ -62,8 +62,9 @@ export interface AnchoredPopover {
  * A surface (a menu panel, a select's list, a tooltip) that opens beside an anchor element, in
  * the browser's top layer (the `popover` attribute), so no container clips it.
  *
- * The side is chosen once, at open, and kept until the surface closes: an iOS toolbar sliding
- * or the page scrolling never flips it. Over a scrolling page the surface is placed in document
+ * The side and alignment are chosen once, at open, and kept until the surface closes: an iOS
+ * toolbar sliding or the page scrolling never flips them. The anchor is measured without its own
+ * transform, so a pressed button's scale doesn't shift the surface as it springs back. Over a scrolling page the surface is placed in document
  * coordinates (`position: absolute` in the top layer, whose containing block scrolls with the
  * page), so the browser carries it with its anchor on the compositor, and scrolling runs no
  * script and moves nothing the glass engine needs to redraw. An anchor under a fixed element
@@ -88,6 +89,9 @@ export function anchorPopover(
   surface.setAttribute('data-glass-exclude', '');
   let opened = false,
     side: PopoverSide = options.side ?? 'below',
+    // Whether the surface's left edge lines up with the anchor's (`auto` and `start`), chosen at
+    // open with the side.
+    startAligned = true,
     // How the surface follows its anchor: carried by the page (`page`) or fixed to the viewport
     // (`fixed`), and whether page scrolls move it anyway (a sticky anchor, or no top layer).
     mode: 'page' | 'fixed' = 'page',
@@ -121,10 +125,40 @@ export function anchorPopover(
     };
   }
 
-  /** Place beside the anchor; `choose` picks the side (only at open). */
+  /**
+   * The anchor's box without its own transform, around the same center: a pressed button scales
+   * up and springs back, and a surface placed from the scaled box drifted as it settled. (On iOS,
+   * centered on the screen, the half-pixel shift also flipped `auto` alignment on the next
+   * re-place, a toolbar resize, and the panel jumped sideways.)
+   */
+  function anchorBox() {
+    const r = anchor.getBoundingClientRect(),
+      s = getComputedStyle(anchor);
+    let sx = 1,
+      sy = 1;
+    if (s.transform && s.transform !== 'none') {
+      const m = new DOMMatrixReadOnly(s.transform);
+      sx = Math.hypot(m.a, m.b);
+      sy = Math.hypot(m.c, m.d);
+    }
+    if (s.scale && s.scale !== 'none') {
+      const [x, y = x] = s.scale.split(/\s+/).map(Number);
+      sx *= x;
+      sy *= y;
+    }
+    if (!(sx > 0 && sy > 0) || (sx === 1 && sy === 1)) return r;
+    const width = r.width / sx,
+      height = r.height / sy,
+      x = r.left + r.width / 2 - width / 2,
+      y = r.top + r.height / 2 - height / 2;
+    return { left: x, top: y, right: x + width, bottom: y + height, width, height };
+  }
+
+  /** Place beside the anchor; `choose` picks the side and alignment (only at open). */
   function place(choose = false) {
-    const b = anchor.getBoundingClientRect(),
+    const b = anchorBox(),
       view = visible();
+    const align = options.align ?? 'auto';
     const below = view.top + view.height - inset - (b.bottom + gap),
       above = b.top - gap - (view.top + inset);
     if (choose) {
@@ -142,14 +176,13 @@ export function anchorPopover(
               ? 'below'
               : 'above';
       surface.dataset.side = side;
+      startAligned = align === 'start' || (align === 'auto' && b.left + b.width / 2 <= view.left + view.width / 2);
     }
     const room = Math.floor(side === 'below' ? below : above);
     surface.style.setProperty('--lg-popover-room', `${Math.max(120, room)}px`);
     width = surface.offsetWidth;
     height = surface.offsetHeight;
-    const align = options.align ?? 'auto';
-    const start = align === 'start' || (align === 'auto' && b.left + b.width / 2 < view.left + view.width / 2);
-    let left = align === 'center' ? b.left + (b.width - width) / 2 : start ? b.left : b.right - width;
+    let left = align === 'center' ? b.left + (b.width - width) / 2 : startAligned ? b.left : b.right - width;
     left = Math.max(view.left + inset, Math.min(view.left + view.width - inset - width, left));
     const top = side === 'below' ? b.bottom + gap : b.top - gap - height;
     // In the page's coordinates, unless the surface is fixed to the viewport.
