@@ -187,6 +187,8 @@ function EngineStats() {
   const [text, setText] = useState('');
   useEffect(() => {
     if (!engine) return;
+    // For tests and the console: the showcase's engine, for `stats()` and `measureFrames()`.
+    (window as { __glassEngine?: typeof engine }).__glassEngine = engine;
     const update = () => {
       const s = engine.stats();
       setText(`${s.backend} renderer · ${s.presented} frames · ${s.sceneReads} scene reads`);

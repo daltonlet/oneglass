@@ -1,6 +1,6 @@
-import { bindMenu, bindSlider, bindSwitch, createGlassEngine, presets, thumbRest } from 'oneglass';
+import { bindDrag, bindMenu, bindSlider, bindSwitch, createGlassEngine, presets, thumbRest } from 'oneglass';
 import { attachPrint } from './live-print';
-import { dragLens, names } from './interaction';
+import { names } from './interaction';
 const element = (id: string) => document.getElementById(id)!;
 for (const container of document.querySelectorAll('.rows')) {
   for (const [i, name] of names.entries()) {
@@ -17,12 +17,14 @@ for (const container of document.querySelectorAll('.rows')) {
   }
 }
 const engine = createGlassEngine({ worker: new URLSearchParams(location.search).get('worker') !== 'off' });
+// For tests and the console.
+(window as { __engine?: typeof engine }).__engine = engine;
 const doc = engine.createScene(),
   panel = engine.createScene({ root: element('scroller') });
 const movable = doc.attachLens(element('free-lens'), { radius: 38 });
 const fixed = doc.attachLens(element('fixed-lens'), { radius: 32 });
 const scoped = panel.attachLens(element('panel-lens'), { radius: 34 });
-const drag = dragLens(element('free-lens'), movable.invalidate);
+const drag = bindDrag(element('free-lens'));
 const live = element('live-print') as HTMLCanvasElement;
 let releasePrint = attachPrint(doc, live, false);
 // Thumbs start as opaque white and clear into lenses as they lift.
@@ -55,7 +57,7 @@ element('inspect').onclick = () => {
   element('inspect').setAttribute('aria-pressed', String(inspection));
   for (const lens of [movable, fixed, scoped]) lens.update({ inspection });
 };
-element('reset').onclick = drag.reset;
+element('reset').onclick = () => drag.set(0, 0, true);
 function stats() {
   const s = engine.stats();
   const message = s.backend + ' · ' + s.textMeasurements + ' text measurements · ' + s.presented + ' frames';

@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Glass, GlassMenu, GlassSlider, GlassSwitch, useGlassEngine, useGlassScene } from 'oneglass/react';
 import { attachPrint } from '../../../../playground/live-print';
-import { dragLens, names } from '../../../../playground/interaction';
+import { names } from '../../../../playground/interaction';
+import { bindDrag, type GlassDrag } from 'oneglass';
 
 function Rows() {
   return (
@@ -54,9 +55,9 @@ function Lab() {
     [refraction, setRefraction] = useState(11);
   const panel = useRef<HTMLDivElement>(null),
     plate = useRef<HTMLDivElement>(null),
-    drag = useRef<ReturnType<typeof dragLens> | null>(null);
+    drag = useRef<GlassDrag | null>(null);
   useEffect(() => {
-    const controller = dragLens(plate.current!.querySelector<HTMLElement>('.sample-lens')!, () => {});
+    const controller = bindDrag(plate.current!.querySelector<HTMLElement>('.sample-lens')!);
     drag.current = controller;
     return () => {
       controller.dispose();
@@ -78,7 +79,7 @@ function Lab() {
         <button aria-pressed={inspection} onClick={() => setInspection((v) => !v)}>
           Alignment view
         </button>
-        <button onClick={() => drag.current?.reset()}>Center lens</button>
+        <button onClick={() => drag.current?.set(0, 0, true)}>Center lens</button>
         <Stats />
       </div>
       <div className="plate" id="print" ref={plate}>

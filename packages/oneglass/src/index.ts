@@ -1,8 +1,9 @@
 import { Backend } from './backend';
+import { makeOptics } from './optics';
 import { fixedDocumentLens, isViewportFixed } from './fixed-document';
 import { geometry, isPageRoot, raster, readScene, type DisplayList } from './scene-reader';
 import { onMediaChange, prefersReducedTransparency } from './host-style';
-import { lensMaterial } from './lens-material';
+import { lensMaterial, type MaterialChangeOptions } from './lens-material';
 import {
   contains,
   expand,
@@ -29,8 +30,21 @@ export {
   type PresetName,
 } from './material';
 export { createTabBar, tabIcons, type TabBarOptions, type TabBarUpdate, type TabItem } from './tab-bar';
-export { bindMenu, bindSlider, bindSwitch, thumbHeld, thumbRest, type MenuOptions, type SwitchOptions, type ThumbOptions } from './controls';
+export {
+  bindDrag,
+  bindMenu,
+  bindSlider,
+  bindSwitch,
+  thumbHeld,
+  thumbRest,
+  type DragOptions,
+  type GlassDrag,
+  type MenuOptions,
+  type SwitchOptions,
+  type ThumbOptions,
+} from './controls';
 export type { ScrollSource } from './scroll-source';
+export { materialSpring, type MaterialChangeOptions, type MaterialTransition } from './lens-material';
 export {
   Spring,
   animator,
@@ -91,8 +105,14 @@ interface Stats {
   invalidations: Record<string, number>;
   /** Changes confined to a region: only lenses over it repaint. */
   damages: number;
+  /** Scroll events from scrollers nested in a scene, each confined to the scroller's box. */
+  nestedScrolls: number;
   /** Times a fixed lens planned its tile strip afresh, which repaints every tile. */
   stripPlans: number;
+  /** Frames in which an on-screen flowing lens had moved, and of those, frames whose glass for
+   * the new place was presented in the same task, so the browser shows glass and element together. */
+  movingFrames: number;
+  movingOnTime: number;
   /** Fixed-lens tiles painted for the first time under their strip, and painted again (evicted from the ring and back, or stale). */
   tilesFirst: number;
   tilesAgain: number;
@@ -106,10 +126,14 @@ interface Stats {
   maxTextureSize: number;
 }
 export interface Lens {
-  /** Merge fields into the material: `lens.update({ blur: 6 })` keeps everything else. */
-  update(material: GlassMaterial): void;
-  /** Replace the material: fields it leaves out return to the preset's or the defaults. */
-  set(material: GlassMaterial): void;
+  /**
+   * Merge fields into the material: `lens.update({ blur: 6 })` keeps everything else. The glass
+   * springs from what it shows to the new material; pass `{ transition: false }` to jump (for a
+   * material you drive every frame yourself) or a spring (`{ transition: { response: 0.6 } }`).
+   */
+  update(material: GlassMaterial, options?: MaterialChangeOptions): void;
+  /** Replace the material: fields it leaves out return to the preset's or the defaults. Springs as `update` does. */
+  set(material: GlassMaterial, options?: MaterialChangeOptions): void;
   /** Re-measure after the element moves in a way observers can't see (a CSS animation). */
   invalidate(): void;
   /** The element's color scheme as the lens last read it. */
@@ -146,6 +170,13 @@ export interface GlassScene {
 }
 /** A flowing lens's frame after `prepare`: render it, check it is still current, then present it. */
 interface FlowJob {
+  /** The lens moved since its last frame (dragged or animated), as opposed to new content. */
+  moved: boolean;
+  /**
+   * For a lens in motion: render now, on the page, so the glass is presented in the same frame
+   * as the move. Undefined when that path is off or unavailable; `render` is used then.
+   */
+  renderSync?(): CanvasImageSource | undefined;
   render(): Promise<CanvasImageSource | undefined>;
   check(): boolean;
   finish(frame: CanvasImageSource | undefined, current: boolean): void;
@@ -297,7 +328,10 @@ export function createGlassEngine({
     flowingRasterMs: 0,
     invalidations: {},
     damages: 0,
+    nestedScrolls: 0,
     stripPlans: 0,
+    movingFrames: 0,
+    movingOnTime: 0,
     tilesFirst: 0,
     tilesAgain: 0,
     tileTrace: [],
@@ -324,7 +358,9 @@ export function createGlassEngine({
           await drawFlowing();
         } finally {
           running = false;
-          if (again) {
+          // While a lens is in motion, draw every frame: waiting for its next style change to ask
+          // for a frame lands a frame late, so the glass would only catch up on every other one.
+          if (again || performance.now() < motionUntil) {
             again = false;
             wake();
           }
@@ -351,13 +387,29 @@ export function createGlassEngine({
     } finally {
       phasing = false;
     }
-    const settled: { job: FlowJob; frame: CanvasImageSource | undefined }[] = [];
+    // Glass presented before the frame's first macrotask yield shows with the element's move.
+    let synchronous = true;
+    setTimeout(() => (synchronous = false));
+    const presentMoved = (job: FlowJob, frame: CanvasImageSource | undefined, current: boolean) => {
+      job.finish(frame, current);
+      if (job.moved && frame && current && synchronous) counters.movingOnTime++;
+    };
+    counters.movingFrames += jobs.filter((job) => job.moved).length;
+    // Lenses in motion first, synchronously: their glass reaches the screen with their move.
+    const waiting: FlowJob[] = [];
     for (const job of jobs) {
+      const frame = job.renderSync?.();
+      if (frame) presentMoved(job, frame, job.check());
+      else waiting.push(job);
+    }
+    const settled: { job: FlowJob; frame: CanvasImageSource | undefined }[] = [];
+    for (const job of waiting) {
       const onPage = shared?.mode === 'main';
       if (!onPage) counters.flowingMs += performance.now() - started;
       const frame = await job.render();
       if (!onPage) started = performance.now();
-      if (frame && !(typeof ImageBitmap !== 'undefined' && frame instanceof ImageBitmap)) job.finish(frame, job.check());
+      if (frame && !(typeof ImageBitmap !== 'undefined' && frame instanceof ImageBitmap))
+        presentMoved(job, frame, job.check());
       else settled.push({ job, frame });
     }
     // The checks read where each lens is now, after the renders; not the frame's first reads.
@@ -369,7 +421,7 @@ export function createGlassEngine({
     } finally {
       phasing = false;
     }
-    settled.forEach(({ job, frame }, i) => job.finish(frame, current[i]));
+    settled.forEach(({ job, frame }, i) => presentMoved(job, frame, current[i]));
     counters.flowingMs += performance.now() - started;
   }
   // Shared by reference with the fixed document lens so `tune` applies immediately.
@@ -392,6 +444,33 @@ export function createGlassEngine({
     for (const scene of scenes) scene.invalidate();
   }, engineEvents.signal);
   let shared: Backend | undefined;
+  // Until when a flowing lens counts as in motion (300 ms after its last move).
+  let motionUntil = -Infinity;
+  /**
+   * The page-thread renderer for lenses in motion (dragged or animated). A worker frame arrives a
+   * frame or more after the move that asked for it, so moving glass trailed its element; drawn
+   * here, from the lens's resident sheet, it is presented in the frame that moved it. Created on
+   * first use; null once unavailable (no WebGL 2, or its context was lost).
+   */
+  let mover:
+    | { canvas: HTMLCanvasElement; optics: ReturnType<typeof makeOptics>; uploaded: Map<number, number> }
+    | null
+    | undefined;
+  function moverRenderer() {
+    if (mover !== undefined) return mover;
+    try {
+      const canvas = document.createElement('canvas');
+      const optics = makeOptics(canvas);
+      canvas.addEventListener('webglcontextlost', (event) => {
+        event.preventDefault();
+        mover = null;
+      });
+      mover = { canvas, optics, uploaded: new Map() };
+    } catch {
+      mover = null;
+    }
+    return mover;
+  }
   // Every viewport-fixed document lens has its own surface and resident tiles.
   const fixedLenses = new Set<ReturnType<typeof fixedDocumentLens>>();
   let releaseBoost: (() => void) | undefined;
@@ -637,10 +716,16 @@ export function createGlassEngine({
             event.target === document.scrollingElement))
       ) {
         for (const lens of lenses.values()) lens.scroll();
-      } else if (event.target instanceof Node && element.contains(event.target) && !ignored(event.target)) {
-        // A nested scroller moved its content. Scrolling inside a lens or excluded content (a
-        // control's own native scroller, for example) changes nothing the glass samples.
-        invalidate('nested-scroll');
+      } else if (event.target instanceof Element && element.contains(event.target) && !ignored(event.target)) {
+        // A nested scroller moved its content, which stays inside its box (a scroll container
+        // clips), and the box itself didn't move: only the glass over that box repaints. (Scrolling
+        // inside a lens or excluded content, such as a control's own native scroller, changes
+        // nothing the glass samples.) Invalidating the scene instead repainted every lens and
+        // fixed tile on the page on every frame the panel scrolled.
+        const world = geometry(root),
+          r = event.target.getBoundingClientRect();
+        damage({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height });
+        counters.nestedScrolls++;
       }
       wake();
     }
@@ -759,7 +844,12 @@ export function createGlassEngine({
           ctx.globalCompositeOperation = 'copy';
           ctx.drawImage(frame, 0, 0, w, h);
         }
-        const look = lensMaterial(host, initial, reduce, lensOptions.onScheme);
+        // A material transition steps here, and the lens redraws with each step.
+        const look = lensMaterial(host, initial, reduce, lensOptions.onScheme, () => {
+          if (!alive) return;
+          restyled();
+          wake();
+        });
         let material = look.current,
           materialVersion = 0,
           // The host's style may have changed: re-read its radius and color scheme before drawing.
@@ -778,6 +868,10 @@ export function createGlassEngine({
           marginStale = false,
           paintedX = NaN,
           paintedY = NaN,
+          // Where the lens was when its glass was last presented.
+          presentedLens: Rect | undefined,
+          // When the lens last moved (relative to the scene), for `inMotion`.
+          movedAt = -Infinity,
           // Whether the lens may move relative to the page: a positioned or transformed host (moved
           // by script or animation) from the start, an in-flow one once it has left its sheet.
           roamed = !needsPosition || getComputedStyle(host).transform !== 'none';
@@ -876,6 +970,11 @@ export function createGlassEngine({
           // Within one content version a re-read (to cover more of the page) holds the same
           // content, so the sheet is repainted only for new content, a new area or scale, or a
           // list whose fixed or sticky content moved with the scroll.
+          // In motion: moved within the last 300 ms (a drag or an animation, not new content).
+          const stamp = performance.now();
+          if (presentedLens && !equalRect(presentedLens, lens)) movedAt = stamp;
+          const inMotion = stamp - movedAt < 300;
+          if (inMotion) motionUntil = Math.max(motionUntil, movedAt + 300);
           const moved = !area || scale !== nextScale || !contains(area, need);
           // Damage under what the lens samples repaints now. Damage only in the sheet's margin
           // is remembered, and repaints if the lens moves within the sheet before then.
@@ -890,7 +989,8 @@ export function createGlassEngine({
             // only with layout, which repaints anyway, so it starts with a small margin (a fifth of
             // the area at 200 × 120) and gets the wide one once it has left its sheet.
             if (area && !contains(area, need)) roamed = true;
-            if (moved) area = expand(need, roamed ? 80 : 16);
+            // A lens in motion gets a wide margin, so it leaves its sheet (and repaints) less often.
+            if (moved) area = expand(need, inMotion ? 160 : roamed ? 80 : 16);
             scale = nextScale;
             dirtyPixels = true;
           }
@@ -931,7 +1031,25 @@ export function createGlassEngine({
           ].join('/');
           if (last === key) return;
           const sheetArea = area;
+          const movedNow = !!presentedLens && !equalRect(presentedLens, lens);
+          const job = { id, revision: texture, sheet: sheetArea, lens, clip, scale, material };
           return {
+            moved: movedNow,
+            renderSync:
+              inMotion && backend.mode !== 'unavailable'
+                ? () => {
+                    const page = moverRenderer();
+                    if (!page) return undefined;
+                    try {
+                      page.optics.draw(job, page.uploaded.get(id) !== texture ? sheet : undefined);
+                      page.uploaded.set(id, texture);
+                      return page.canvas;
+                    } catch {
+                      page.uploaded.delete(id);
+                      return undefined;
+                    }
+                  }
+                : undefined,
             async render() {
               try {
                 return await backend.render(
@@ -973,6 +1091,7 @@ export function createGlassEngine({
                 if (canvas.style.visibility !== 'visible') canvas.style.visibility = 'visible';
                 setState('live');
                 last = key;
+                presentedLens = lens;
                 counters.presented++;
                 counters.flowingPresented++;
               } catch {
@@ -986,12 +1105,12 @@ export function createGlassEngine({
         }
         const flow = { prepare };
         const handle: Lens = {
-          update(next) {
-            if (look.update(next)) restyled();
+          update(next, options) {
+            if (look.update(next, options)) restyled();
             wake();
           },
-          set(next) {
-            if (look.set(next)) restyled();
+          set(next, options) {
+            if (look.set(next, options)) restyled();
             wake();
           },
           invalidate: restyle,
@@ -999,9 +1118,12 @@ export function createGlassEngine({
           dispose() {
             if (!alive) return;
             alive = false;
+            look.dispose();
             frames.delete(flow);
             lenses.delete(host);
             hosts.delete(host);
+            mover?.optics.drop(id);
+            mover?.uploaded.delete(id);
             lensResize.disconnect();
             placement.disconnect();
             backend.drop(id);
@@ -1103,6 +1225,8 @@ export function createGlassEngine({
       if (disposed) return;
       disposed = true;
       engineEvents.abort();
+      mover?.optics.dispose();
+      mover = null;
       cancelAnimationFrame(raf);
       for (const scene of scenes) scene.dispose();
       shared?.dispose();

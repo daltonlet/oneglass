@@ -9,6 +9,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentPropsWithoutRef,
   type ElementType,
   type ForwardedRef,
@@ -16,11 +17,14 @@ import {
   type RefObject,
 } from 'react';
 import {
+  bindDrag,
   bindMenu,
   bindSlider,
   bindSwitch,
   createTabBar,
   thumbRest,
+  type DragOptions,
+  type MaterialTransition,
   type GlassEngine,
   type GlassEngineOptions,
   type GlassMaterial,
@@ -61,14 +65,50 @@ export function GlassProvider({ children, ...options }: GlassProviderProps) {
 }
 
 /**
- * Hold a scene for as long as the component is mounted, on the scroller it follows: an explicit
- * ref, else the nearest `GlassScroller`, else the primary scroller, else the page. `use` runs with
- * each scene and returns its cleanup.
+ * Hold a scene on the scroller a component's glass follows: an explicit ref, else the nearest
+ * `GlassScroller`, else the primary scroller, else the page. `use` runs with each scene and
+ * returns its cleanup; the returned function stops it.
  *
  * It starts in a microtask at the end of the commit, by which time every scroller in that commit
  * has mounted and registered, whatever order the tree puts them in; still before the paint. A
  * lens following the primary scroller moves to a new one when it registers.
  */
+function bindScene(
+  runtime: GlassRuntime,
+  scoped: RefObject<HTMLElement | null> | null,
+  scroller: RefObject<HTMLElement | null> | undefined,
+  use: (scene: GlassScene) => () => void,
+) {
+  let alive = true,
+    current: { root: HTMLElement | null; stop: () => void } | undefined;
+  const follow = () => {
+    if (!alive) return;
+    const root = scroller?.current ?? scoped?.current ?? runtime.primary();
+    if (current && current.root === root) return;
+    current?.stop();
+    current = undefined;
+    // A scroller in context that hasn't mounted yet: wait for it.
+    if (scoped && !scoped.current && !scroller?.current) return;
+    const [scene, release] = runtime.scene(root);
+    const stopUse = use(scene);
+    current = {
+      root,
+      stop: () => {
+        stopUse();
+        release();
+      },
+    };
+  };
+  queueMicrotask(follow);
+  const unsubscribe = scroller || scoped ? undefined : runtime.subscribe(follow);
+  return () => {
+    alive = false;
+    unsubscribe?.();
+    current?.stop();
+  };
+}
+
+/** `bindScene` for as long as the component is mounted, for hooks that don't own an element. */
 function useSceneEffect(
   scroller: RefObject<HTMLElement | null> | undefined,
   use: (scene: GlassScene) => () => void,
@@ -78,36 +118,11 @@ function useSceneEffect(
   const scoped = useContext(ScrollerContext);
   const latest = useRef(use);
   latest.current = use;
-  useClientLayoutEffect(() => {
-    let alive = true,
-      current: { root: HTMLElement | null; stop: () => void } | undefined;
-    const follow = () => {
-      if (!alive) return;
-      const root = scroller?.current ?? scoped?.current ?? runtime.primary();
-      if (current && current.root === root) return;
-      current?.stop();
-      current = undefined;
-      // A scroller in context that hasn't mounted yet: wait for it.
-      if (scoped && !scoped.current && !scroller?.current) return;
-      const [scene, release] = runtime.scene(root);
-      const stopUse = latest.current(scene);
-      current = {
-        root,
-        stop: () => {
-          stopUse();
-          release();
-        },
-      };
-    };
-    queueMicrotask(follow);
-    const unsubscribe = scroller || scoped ? undefined : runtime.subscribe(follow);
-    return () => {
-      alive = false;
-      unsubscribe?.();
-      current?.stop();
-    };
+  useClientLayoutEffect(
+    () => bindScene(runtime, scoped, scroller, (scene) => latest.current(scene)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runtime, scoped, scroller, ...deps]);
+    [runtime, scoped, scroller, ...deps],
+  );
 }
 
 /** The scene a component's glass belongs to, once mounted in the browser. */
@@ -124,20 +139,15 @@ export function useGlassScene(scroller?: RefObject<HTMLElement | null>): GlassSc
   return scene;
 }
 
-/** The engine, once mounted in the browser: for `stats()`, `tune()` and `measureFrames()`. */
+/**
+ * The engine once glass on the page has started it (`null` before, and on the server): for
+ * `stats()`, `tune()` and `measureFrames()`. It reads the engine without holding it.
+ */
 export function useGlassEngine(): GlassEngine | null {
   const runtime = useRuntime();
-  const [engine, setEngine] = useState<GlassEngine | null>(null);
-  useEffect(() => {
-    const [next, release] = runtime.acquire();
-    setEngine(next);
-    return () => {
-      release();
-      setEngine(null);
-    };
-  }, [runtime]);
-  return engine;
+  return useSyncExternalStore(runtime.subscribeEngine, runtime.current, serverEngine);
 }
+const serverEngine = () => null;
 
 /** How a lens looks and what it follows. Shared by `Glass`, `useLens` and the controls. */
 export interface LensConfig {
@@ -178,6 +188,13 @@ export interface LensConfig {
    * primary one) or the page. Pass the ref of an element with `overflow: auto`.
    */
   scroller?: RefObject<HTMLElement | null>;
+  /**
+   * How material changes reach the glass. By default the glass springs from what it shows to the
+   * new material (critically damped, 0.35 s), so state-driven changes such as a hover ease in.
+   * `false` jumps; a spring such as `{ response: 0.6 }` sets the pace.
+   * @default true
+   */
+  transition?: MaterialTransition;
 }
 
 // The material as written; the engine resolves the preset, scheme and radius.
@@ -197,10 +214,7 @@ export function useLens(
   const lens = useRef<Lens | null>(null);
   const exposed = useRef(lensRef);
   exposed.current = lensRef;
-  const material = materialOf(config);
-  const key = JSON.stringify(material);
-  const latest = useRef(material);
-  latest.current = material;
+  const latest = useMaterial(lens, config);
   const { fixed, overflow } = config;
   useSceneEffect(
     config.scroller,
@@ -219,13 +233,27 @@ export function useLens(
     },
     [host, fixed, overflow],
   );
+  return lens;
+}
+
+/**
+ * The material as written, kept current for attaching, and applied in place when it changes: the
+ * one effect a lens needs, and it runs only for a new material (a JSON key), not every render.
+ */
+function useMaterial(lens: RefObject<Lens | null>, config: LensConfig) {
+  const material = materialOf(config);
+  const key = JSON.stringify(material);
+  const latest = useRef(material);
+  latest.current = material;
+  const transition = useRef(config.transition);
+  transition.current = config.transition;
   const applied = useRef(key);
   useClientLayoutEffect(() => {
     if (applied.current === key) return;
     applied.current = key;
-    lens.current?.set(latest.current);
+    lens.current?.set(latest.current, { transition: transition.current ?? true });
   }, [key]);
-  return lens;
+  return latest;
 }
 
 /**
@@ -233,18 +261,55 @@ export function useLens(
  * a function to call after drawing a canvas; video frames are followed on their own.
  */
 export function useGlassSource(source: RefObject<SourceElement | null>, scroller?: RefObject<HTMLElement | null>) {
-  const scene = useGlassScene(scroller);
   const handle = useRef<{ invalidate(): void } | null>(null);
-  useEffect(() => {
-    if (!scene || !source.current) return;
-    const registered = scene.registerSource(source.current);
-    handle.current = registered;
-    return () => {
-      handle.current = null;
-      registered.dispose();
-    };
-  }, [scene, source]);
+  useSceneEffect(
+    scroller,
+    (scene) => {
+      const element = source.current;
+      if (!element) return () => {};
+      const registered = scene.registerSource(element);
+      handle.current = registered;
+      return () => {
+        handle.current = null;
+        registered.dispose();
+      };
+    },
+    [source],
+  );
   return useCallback(() => handle.current?.invalidate(), []);
+}
+
+/** `bindDrag`'s options, with `bounds` as a ref (or `'parent'`, or `null` for none). */
+export interface GlassDragOptions extends Omit<DragOptions, 'bounds'> {
+  /**
+   * The box the element stays in: `'parent'`, a ref to another element, or `null` for none.
+   * @default 'parent'
+   */
+  bounds?: 'parent' | RefObject<HTMLElement | null> | null;
+}
+
+/**
+ * Let a pointer, a finger or the arrow keys move an element (`bindDrag`). Pass `true` or options;
+ * `false` or nothing leaves it in place. Callbacks needn't be memoized.
+ */
+export function useGlassDrag(host: RefObject<HTMLElement | null>, drag: boolean | GlassDragOptions | undefined) {
+  const options = typeof drag === 'object' ? drag : {};
+  const latest = useRef(options);
+  latest.current = options;
+  const enabled = !!drag;
+  const { bounds, momentum, keyboard } = options;
+  useClientLayoutEffect(() => {
+    const element = host.current;
+    if (!enabled || !element) return;
+    const binding = bindDrag(element, {
+      bounds: bounds === undefined || bounds === null || bounds === 'parent' ? bounds : () => bounds.current,
+      momentum,
+      keyboard,
+      onMove: (x, y) => latest.current.onMove?.(x, y),
+      onHold: (held) => latest.current.onHold?.(held),
+    });
+    return () => binding.dispose();
+  }, [host, enabled, bounds, momentum, keyboard]);
 }
 
 /** Where to hand an attached lens: a ref object, or a function called with it and with null. */
@@ -271,6 +336,13 @@ type GlassOwnProps<T extends ElementType> = LensConfig & {
    * to call `lens.update()` imperatively or hand the lens to a controller.
    */
   lensRef?: LensRef;
+  /**
+   * Let a pointer, a finger or the arrow keys move it, kept inside its parent unless `bounds`
+   * says otherwise. The engine draws glass in motion in the frame that moved it.
+   * @example drag
+   * @example drag={{ bounds: stageRef, onMove: (x, y) => … }}
+   */
+  drag?: boolean | GlassDragOptions;
 };
 export type GlassProps<T extends ElementType = 'div'> = GlassOwnProps<T> &
   Omit<ComponentPropsWithoutRef<T>, keyof GlassOwnProps<T>>;
@@ -285,18 +357,81 @@ export type GlassProps<T extends ElementType = 'div'> = GlassOwnProps<T> &
  * ```
  */
 export const Glass = forwardRef(function Glass(
-  { as, preset, material, fixed, overflow, scroller, lensRef, ...rest }: GlassProps<ElementType>,
+  { as, preset, material, fixed, overflow, scroller, transition, lensRef, drag, ...rest }: GlassProps<ElementType>,
   ref: ForwardedRef<HTMLElement>,
 ) {
   const Element = (as ?? 'div') as ElementType;
   const host = useRef<HTMLElement | null>(null);
-  useLens(host, { preset, material, fixed, overflow, scroller }, lensRef);
+  const lens = useRef<Lens | null>(null);
+  const exposed = useRef(lensRef);
+  exposed.current = lensRef;
+  const latest = useMaterial(lens, { preset, material, transition });
+  useGlassDrag(host, drag);
+  const runtime = useRuntime();
+  const scoped = useContext(ScrollerContext);
+  // The lens attaches as the element mounts, from its ref callback, not from an effect.
+  //
+  // React calls a new callback whenever its identity changes (a new `fixed`, `overflow`, scroller,
+  // or forwarded ref, which may be an inline function that changes every render), cleaning up the
+  // old one first. Detaching waits a microtask, so a call for the same element and settings keeps
+  // the lens it has; anything else reattaches.
+  const binding = useRef<{
+    element: HTMLElement;
+    settings: unknown[];
+    detach: () => void;
+    leaving: boolean;
+  } | null>(null);
   const setHost = useCallback(
     (element: HTMLElement | null) => {
+      const settings = [runtime, scoped, scroller, fixed, overflow];
+      const leave = () => {
+        const held = binding.current;
+        if (!held || held.leaving) return;
+        held.leaving = true;
+        queueMicrotask(() => {
+          if (binding.current !== held || !held.leaving) return;
+          binding.current = null;
+          held.detach();
+        });
+      };
+      // React 18 detaches by calling the ref with null; React 19 calls the returned cleanup.
+      if (!element) {
+        assignRef(ref, null);
+        host.current = null;
+        leave();
+        return;
+      }
       host.current = element;
       assignRef(ref, element);
+      const held = binding.current;
+      if (held && held.element === element && held.settings.every((v, i) => v === settings[i])) held.leaving = false;
+      else {
+        if (held) {
+          binding.current = null;
+          held.detach();
+        }
+        const stop = bindScene(runtime, scoped, scroller, (scene) => {
+          const handle = scene.attachLens(element, latest.current, { fixed, overflow });
+          lens.current = handle;
+          const target = exposed.current;
+          setLensRef(target, handle);
+          return () => {
+            if (lens.current === handle) lens.current = null;
+            setLensRef(target, null);
+            handle.dispose();
+          };
+        });
+        binding.current = { element, settings, detach: stop, leaving: false };
+      }
+      return () => {
+        assignRef(ref, null);
+        if (host.current === element) host.current = null;
+        leave();
+      };
     },
-    [ref],
+    // `latest` and `exposed` are refs, read when the scene arrives.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [runtime, scoped, scroller, fixed, overflow, ref],
   );
   return <Element data-glass="pending" ref={setHost} {...rest} />;
 }) as <T extends ElementType = 'div'>(props: GlassProps<T> & { ref?: ForwardedRef<HTMLElement> }) => ReactNode;

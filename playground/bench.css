@@ -134,3 +134,13 @@ body {
 .bench-actions button:disabled {
   opacity: 0.4;
 }
+.bench-drag {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  top: 0;
+  width: 200px;
+  height: 200px;
+  border-radius: 50%;
+  will-change: transform;
+}

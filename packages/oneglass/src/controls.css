@@ -326,3 +326,11 @@
   height: 100%;
   scroll-snap-align: start;
 }
+
+/* ---- Draggable elements (bindDrag, <Glass drag>) ---- */
+[data-glass-drag] {
+  cursor: grab;
+}
+[data-glass-drag='held'] {
+  cursor: grabbing;
+}

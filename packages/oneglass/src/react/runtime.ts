@@ -18,13 +18,17 @@ export class GlassRuntime {
   private engineTimer?: number;
   private primaryRoot: HTMLElement | null = null;
   private listeners = new Set<() => void>();
+  private engineListeners = new Set<() => void>();
 
   constructor(readonly options: GlassEngineOptions = {}) {}
 
   /** Hold the engine; call the returned function to release it. Browser only. */
   acquire(): [GlassEngine, () => void] {
     clearTimeout(this.engineTimer);
-    this.engine ??= createGlassEngine(this.options);
+    if (!this.engine) {
+      this.engine = createGlassEngine(this.options);
+      this.engineChanged();
+    }
     this.users++;
     let held = true;
     return [
@@ -39,6 +43,7 @@ export class GlassRuntime {
           this.scenes.clear();
           this.engine.dispose();
           this.engine = null;
+          this.engineChanged();
         }, RELEASE_DELAY);
       },
     ];
@@ -70,6 +75,17 @@ export class GlassRuntime {
         releaseEngine();
       },
     ];
+  }
+
+  /** The engine if glass has started it, else null. For `useSyncExternalStore`. */
+  readonly current = () => this.engine;
+  /** Called when the engine starts or stops. */
+  readonly subscribeEngine = (listener: () => void) => {
+    this.engineListeners.add(listener);
+    return () => void this.engineListeners.delete(listener);
+  };
+  private engineChanged() {
+    for (const listener of this.engineListeners) listener();
   }
 
   /** The scroller that lenses outside any `GlassScroller` follow; null for the page. */
