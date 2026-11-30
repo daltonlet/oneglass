@@ -4,6 +4,10 @@ On the benchmark page, ticks a live counter (each tick is confined to the counte
 engine repaints only the glass over it), then forces a full invalidation and checks that every
 flowing panel's pixels, and the fixed bar's, are what the damage path left. Each check also
 asserts that the glass over the counter changed, so a counter no lens sees can't pass it.
+
+Then the same for a scroller nested in the page: its scrolling is confined to its box. The fixed
+bar is checked with the scroller under it, and again after a scroll that brings tiles the bar
+deferred (damaged away from the lens, still settling) under it.
 """
 import argparse
 import hashlib
@@ -25,6 +29,15 @@ TICK = """async () => { const c = document.querySelector('.bench-clock');
   for (let i = 0; i < 15; i++) { c.textContent = '00:1' + (i % 10) + '.' + (i % 7); await new Promise(r => setTimeout(r, 60)); }
   await new Promise(r => setTimeout(r, 1200)); }"""
 FULL = "async () => { __bench.scene.invalidate(); await new Promise(r => setTimeout(r, 1800)); }"
+# A scroller of coloured, numbered rows in the field, under some of the panels.
+NEST = """() => { const s = document.createElement('div'); s.id = 'nest';
+  Object.assign(s.style, { position: 'absolute', zIndex: '1', left: '24px', right: '24px', top: '900px', height: '260px', overflow: 'auto', borderRadius: '18px', background: '#222' });
+  for (let i = 0; i < 40; i++) { const r = document.createElement('div');
+    Object.assign(r.style, { height: '46px', margin: '6px', borderRadius: '12px', background: `hsl(${i * 37 % 360} 85% 60%)`, font: '600 20px system-ui', padding: '10px 16px' });
+    r.textContent = 'Row ' + (i + 1); s.append(r); }
+  document.querySelector('.bench-field').prepend(s); }"""
+SCROLL_NEST = """async (by) => { const s = document.getElementById('nest');
+  for (let i = 0; i < 12; i++) { s.scrollTop += by / 12; await new Promise(r => requestAnimationFrame(r)); } }"""
 
 with sync_playwright() as playwright:
     for name in args.browsers:
@@ -62,6 +75,36 @@ with sync_playwright() as playwright:
             assert before != after, 'the bar did not see the counter change'
             assert after == repainted, 'the bar differs from a full repaint'
             page.close()
-            print(f'{name} damage passed: {len(full)} panels ({", ".join(changed)} over the counter) and the fixed bar match full repaints')
+
+            # A nested scroller: flowing panels over it and the fixed bar, against full repaints.
+            page = browser.new_page(viewport={'width': 440, 'height': 796}, device_scale_factor=3)
+            page.goto(f'{args.url}/playground/bench.html?n=12')
+            page.wait_for_function('window.__bench')
+            page.evaluate(NEST)
+            page.evaluate('__bench.ready()')
+            page.evaluate("() => { const r = document.getElementById('nest').getBoundingClientRect(); scrollBy(0, r.top - 20); }")
+            page.wait_for_timeout(1500)
+            before = bar()
+            page.evaluate(SCROLL_NEST, 160)
+            page.wait_for_timeout(900)
+            after = bar()
+            page.evaluate(FULL)
+            assert before != after, 'the bar did not see the nested scroller move'
+            assert after == bar(), 'the bar differs from a full repaint after the nested scroller moved'
+            # Damage below the bar (deferred tiles), then bring them under it before they settle.
+            page.evaluate("scrollBy(0, -400)")
+            page.wait_for_timeout(1200)
+            page.evaluate(SCROLL_NEST, 200)
+            page.evaluate("scrollBy(0, 400)")
+            page.wait_for_timeout(900)
+            deferred = bar()
+            nested_panels = page.evaluate(PANELS)
+            page.evaluate(FULL)
+            assert deferred == bar(), 'the bar differs from a full repaint over tiles it deferred'
+            assert nested_panels == page.evaluate(PANELS), 'panels over the nested scroller differ from a full repaint'
+            stats = page.evaluate("__bench.engine.stats()")
+            assert stats['nestedScrolls'] > 0 and not stats['invalidations'].get('nested-scroll'), stats['invalidations']
+            page.close()
+            print(f'{name} damage passed: {len(full)} panels ({", ".join(changed)} over the counter) and the fixed bar match full repaints, also over a nested scroller')
         finally:
             browser.close()

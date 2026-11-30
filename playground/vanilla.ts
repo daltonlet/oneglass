@@ -17,6 +17,8 @@ for (const container of document.querySelectorAll('.rows')) {
   }
 }
 const engine = createGlassEngine({ worker: new URLSearchParams(location.search).get('worker') !== 'off' });
+// For tests and the console.
+(window as { __engine?: typeof engine }).__engine = engine;
 const doc = engine.createScene(),
   panel = engine.createScene({ root: element('scroller') });
 const movable = doc.attachLens(element('free-lens'), { radius: 38 });

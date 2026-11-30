@@ -105,6 +105,8 @@ interface Stats {
   invalidations: Record<string, number>;
   /** Changes confined to a region: only lenses over it repaint. */
   damages: number;
+  /** Scroll events from scrollers nested in a scene, each confined to the scroller's box. */
+  nestedScrolls: number;
   /** Times a fixed lens planned its tile strip afresh, which repaints every tile. */
   stripPlans: number;
   /** Frames in which an on-screen flowing lens had moved, and of those, frames whose glass for
@@ -326,6 +328,7 @@ export function createGlassEngine({
     flowingRasterMs: 0,
     invalidations: {},
     damages: 0,
+    nestedScrolls: 0,
     stripPlans: 0,
     movingFrames: 0,
     movingOnTime: 0,
@@ -713,10 +716,16 @@ export function createGlassEngine({
             event.target === document.scrollingElement))
       ) {
         for (const lens of lenses.values()) lens.scroll();
-      } else if (event.target instanceof Node && element.contains(event.target) && !ignored(event.target)) {
-        // A nested scroller moved its content. Scrolling inside a lens or excluded content (a
-        // control's own native scroller, for example) changes nothing the glass samples.
-        invalidate('nested-scroll');
+      } else if (event.target instanceof Element && element.contains(event.target) && !ignored(event.target)) {
+        // A nested scroller moved its content, which stays inside its box (a scroll container
+        // clips), and the box itself didn't move: only the glass over that box repaints. (Scrolling
+        // inside a lens or excluded content, such as a control's own native scroller, changes
+        // nothing the glass samples.) Invalidating the scene instead repainted every lens and
+        // fixed tile on the page on every frame the panel scrolled.
+        const world = geometry(root),
+          r = event.target.getBoundingClientRect();
+        damage({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height });
+        counters.nestedScrolls++;
       }
       wake();
     }

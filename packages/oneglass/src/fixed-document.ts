@@ -74,6 +74,8 @@ export interface FixedDocumentOptions {
 const TILE = 128;
 const MAX_LEAD = 120;
 const STALE = -1;
+// Stale tiles away from the lens wait this long after the last damage before repainting.
+const DAMAGE_SETTLE_MS = 250;
 
 // A transformed or contained ancestor can make a fixed descendant move with the page.
 export function isViewportFixed(host: HTMLElement) {
@@ -239,6 +241,8 @@ export function fixedDocumentLens(
     listDamaged = false,
     // Regions changed since the list was read; tiles touching them read their own area afresh.
     patches: Rect[] = [],
+    // When content last changed in a region (`damage`), for deferring off-screen stale tiles.
+    damagedAt = -Infinity,
     listAt = -Infinity;
   let owners: (number | undefined)[] = [];
   // Tiles painted under the current strip, to tell first paints from repaints in `stats()`.
@@ -693,11 +697,20 @@ export function fixedDocumentLens(
     const need = sourceWindow(v);
     const [first, last] = tileSpan(s, need.y, need.y + need.height);
     const order = wanted(s, v);
+    // Damage that keeps coming (a nested scroller scrolling, an animation) would otherwise repaint
+    // the same stale tiles ahead of and behind the lens on every frame. Those wait until it settles;
+    // a stale tile under the lens repaints at once.
+    const settling = started - damagedAt < DAMAGE_SETTLE_MS;
+    let deferred = false;
     for (const index of order) {
       const slot = mod(index, s.slots);
       if (owners[slot] === index && current.get(index) === revision) continue;
       if (output.inflight >= 6) return; // Resumed by the next stored acknowledgement.
       const visible = index >= first && index <= last;
+      if (settling && !visible && owners[slot] === index && current.get(index) === STALE) {
+        deferred = true;
+        continue;
+      }
       const spent = performance.now() - started;
       if (spent > 6) return schedulePump();
       if (moving && !visible && spent > 2) return schedulePump(8);
@@ -754,6 +767,7 @@ export function fixedDocumentLens(
         );
       }
     }
+    if (deferred) schedulePump(DAMAGE_SETTLE_MS);
   }
 
   /** Content changed inside `rect` (scene space) and nowhere else. */
@@ -763,7 +777,16 @@ export function fixedDocumentLens(
    * instead of reading the whole document again.
    */
   function damage(rect: Rect) {
-    patches.push(rect);
+    damagedAt = performance.now();
+    // A nested scroller damages the same box on every frame it scrolls: one patch covers them all.
+    const covered = patches.some(
+      (p) =>
+        p.x <= rect.x &&
+        p.y <= rect.y &&
+        p.x + p.width >= rect.x + rect.width &&
+        p.y + p.height >= rect.y + rect.height,
+    );
+    if (!covered) patches.push(rect);
     if (patches.length > 64) listDamaged = true; // Many scattered changes: read it all again.
     // A container's attribute (a theme) can change the host's color scheme; a page has a fixed
     // lens or two, so re-reading their style on any damage costs little.

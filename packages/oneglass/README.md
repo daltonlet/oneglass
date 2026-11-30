@@ -377,7 +377,7 @@ The switch is a `role="switch"` button with a 10 px larger hit area. The slider 
 | `useLens(ref, config?, lensRef?)` | Glass on an element you render yourself. Takes `Glass`'s `preset`, `material`, `fixed`, `overflow` and `scroller`; returns a ref to the lens. |
 | `useGlassDrag(ref, drag)` | `Glass`'s `drag` for an element you render yourself ([guide](#moving-glass)). |
 | `useGlassSource(ref, scroller?)` | Register a canvas or video ([guide](#canvas-and-video)). Returns a function to call after drawing a canvas. |
-| `useGlassEngine()` | The engine once it runs in the browser (`null` before, and on the server): `stats()`, `tune()`, `measureFrames()`. |
+| `useGlassEngine()` | The engine once glass on the page has started it (`null` before, and on the server): `stats()`, `tune()`, `measureFrames()`. It reads the engine without starting or holding it. |
 | `useGlassScene(scroller?)` | The scene, for lower-level work with the [engine API](#engine-api). |
 
 ```tsx
@@ -549,7 +549,7 @@ Turn on `inspection` to see exactly what a lens sampled.
 ## Performance
 
 - Flowing lenses draw only while on screen, and only when they or their backdrop change; scrolling the page never redraws them. Fixed lenses send only a scroll position per frame while scrolling.
-- A DOM change repaints only the glass over it. When a change stays inside a box that keeps its size (a live counter, a clock, a re-rendered card), lenses and tiles elsewhere keep their pixels; a change that moves layout repaints everything, as it must.
+- A DOM change repaints only the glass over it. When a change stays inside a box that keeps its size (a live counter, a clock, a re-rendered card), lenses and tiles elsewhere keep their pixels; a change that moves layout repaints everything, as it must. Scrolling a panel nested in the page repaints only the glass over that panel.
 - Many flowing lenses share one read of the page per change, and do their layout reads together each frame, not between each other's writes.
 - Text is measured lazily, as tiles that contain it are first painted, so very long pages read only what comes near a lens.
 - Lower `maxOutputScale` to 2 for frosted glass on 3× phones, and `textureBudget` on memory-constrained devices.
