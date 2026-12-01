@@ -58,6 +58,7 @@ export class DocumentOutput {
     this.viewport = document.createElement('div');
     this.viewport.setAttribute('aria-hidden', 'true');
     this.viewport.setAttribute('data-glass-surface', '');
+    this.viewport.setAttribute('data-glass-canvas', '');
     this.viewport.style.cssText = overflow
       ? 'position:absolute;inset:0;pointer-events:none;z-index:-1;contain:strict;'
       : 'position:absolute;inset:0;overflow:hidden;border-radius:inherit;pointer-events:none;z-index:-1;contain:strict;';

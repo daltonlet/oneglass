@@ -46,6 +46,16 @@ export function lensMaterial(
     // What is drawn, and where a transition started from.
     shown = target,
     from = target;
+  /**
+   * The material's frost, for the CSS fallback (`--glass-blur`, read by `oneglass/fallback.css`)
+   * while the glass isn't drawing. Written for the material as written, not each step of a
+   * transition, so a springing change doesn't rewrite the host's style every frame.
+   */
+  const writeBlur = () => {
+    const value = `${Math.round(target.blur * 100) / 100}px`;
+    if (host.style.getPropertyValue('--glass-blur') !== value) host.style.setProperty('--glass-blur', value);
+  };
+  writeBlur();
   const progress = new Spring(1, materialSpring, { displacement: 1e-3, speed: 1e-2 });
   const drive = animator((dt) => {
     const moving = progress.step(dt);
@@ -63,6 +73,7 @@ export function lensMaterial(
     if (nextKey === key) return false;
     key = nextKey;
     target = next;
+    writeBlur();
     if (transition === false || reducedMotion()) {
       progress.snap(1);
       drive.dispose();

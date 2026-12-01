@@ -10,6 +10,8 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  version,
+  type CSSProperties,
   type ComponentPropsWithoutRef,
   type ElementType,
   type ForwardedRef,
@@ -22,6 +24,8 @@ import {
   bindSlider,
   bindSwitch,
   createTabBar,
+  fallbackCss,
+  resolveMaterial,
   thumbRest,
   type DragOptions,
   type MaterialTransition,
@@ -35,6 +39,11 @@ import {
   type TabBarOptions,
 } from 'oneglass';
 import { defaultRuntime, GlassRuntime } from './runtime';
+
+// React 19 hoists a `<style>` with `href` and `precedence` into the head, once however many
+// components render it, on the server too. React 18 would render it in place, once per lens, so
+// there the engine's own copy (added when it starts) is the fallback.
+const hoistsStyles = Number(version.split('.')[0]) >= 19;
 
 export type { GlassEngine, GlassEngineOptions, GlassMaterial, Lens, LensState, PresetName } from 'oneglass';
 export { GlassRuntime } from './runtime';
@@ -350,8 +359,10 @@ export type GlassProps<T extends ElementType = 'div'> = GlassOwnProps<T> &
 
 /**
  * An element with liquid glass behind its content. It renders the same markup on the server and
- * in the browser, marked `data-glass="pending"` (see `oneglass/fallback.css`); the glass attaches
- * after hydration and the engine moves the mark to `live`.
+ * in the browser, marked `data-glass="pending"` with the material's blur in `--glass-blur`, and
+ * (React 19) the fallback rules: frosted CSS glass from the first paint, before any script runs.
+ * The glass attaches after hydration; when it first draws, the engine moves the mark to `live`
+ * and the frost fades out as the glass fades in (see `oneglass/fallback.css`).
  *
  * ```tsx
  * <Glass as="nav" preset="liquid" className="navbar">…</Glass>
@@ -434,7 +445,22 @@ export const Glass = forwardRef(function Glass(
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [runtime, scoped, scroller, fixed, overflow, ref],
   );
-  return <Element data-glass="pending" ref={setHost} {...rest} />;
+  // The frost the CSS fallback shows until the glass draws: the material's blur, in light.
+  const blur = resolveMaterial(materialOf({ preset, material }), { dark: false }).blur;
+  const style = {
+    '--glass-blur': `${Math.round(blur * 100) / 100}px`,
+    ...(rest as { style?: CSSProperties }).style,
+  } as CSSProperties;
+  return (
+    <>
+      {hoistsStyles && (
+        <style href="oneglass-fallback" precedence="oneglass">
+          {fallbackCss}
+        </style>
+      )}
+      <Element data-glass="pending" ref={setHost} {...rest} style={style} />
+    </>
+  );
 }) as <T extends ElementType = 'div'>(props: GlassProps<T> & { ref?: ForwardedRef<HTMLElement> }) => ReactNode;
 
 export type GlassScrollerProps<T extends ElementType = 'div'> = {

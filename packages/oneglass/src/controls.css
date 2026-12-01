@@ -151,12 +151,6 @@
   border-radius: inherit;
   pointer-events: none;
 }
-/* Until the glass draws, or without WebGL 2: frosted CSS glass. */
-.lg-menu-glass:not([data-glass='live']) {
-  -webkit-backdrop-filter: blur(16px) saturate(1.6);
-  backdrop-filter: blur(16px) saturate(1.6);
-  background-color: light-dark(rgb(255 255 255 / 0.7), rgb(30 30 32 / 0.7));
-}
 .lg-menu-panel {
   /* Shown in the top layer by the popover API and placed by anchorPopover (inline position, left
      and top); it opens and closes with Web Animations of transform and opacity. */

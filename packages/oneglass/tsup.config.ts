@@ -1,6 +1,7 @@
-import { copyFile } from 'node:fs/promises';
+import { copyFile, writeFile } from 'node:fs/promises';
 import { defineConfig, type Options } from 'tsup';
 import type { Plugin } from 'esbuild';
+import { fallbackCss } from './src/fallback-css';
 
 /**
  * The source spawns its workers as `new Worker(new URL('./render.worker.ts', import.meta.url))`,
@@ -45,12 +46,20 @@ export default defineConfig([
     // The core and its workers in one build, so a rebuild always writes them together. Each
     // entry is bundled on its own (no splitting): the workers are self-contained module scripts.
     ...common,
-    entry: { index: 'src/index.ts', 'render.worker': 'src/render.worker.ts', 'document.worker': 'src/document.worker.ts' },
+    entry: {
+      index: 'src/index.ts',
+      'render.worker': 'src/render.worker.ts',
+      'document.worker': 'src/document.worker.ts',
+    },
     dts: { entry: { index: 'src/index.ts' } },
     esbuildPlugins: [workerUrls],
     async onSuccess() {
       await copyFile('src/controls.css', 'dist/controls.css');
-      await copyFile('src/fallback.css', 'dist/fallback.css');
+      // The fallback's one source is the engine's own copy, which it adds to the page by default.
+      await writeFile(
+        'dist/fallback.css',
+        `/* OneGlass fallback (see fallback-css.ts in the source). */\n${fallbackCss}`,
+      );
     },
   },
   {

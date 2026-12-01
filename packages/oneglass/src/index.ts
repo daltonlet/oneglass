@@ -31,6 +31,7 @@ export {
   type GlassPreset,
   type PresetName,
 } from './material';
+export { fallbackCss } from './fallback-css';
 export { createTabBar, tabIcons, type TabBarOptions, type TabBarUpdate, type TabItem } from './tab-bar';
 export {
   bindDrag,
@@ -83,6 +84,7 @@ export {
   type SpringSpec,
 } from './motion';
 import { opticalReach, resolveMaterial } from './material';
+import { fallbackCss, installFallback, settleWhenLive } from './fallback-css';
 import { scrollKeepalive as holdScrollKeepalive, touchDisplayBoost as holdDisplayBoost } from './motion';
 
 interface Stats {
@@ -261,6 +263,21 @@ const frameViewport = (): Rect => {
  */
 let animatedAt = -1,
   animatedTargets: Element[] = [];
+// Properties whose animation can't move or resize anything, so a lens under it stays put: the
+// fallback's own fade (background color and backdrop filter on a host going live) counted as
+// motion and rendered every lens on the page thread for 0.3 s after its first frame.
+const STILL = /^(opacity|visibility|color|background|backdrop-filter|-webkit-backdrop-filter|filter|box-shadow|text-shadow|outline|border-color|border-(top|right|bottom|left)-color|fill|stroke|caret-color|accent-color|text-decoration|--)/;
+const movesAnything = (animation: Animation, effect: KeyframeEffect) => {
+  const transition = (animation as Animation & { transitionProperty?: string }).transitionProperty;
+  const properties = transition
+    ? [transition]
+    : effect
+        .getKeyframes()
+        .flatMap((frame) => Object.keys(frame))
+        .filter((key) => !['offset', 'computedOffset', 'easing', 'composite'].includes(key))
+        .map((key) => key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()));
+  return properties.some((property) => !STILL.test(property));
+};
 const frameAnimated = (): Element[] => {
   if (phasing && animatedAt === frame) return animatedTargets;
   animatedAt = frame;
@@ -273,7 +290,8 @@ const frameAnimated = (): Element[] => {
       animation.timeline === document.timeline &&
       effect instanceof KeyframeEffect &&
       effect.target &&
-      Number.isFinite(Number(effect.getComputedTiming().endTime))
+      Number.isFinite(Number(effect.getComputedTiming().endTime)) &&
+      movesAnything(animation, effect)
     )
       animatedTargets.push(effect.target);
   }
@@ -361,6 +379,13 @@ export interface GlassEngineOptions {
    * @default true
    */
   reducedTransparency?: boolean;
+  /**
+   * Add the fallback rules (`oneglass/fallback.css`) to the page: frosted CSS glass, at the
+   * material's blur, until each lens draws and wherever WebGL 2 is missing, fading out as the glass
+   * fades in. Set false to style the `data-glass` states yourself.
+   * @default true
+   */
+  fallback?: boolean;
 }
 export function createGlassEngine({
   worker = true,
@@ -375,7 +400,9 @@ export function createGlassEngine({
   touchAssist = true,
   momentumAssist = true,
   reducedTransparency = true,
+  fallback = true,
 }: GlassEngineOptions = {}) {
+  if (fallback) installFallback();
   let nextId = 0,
     raf = 0,
     running = false,
@@ -995,6 +1022,7 @@ export function createGlassEngine({
         setState('pending');
         if (needsPosition) host.style.position = 'relative';
         canvas.setAttribute('aria-hidden', 'true');
+        canvas.setAttribute('data-glass-canvas', '');
         canvas.style.cssText =
           'position:absolute;z-index:-1;inset:0;width:100%;height:100%;pointer-events:none;border-radius:inherit;visibility:hidden;';
         host.prepend(canvas);
@@ -1282,6 +1310,7 @@ export function createGlassEngine({
                 );
                 if (canvas.style.visibility !== 'visible') canvas.style.visibility = 'visible';
                 setState('live');
+                settleWhenLive(host);
                 last = key;
                 presentedLens = lens;
                 counters.presented++;
@@ -1322,6 +1351,7 @@ export function createGlassEngine({
             canvas.remove();
             host.removeAttribute('data-glass-lens');
             host.removeAttribute('data-glass');
+            host.removeAttribute('data-glass-settled');
             if (needsPosition && host.style.position === 'relative') host.style.position = position;
             if (host.style.isolation === 'isolate') host.style.isolation = isolation;
             sheet.width = 1;

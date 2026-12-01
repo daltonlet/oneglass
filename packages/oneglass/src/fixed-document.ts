@@ -1,3 +1,4 @@
+import { settleWhenLive } from './fallback-css';
 import { DocumentOutput, releasePixels, type TilePixels } from './document-output';
 import {
   mod,
@@ -306,6 +307,7 @@ export function fixedDocumentLens(
     shown = next;
     output.canvas.style.visibility = next ? 'visible' : 'hidden';
     host.setAttribute('data-glass', next ? 'live' : 'pending');
+    if (next) settleWhenLive(host);
   }
   function presented(result: DrawResult) {
     if (!alive) return;
@@ -939,6 +941,7 @@ export function fixedDocumentLens(
         list = undefined;
         host.removeAttribute('data-glass-lens');
         host.removeAttribute('data-glass');
+        host.removeAttribute('data-glass-settled');
         onDispose();
       },
     },

@@ -63,11 +63,10 @@ export function Navbar() {
 }
 ```
 
-That's all: the bar refracts whatever scrolls under it. `Glass` is a client component that renders plain markup, so server components can render it. Two optional extras belong in a root layout (`app/layout.tsx` with the App Router, `pages/_app.tsx` with the Pages Router):
+That's all: the bar refracts whatever scrolls under it. `Glass` is a client component that renders plain markup, so server components can render it. Until the glass draws, it's frosted CSS glass at the material's blur, from the first paint, and the frost fades out as the glass fades in (see [fallbacks](#fallbacks-and-accessibility)). One optional extra belongs in a root layout (`app/layout.tsx` with the App Router, `pages/_app.tsx` with the Pages Router):
 
 ```tsx
 import { GlassProvider } from 'oneglass/react';
-import 'oneglass/fallback.css'; // frosted CSS glass until WebGL draws
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
@@ -88,7 +87,6 @@ The engine needs only an element. This works in Vue, Svelte, Astro, Solid or pla
 
 ```ts
 import { createGlassEngine } from 'oneglass';
-import 'oneglass/fallback.css'; // optional
 
 const engine = createGlassEngine();
 const scene = engine.createScene(); // the page; or { root: scrollContainer }
@@ -98,7 +96,7 @@ lens.update({ blur: 6 }); // change the material in place
 lens.dispose(); // when the element goes away
 ```
 
-Mark server-rendered glass with `data-glass="pending"` so the fallback styles it before the script runs.
+The engine adds its fallback styles to the page when it starts. To have them before the script runs, import `oneglass/fallback.css` and mark server-rendered glass with `data-glass="pending"` (and the material's blur as `--glass-blur`, if you like).
 
 **See it running:** `npm run dev` at the repository root serves the demo site at `localhost:4174`. [`/showcase`](../../apps/site/app/showcase) shows every component with its code, a material lab and what the glass can and can't see. [`/sandbox`](../../apps/site/app/sandbox/page.tsx) is one short file to edit while it runs.
 
@@ -141,13 +139,13 @@ Other presets read whatever is behind them, so they work on either. The tab bar 
 
 ### Fallbacks and accessibility
 
-- **Before the first frame, and without WebGL 2**, every lens host carries `data-glass`: `pending` until the glass draws, `live` while it does, `unavailable` where it can't. Import `oneglass/fallback.css` for frosted CSS glass (`backdrop-filter`) in every state but `live`. Its rules have zero specificity, so yours win. Tune it with `--glass-fallback-blur` and `--glass-fallback-background`, or write your own:
+- **Before the first frame, and without WebGL 2**, every lens host carries `data-glass`: `pending` until the glass draws, `live` while it does, `unavailable` where it can't. In every state but `live` it's frosted CSS glass (`backdrop-filter`) at the material's own `blur`, which the lens writes to `--glass-blur` on its element. When the glass first draws, the frost fades out as the glass fades in (0.3 s; none with reduced motion), and the element is marked `data-glass-settled`, after which glass that briefly waits again (fixed glass after a jump) switches at once.
+
+  The engine adds these rules to the page when it starts (engine option `fallback: false` to leave them out). `Glass` also renders them, hoisted into the head on React 19, with `data-glass="pending"` and `--glass-blur` in its server markup, so the frost is there from the first paint, before any script runs. Without React, import `oneglass/fallback.css` for the same. The rules have zero specificity, so yours win. Tune them with `--glass-fallback-blur` (overrides the material's blur), `--glass-fallback-background` and `--glass-fallback-fade`, or write your own:
 
   ```css
   .navbar:not([data-glass='live']) { backdrop-filter: blur(18px); background: rgb(250 249 244 / 0.7); }
   ```
-
-  `Glass` renders `data-glass="pending"` in its server markup, so the fallback applies before any script runs.
 - **Reduced transparency.** When the system asks for it (`prefers-reduced-transparency: reduce`), glass turns nearly opaque in the scheme's background color, as on iOS. The engine option `reducedTransparency: false` turns this off.
 - **Reduced motion.** Controls and the tab bar skip their lift and spring animations.
 - **Your markup stays yours.** Glass is drawn on a canvas behind the element's children (`aria-hidden`, `pointer-events: none`). Roles, focus and events are untouched.
@@ -415,6 +413,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 | `maxOutputScale` | `3` | Highest canvas pixels per CSS pixel for fixed lenses. `2` draws 44% of the pixels on a 3× phone, which suits frosted glass. |
 | `textureBudget` | 48 MB | Byte ceiling for each fixed lens's resident tiles. |
 | `reducedTransparency` | `true` | Honor `prefers-reduced-transparency`. |
+| `fallback` | `true` | Add the fallback styles to the page: frosted CSS glass at the material's blur until each lens draws (or without WebGL 2), fading out as the glass fades in. |
 | `scrollPrediction` | `true` | Extrapolate the sampled scroll offset for fixed lenses. |
 | `scrollLatency` | `0` | Milliseconds of predicted lead. Raise only after checking on the target device. |
 | `scrollKeepalive` | `true` | Keep iOS Safari delivering fresh scroll offsets during toolbar transitions. |
