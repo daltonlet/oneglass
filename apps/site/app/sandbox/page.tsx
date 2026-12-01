@@ -2,7 +2,7 @@
  * Sandbox: a page to edit in your IDE. Save, and Fast Refresh updates the glass in place.
  *
  * Try:
- * - Set PRESET to another name; your editor lists them (liquid, clear, frosted, smoked, bubble…).
+ * - Set PRESET to another name; your editor lists them (regular, clear, field, liquid, frosted, smoked…).
  * - Change or add parameters in MATERIAL; hover a key for what it does, its default and range.
  * - Set `inspection: true` to see exactly what the glass samples.
  * - Change a `borderRadius` in the styles below: the glass takes its shape from it.
@@ -15,7 +15,7 @@ import type { CSSProperties } from 'react';
 import type { GlassMaterial, PresetName } from 'oneglass';
 import { Glass } from 'oneglass/react';
 
-const PRESET: PresetName = 'clear';
+const PRESET: PresetName = 'regular';
 const MATERIAL: GlassMaterial = {
   bevel: 30,
   refraction: -24,

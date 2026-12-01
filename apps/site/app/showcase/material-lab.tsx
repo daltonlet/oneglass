@@ -1,6 +1,6 @@
 'use client';
 import { useMemo, useState } from 'react';
-import { parameters, presetNames, presets, type GlassMaterial, type ParameterSpec, type PresetName } from 'oneglass';
+import { parameters, presetGroups, presets, type GlassMaterial, type ParameterSpec, type PresetName } from 'oneglass';
 import { Glass, GlassSlider } from 'oneglass/react';
 import { Art, type ArtKind } from './art';
 import { Code } from './code';
@@ -25,7 +25,9 @@ function snippet(preset: PresetName, material: GlassMaterial) {
     (p) => material[p.key] !== undefined && material[p.key] !== (base[p.key] ?? p.default),
   );
   const props = changed.map((p) => `${p.key}: ${material[p.key]}`).join(', ');
-  return `<Glass\n  preset="${preset}"${props ? `\n  material={{ ${props} }}` : ''}\n/>`;
+  // Apple's two glasses read best by their SwiftUI name.
+  const named = preset === 'regular' || preset === 'clear' ? `variant="${preset}"` : `preset="${preset}"`;
+  return `<Glass\n  ${named}${props ? `\n  material={{ ${props} }}` : ''}\n/>`;
 }
 
 /**
@@ -81,10 +83,14 @@ export function MaterialLab({ preset, onPreset }: { preset: PresetName; onPreset
           <label className="field">
             <span>Preset</span>
             <select value={preset} onChange={(e) => (onPreset(e.target.value as PresetName), setOverrides({}))}>
-              {presetNames.map((name) => (
-                <option key={name} value={name}>
-                  {presets[name].label}
-                </option>
+              {presetGroups.map((group) => (
+                <optgroup key={group.name} label={group.label}>
+                  {group.presets.map((name) => (
+                    <option key={name} value={name}>
+                      {presets[name].label}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </label>

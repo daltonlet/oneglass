@@ -182,6 +182,18 @@ export const switchLift: LiftSpec = {
   dwell: 170,
 };
 
+/**
+ * The lift of a control's thumb, after Glisse's switch and slider: one spring both ways (ζ0.89,
+ * r0.14, its 2000/80 stiffness and damping), quick and barely overshooting, and a 120 ms dwell so
+ * a tap still shows the lens.
+ */
+export const controlLift: LiftSpec = {
+  rise: { dampingRatio: 0.89, response: 0.14 },
+  fall: { dampingRatio: 0.89, response: 0.14, clamp: true },
+  peakAt: 0.99,
+  dwell: 120,
+};
+
 /** Press-and-hold lift: resting, rising, peaked, waiting for the peak, falling. */
 export function liftMachine(spec: LiftSpec) {
   const spring = new Spring(0, spec.rise);

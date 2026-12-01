@@ -6,6 +6,7 @@ import { Segmented } from './material-lab';
 
 const choices = [
   ['liquid', 'Liquid'],
+  ['regular', 'Regular'],
   ['clear', 'Clear'],
   ['frosted', 'Frosted'],
   ['crystal', 'Crystal'],

@@ -15,8 +15,10 @@ const recipes: Record<Stack, { title: string; file: string; code: string }[]> = 
       code: `import { Glass } from 'oneglass/react';
 
 export function Navbar() {
+  // Apple's regular glass by default; variant="clear", a tint,
+  // or any of OneGlass's presets (preset="liquid").
   return (
-    <Glass as="nav" preset="liquid" className="navbar">
+    <Glass as="nav" className="navbar">
       …
     </Glass>
   );
@@ -43,7 +45,7 @@ import 'oneglass/fallback.css'; // CSS glass until WebGL draws
 const engine = createGlassEngine();
 const scene = engine.createScene();
 scene.attachLens(document.querySelector('nav')!, {
-  preset: 'liquid',
+  variant: 'regular', // or a preset: 'liquid', 'frosted'…
 });`,
     },
     {
@@ -173,7 +175,8 @@ function Visibility() {
               as="span"
               className="see-lens"
               preset="clear"
-              material={{ magnify: 1.15, bevel: 14, refraction: -8, dispersion: 0 }}
+              // No veil or saturation: this lens shows what the glass sees, true to color.
+              material={{ magnify: 1.15, bevel: 14, refraction: -8, dispersion: 0, tint: 0, saturation: 1, rimLine: 0 }}
               drag
             />
           </span>

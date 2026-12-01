@@ -6,84 +6,122 @@ import {
   liftMachine,
   reducedMotion,
   rubberBand,
-  softLimit,
   Spring,
-  switchLift,
+  controlLift,
   type LiftSpec,
+  type SpringSpec,
 } from './motion';
 
-/** Anything with the lens handle's `update`. */
-interface MaterialTarget {
+/** Anything with the lens handle's `update` (and, to follow a dark page, `scheme`). */
+export interface MaterialTarget {
   update(material: GlassMaterial, options?: { transition?: boolean }): void;
+  scheme?(): 'light' | 'dark';
 }
 export interface ThumbOptions {
   /** The thumb's lens, or a getter for one that attaches later. */
   lens?: MaterialTarget | (() => MaterialTarget | null | undefined);
   /** Material at rest and fully lifted; the thumb morphs between them as it lifts. */
   rest?: GlassMaterial;
+  /** Defaults to `thumbHeld` for a switch and `sliderThumbHeld` for a slider. */
   held?: GlassMaterial;
-  /** Thumb scale when fully lifted. Defaults to Rida's 37 × 24 → 59 × 39.3. */
+  /** Thumb scale when fully lifted. Defaults to ×1.386 for a switch (36.8 × 23.2 → 51 × 32) and ×1.667 for a slider (36 × 24 → 60 × 40). */
   grow?: { x: number; y: number };
+  /** @default controlLift */
   lift?: LiftSpec;
 }
 
-/** An opaque white thumb, as in Rida's switch at rest. */
+/** An opaque white thumb, as iOS's switch at rest. */
 // prettier-ignore
 export const thumbRest: GlassMaterial = {
   radius: 999, refraction: 0, bevel: 0, magnify: 1, magnifyY: 0, dispersion: 0, blur: 0,
   lift: 0, gain: 1, curve: 0, saturation: 1, tint: 1, tintColor: '#ffffff',
   specular: 0.2, specularWidth: 1.5, specularPower: 2, glint: 0.5, sheen: 0, rimLine: 0, innerShadow: 0,
 };
-/**
- * The lifted thumb from Rida's switch: 1.18 × 1.30 magnification, an 8 px inward pull in a thin
- * rim band, a 0.1 wash, side shade, and a glint along the top and bottom.
+/*
+ * The lifted thumbs, after Glisse's switch and slider: the white face clears to a 15% (switch) or
+ * 5% (slider) veil, under a fine rim lit from the upper left, as Apple's glass. Through the
+ * switch's thumb the track shows smaller (0.75×) and saturated; through the slider's, larger
+ * (1.15×) and bent in at the rim.
  */
 // prettier-ignore
+const heldRim = {
+  lightAngle: -45, specular: 0.9, specularWidth: 1.22, specularPower: 1.5, lightWrap: 1, glint: 0.6,
+  sheen: 0, rimLine: 0, innerShadow: 0,
+};
+/** The switch's lifted thumb: the track shows smaller (0.75×) and saturated 1.45×, under a 15% white veil and a bright rim. */
+// prettier-ignore
 export const thumbHeld: GlassMaterial = {
-  radius: 999, refraction: -8, bevel: 4, curvature: 2, magnify: 1.18, magnifyY: 1.3, dispersion: 0.6, blur: 0,
-  lift: 0.1, gain: 0.9, curve: 0, saturation: 1.05, tint: 0, tintColor: '#ffffff',
-  lightAngle: 0, specular: 0.6, specularWidth: 2.5, specularPower: 1, glint: 1, sheen: 0.04, sheenDepth: 4,
-  rimLine: 0.18, rimLineWidth: 0.8, innerShadow: 0.09, innerShadowWidth: 5,
+  ...heldRim, radius: 999, refraction: -2, bevel: 4, curvature: 3, magnify: 0.75, magnifyY: 0, dispersion: 0.5,
+  blur: 0.3, lift: 0, gain: 1, curve: 0, saturation: 1.45, tint: 0.15, tintColor: '#ffffff',
+};
+/** The slider's lifted thumb: the track shows larger (1.15×), bent in at the rim, under a 5% white veil and a bright rim. */
+// prettier-ignore
+export const sliderThumbHeld: GlassMaterial = {
+  ...heldRim, radius: 999, refraction: -6, bevel: 6, curvature: 3, magnify: 1.15, magnifyY: 0, dispersion: 1,
+  blur: 0, lift: 0, gain: 1, curve: 0, saturation: 1.2, tint: 0.05, tintColor: '#ffffff',
 };
 
-/** Rida's switch thumb grows from 37 × 24 at rest to 59 × 39.3 while held. */
-const HELD_GROWTH = { x: 59 / 37, y: 39.3 / 24 };
+/** The switch's thumb grows evenly from 36.8 × 23.2 at rest to 51 × 32.1 while held (Glisse's 0.65 → 0.9). */
+const SWITCH_GROWTH = { x: 0.9 / 0.65, y: 0.9 / 0.65 };
+/** The slider's thumb grows from 36 × 24 to 60 × 40 (Glisse's 0.6 → 1). */
+const SLIDER_GROWTH = { x: 1 / 0.6, y: 1 / 0.6 };
+/** The switch thumb's travel and its colour: overdamped (ζ1.26, r0.20; Glisse's 1000/80). */
+const SWITCH_SPRING: SpringSpec = { dampingRatio: 1.26, response: 0.2 };
+
+/** A length from computed style, unrounded (offsetWidth rounds to whole pixels). */
+const px = (element: Element, property: 'width' | 'left') => parseFloat(getComputedStyle(element)[property]) || 0;
 
 const smoothstep = (a: number, b: number, x: number) => {
   const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
 };
 
+/** What a control can add to a thumb beyond `ThumbOptions`: sizes and looks that change. */
+export interface ThumbInternals {
+  /** The growth while held, read each frame (a segmented control's depends on its segment's size). */
+  growOf?: () => { x: number; y: number };
+  /** The resting material for the lens's scheme (a segmented control's thumb is gray when dark). */
+  restOf?: (dark: boolean) => GlassMaterial;
+}
+
 /**
  * Lift, squash, and material for a glass thumb. `place` positions it; the thumb is scaled about
- * its center, so its layout box stays put.
+ * its center, so its layout box stays put. While mostly lifted it carries `data-lifted`, so a
+ * control can raise it over its labels (which its lens then draws).
  */
-function glassThumb(thumb: HTMLElement, options: ThumbOptions) {
+export function glassThumb(thumb: HTMLElement, options: ThumbOptions & ThumbInternals) {
   const rest = options.rest ?? thumbRest,
     held = options.held ?? thumbHeld,
-    grow = options.grow ?? HELD_GROWTH;
-  const lift = liftMachine(options.lift ?? switchLift),
+    grow = options.grow ?? SWITCH_GROWTH;
+  const lift = liftMachine(options.lift ?? controlLift),
     squash = deform();
   let x = 0,
-    shownClear = -1;
+    shownClear = -1,
+    shownDark = false,
+    lifted = false;
   const lens = () => (typeof options.lens === 'function' ? options.lens() : options.lens);
   function paint() {
     const l = lift.value,
-      clear = smoothstep(0.05, 0.6, l);
+      clear = smoothstep(0.05, 0.6, l),
+      g = options.growOf?.() ?? grow;
     // The deform shares a third of its stretch with the thumb, as in Rida's switch.
     const s = 1 + squash.shape * 0.3;
-    const sx = (1 + (grow.x - 1) * l) * s,
-      sy = (1 + (grow.y - 1) * l) / s;
+    const sx = (1 + (g.x - 1) * l) * s,
+      sy = (1 + (g.y - 1) * l) / s;
     thumb.style.transform = `translateX(${x}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
     thumb.style.setProperty('--lift', l.toFixed(3));
+    if (l > 0.3 !== lifted) {
+      lifted = l > 0.3;
+      thumb.toggleAttribute('data-lifted', lifted);
+    }
     const quantized = Math.round(clear * 200) / 200;
-    if (quantized !== shownClear) {
-      const target = lens();
-      if (target) {
-        // The lift spring already eases this; a material transition on top would lag it.
-        target.update(mixMaterial(rest, held, quantized), { transition: false });
-        shownClear = quantized;
-      }
+    const target = lens();
+    const dark = target?.scheme?.() === 'dark';
+    if (target && (quantized !== shownClear || dark !== shownDark)) {
+      // The lift spring already eases this; a material transition on top would lag it.
+      target.update(mixMaterial(options.restOf?.(dark) ?? rest, held, quantized), { transition: false });
+      shownClear = quantized;
+      shownDark = dark;
     }
   }
   return {
@@ -131,38 +169,49 @@ export function bindSwitch(
     startX = 0,
     from = 0,
     dragging = false,
-    flipped = false,
-    hasFlipped = false,
     // Whether the thumb may stretch past the ends (not under `overscroll-behavior-x: none`).
     stretches = true,
-    ignoreClick = false,
-    goal = 0;
+    ignoreClick = false;
   const events = new AbortController(),
     on = { signal: events.signal };
-  const glass = glassThumb(thumb, options);
-  // The thumb's inset from the track's ends comes from CSS (2 px in Rida's switch).
-  const travel = () => Math.max(1, button.clientWidth - thumb.offsetWidth - thumb.offsetLeft * 2);
+  const glass = glassThumb(thumb, { grow: SWITCH_GROWTH, ...options });
+  // The thumb's travel and the track's green, both on Glisse's overdamped spring.
+  const position = new Spring(0, SWITCH_SPRING),
+    color = new Spring(initial ? 1 : 0, SWITCH_SPRING, { displacement: 1e-3, speed: 1e-2 });
+  let shownColor = -1;
+  // The thumb's inset from the track's ends comes from CSS (1.4 px), unrounded.
+  const travel = () => Math.max(1, px(button, 'width') - px(thumb, 'width') - px(thumb, 'left') * 2);
+  const paintColor = () => {
+    const value = Math.round(Math.max(0, Math.min(1, color.value)) * 1000) / 1000;
+    if (value === shownColor) return;
+    shownColor = value;
+    button.style.setProperty('--lg-switch-mix', String(value));
+  };
   const drive = animator((dt) => {
-    // Rida moves the switch thumb by exponential smoothing (τ 78 ms), not a spring.
-    const k = reducedMotion() ? 1 : 1 - Math.exp(-dt / 0.078);
-    glass.x = glass.x + (goal - glass.x) * k;
-    const moving = Math.abs(goal - glass.x) > 0.05;
-    if (!moving) glass.x = goal;
+    if (reducedMotion()) {
+      position.snap(position.target);
+      color.snap(color.target);
+    }
+    const moving = position.step(dt);
+    glass.x = position.value;
+    const coloring = color.step(dt);
+    paintColor();
     const lifting = glass.lift.step(dt);
     const squashing = glass.squash.step(dt);
     glass.paint();
-    return moving || lifting || squashing || pointer !== null;
+    return moving || coloring || lifting || squashing || pointer !== null;
   });
   function show(v: boolean) {
     shown = v;
     button.dataset.on = String(v);
+    color.to(v ? 1 : 0);
   }
   function set(v: boolean, emit = false) {
     const changed = checked !== v;
     checked = v;
     show(v);
     button.setAttribute('aria-checked', String(v));
-    goal = v ? travel() : 0;
+    position.to(v ? travel() : 0);
     drive.wake();
     const field = fieldOf();
     if (field && field.checked !== v) {
@@ -177,18 +226,20 @@ export function bindSwitch(
   button.setAttribute('role', 'switch');
   button.setAttribute('aria-checked', String(initial));
   show(initial);
-  goal = initial ? travel() : 0;
-  glass.x = goal;
+  color.snap(initial ? 1 : 0);
+  paintColor();
+  position.snap(initial ? travel() : 0);
+  glass.x = position.value;
   glass.squash.reset();
   glass.refresh();
   button.addEventListener(
     'pointerdown',
     (e) => {
-      if (!e.isPrimary || e.button !== 0) return;
+      if (!e.isPrimary || e.button !== 0 || button.disabled) return;
       pointer = e.pointerId;
       startX = e.clientX;
-      from = glass.x;
-      dragging = flipped = hasFlipped = false;
+      from = position.value;
+      dragging = false;
       ignoreClick = false;
       stretches = bounces(button, 'x');
       button.setPointerCapture(pointer);
@@ -203,17 +254,15 @@ export function bindSwitch(
     (e) => {
       if (pointer !== e.pointerId) return;
       const dx = e.clientX - startX;
-      if (Math.abs(dx) > 3) dragging = true;
+      if (Math.abs(dx) > 4) dragging = true;
       if (!dragging) return;
       const span = travel(),
         raw = from + dx;
       const clamped = Math.max(0, Math.min(span, raw));
-      goal = clamped + (stretches ? softLimit(raw - clamped) : 0);
-      // Flip after 18 px toward the other side, back after 13 px of return (hysteresis).
-      const toward = (checked ? -1 : 1) * dx;
-      if (!flipped && toward > (hasFlipped ? 13 : 18)) flipped = hasFlipped = true;
-      else if (flipped && toward < 5) flipped = false;
-      show(checked !== flipped);
+      // Past either end the thumb follows a twenty-second of the way (Glisse's overshoot).
+      position.to(clamped + (stretches ? (raw - clamped) / 22 : 0));
+      // The colour, and the side it lands on, flip at half the travel.
+      show(clamped > span / 2);
       drive.wake();
     },
     on,
@@ -243,8 +292,8 @@ export function bindSwitch(
   );
   button.addEventListener('contextmenu', (e) => pointer !== null && e.preventDefault(), on);
   const resize = new ResizeObserver(() => {
-    goal = checked ? travel() : 0;
-    glass.x = goal;
+    position.snap(checked ? travel() : 0);
+    glass.x = position.value;
     glass.paint();
   });
   resize.observe(button);
@@ -268,7 +317,7 @@ export function bindSlider(
 ) {
   const events = new AbortController(),
     on = { signal: events.signal };
-  const glass = glassThumb(thumb, options);
+  const glass = glassThumb(thumb, { held: sliderThumbHeld, grow: SLIDER_GROWTH, ...options });
   // The filled part of the track ends under the thumb's center.
   const root = input.parentElement;
   const fill = () => root?.style.setProperty('--lg-fill', `${(follow.value + thumb.offsetWidth / 2).toFixed(1)}px`);
@@ -307,7 +356,7 @@ export function bindSlider(
   input.addEventListener(
     'pointerdown',
     (e) => {
-      if (!e.isPrimary || e.button !== 0) return;
+      if (!e.isPrimary || e.button !== 0 || input.disabled) return;
       pointer = e.pointerId;
       stretches = bounces(input, 'x') && bounces(root, 'x');
       if (!reducedMotion()) glass.lift.press();
@@ -363,6 +412,203 @@ export function bindSlider(
     },
   };
 }
+/** Options for `bindPress`. */
+export interface PressOptions {
+  /**
+   * The lens that shows the pressed state: its material gets `pressed: true` while held, so
+   * `regular` and `clear` brighten their veil. A getter is read at each press, for a lens that
+   * attaches later. Without one, the press only grows, flexes and glows.
+   */
+  lens?: MaterialTarget | (() => MaterialTarget | null | undefined);
+  /**
+   * How many px the longer side grows while pressed.
+   * @default { mouse: 6, touch: 15 }
+   */
+  grow?: number | { mouse: number; touch: number };
+  /**
+   * Stretch toward a dragging finger and lean after it, springing back on release.
+   * @default true
+   */
+  flex?: boolean;
+}
+
+/*
+ * A press, after Glisse's glass buttons (iOS 26): a mouse press grows the longer side 6 px, a
+ * finger 15 px and bounces back past rest on release. Springs as ζ/response (Glisse's
+ * stiffness/damping: mouse 417.6/29.2 and 230/23.7, touch 515/27.3 and 250/11.8).
+ */
+const PRESS_FEEL = {
+  mouse: { grow: 6, press: { dampingRatio: 0.71, response: 0.31 }, release: { dampingRatio: 0.78, response: 0.41 } },
+  touch: { grow: 15, press: { dampingRatio: 0.6, response: 0.28 }, release: { dampingRatio: 0.37, response: 0.4 } },
+} satisfies Record<string, { grow: number; press: SpringSpec; release: SpringSpec }>;
+/** A key's press shows for at least this long, in ms: Enter has done its work before the key is up. */
+const KEY_HELD = 120;
+
+/**
+ * Make any element answer a press as iOS 26 glass does: it grows under the pointer, stretches
+ * toward a drag and leans after it, lights up where it's touched (`--lg-x`/`--lg-y` and
+ * `data-pressed` for CSS; `oneglass/controls.css` draws the glow on `[data-glass-interactive]`),
+ * and shows its lens's pressed material. Enter and Space press it from its middle. The scale and
+ * lean are the element's CSS `scale` and `translate` properties; on an element `bindDrag` moves,
+ * only `scale` is used. `overscroll-behavior: none` on it turns the stretch off; reduced motion
+ * keeps the glow and material and drops the motion.
+ *
+ * `attachLens(el, material, { interactive: true })` and `<Glass interactive>` call this for you.
+ */
+export function bindPress(element: HTMLElement, options: PressOptions = {}) {
+  const events = new AbortController(),
+    on = { signal: events.signal };
+  // Scale across and down, and the lean across and down.
+  const springs = [1, 1, 0, 0].map((value) => new Spring(value, PRESS_FEEL.mouse.release));
+  let feel: (typeof PRESS_FEEL)['mouse'] = PRESS_FEEL.mouse,
+    pointer: { id: number; x: number; y: number; box: DOMRect } | null = null,
+    key: { key: string; since: number; timer: number } | null = null,
+    flexes = true,
+    lensPressed = false;
+  element.setAttribute('data-glass-interactive', '');
+  const lens = () => (typeof options.lens === 'function' ? options.lens() : options.lens);
+  const grow = () =>
+    typeof options.grow === 'number' ? options.grow : (options.grow?.[feel === PRESS_FEEL.touch ? 'touch' : 'mouse'] ?? feel.grow);
+  const leans = () => !element.hasAttribute('data-glass-drag');
+  function paint() {
+    const [sx, sy, tx, ty] = springs.map((spring) => spring.value);
+    const rest = Math.abs(sx - 1) < 1e-4 && Math.abs(sy - 1) < 1e-4;
+    if (rest) element.style.removeProperty('scale');
+    else element.style.scale = `${sx.toFixed(4)} ${sy.toFixed(4)}`;
+    if (!leans()) return;
+    if (Math.abs(tx) < 0.01 && Math.abs(ty) < 0.01) element.style.removeProperty('translate');
+    else element.style.translate = `${tx.toFixed(2)}px ${ty.toFixed(2)}px`;
+  }
+  const drive = animator((dt) => {
+    let moving = false;
+    for (const spring of springs) moving = spring.step(dt) || moving;
+    paint();
+    return moving;
+  });
+  function target(next: number[], spec: SpringSpec) {
+    if (reducedMotion()) next = [1, 1, 0, 0];
+    springs.forEach((spring, i) => spring.to(next[i], spec));
+    drive.wake();
+  }
+  function showPressed(pressed: boolean) {
+    if (pressed) element.dataset.pressed = '';
+    else delete element.dataset.pressed;
+    if (pressed === lensPressed) return;
+    lensPressed = pressed;
+    lens()?.update({ pressed });
+  }
+  function glowAt(x: number, y: number, box: DOMRect) {
+    element.style.setProperty('--lg-x', `${(((x - box.left) / (box.width || 1)) * 100).toFixed(1)}%`);
+    element.style.setProperty('--lg-y', `${(((y - box.top) / (box.height || 1)) * 100).toFixed(1)}%`);
+  }
+  function track(e: PointerEvent) {
+    if (!pointer) return;
+    const { box } = pointer;
+    glowAt(e.clientX, e.clientY, box);
+    const width = box.width || 1,
+      height = box.height || 1;
+    const base = 1 + grow() / Math.max(width, height);
+    const aspect = width / height;
+    const dx = (e.clientX - pointer.x) / aspect,
+      dy = e.clientY - pointer.y,
+      length = Math.hypot(dx, dy);
+    if (!length || !flexes) return target([base, base, 0, 0], feel.press);
+    const nx = dx / length,
+      ny = dy / length;
+    const rubber = 1 - 1 / (1 + length / height / (5 * aspect));
+    const stretch = 1 + (6 / height) * rubber * Math.abs(Math.abs(nx) - Math.abs(ny));
+    const across = Math.abs(nx) > Math.abs(ny);
+    target(
+      [base * (across ? stretch : 1 / stretch), base * (across ? 1 / stretch : stretch), nx * 8 * rubber, ny * 8 * rubber],
+      feel.press,
+    );
+  }
+  const disabled = () => element.matches(':disabled, [aria-disabled="true"]');
+  function release(e?: PointerEvent) {
+    if (e && e.pointerId !== pointer?.id) return;
+    if (!pointer) return;
+    pointer = null;
+    showPressed(false);
+    target([1, 1, 0, 0], feel.release);
+  }
+  element.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (!e.isPrimary || e.button !== 0 || pointer || disabled()) return;
+      endKey(true);
+      feel = e.pointerType === 'mouse' ? PRESS_FEEL.mouse : PRESS_FEEL.touch;
+      flexes = options.flex !== false && bounces(element, 'x') && bounces(element, 'y');
+      pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, box: element.getBoundingClientRect() };
+      showPressed(true);
+      track(e);
+    },
+    on,
+  );
+  window.addEventListener('pointermove', (e) => e.pointerId === pointer?.id && track(e), on);
+  window.addEventListener('pointerup', release, on);
+  window.addEventListener('pointercancel', release, on);
+  function endKey(now = false) {
+    if (!key) return;
+    clearTimeout(key.timer);
+    const lift = () => {
+      key = null;
+      if (pointer) return;
+      showPressed(false);
+      target([1, 1, 0, 0], PRESS_FEEL.mouse.release);
+    };
+    if (now) lift();
+    else key.timer = window.setTimeout(lift, Math.max(0, KEY_HELD - (performance.now() - key.since)));
+  }
+  element.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.repeat || key || pointer || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const at = (e.target as Element).closest<HTMLElement>('button, a[href], [role="button"], [tabindex]');
+      // Space scrolls the page from a link; only Enter follows it.
+      if (!at || !element.contains(at) || at.matches(':disabled, [aria-disabled="true"]') || (e.key === ' ' && at.tagName === 'A'))
+        return;
+      const box = element.getBoundingClientRect(),
+        middle = at.getBoundingClientRect();
+      glowAt(middle.left + middle.width / 2, middle.top + middle.height / 2, box);
+      feel = PRESS_FEEL.mouse;
+      const grown = 1 + feel.grow / Math.max(box.width, box.height, 1);
+      key = { key: e.key, since: performance.now(), timer: 0 };
+      showPressed(true);
+      target([grown, grown, 0, 0], feel.press);
+    },
+    on,
+  );
+  window.addEventListener('keyup', (e) => key && e.key === key.key && endKey(), on);
+  element.addEventListener('focusout', () => endKey(), on);
+  window.addEventListener(
+    'blur',
+    () => {
+      release();
+      endKey(true);
+    },
+    on,
+  );
+  return {
+    /** Whether it's held now, by a pointer or a key. */
+    get pressed() {
+      return lensPressed;
+    },
+    dispose() {
+      events.abort();
+      drive.dispose();
+      if (key) clearTimeout(key.timer);
+      element.removeAttribute('data-glass-interactive');
+      delete element.dataset.pressed;
+      element.style.removeProperty('scale');
+      if (leans()) element.style.removeProperty('translate');
+      element.style.removeProperty('--lg-x');
+      element.style.removeProperty('--lg-y');
+    },
+  };
+}
+export type GlassPress = ReturnType<typeof bindPress>;
+
 /** Options for `bindDrag`. */
 export interface DragOptions {
   /**

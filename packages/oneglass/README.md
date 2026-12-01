@@ -44,7 +44,7 @@ import { Glass } from 'oneglass/react';
 
 export function Navbar() {
   return (
-    <Glass as="nav" preset="liquid" className="navbar">
+    <Glass as="nav" className="navbar">
       <a href="/">Home</a>
       <a href="/docs">Docs</a>
     </Glass>
@@ -63,7 +63,7 @@ export function Navbar() {
 }
 ```
 
-That's all: the bar refracts whatever scrolls under it. `Glass` is a client component that renders plain markup, so server components can render it. Until the glass draws, it's frosted CSS glass at the material's blur, from the first paint, and the frost fades out as the glass fades in (see [fallbacks](#fallbacks-and-accessibility)). One optional extra belongs in a root layout (`app/layout.tsx` with the App Router, `pages/_app.tsx` with the Pages Router):
+That's all: the bar refracts whatever scrolls under it, in Apple's regular glass (or `variant="clear"`, a `tint`, or any of [OneGlass's presets](#presets)). `Glass` is a client component that renders plain markup, so server components can render it. Until the glass draws, it's frosted CSS glass at the material's blur, from the first paint, and the frost fades out as the glass fades in (see [fallbacks](#fallbacks-and-accessibility)). One optional extra belongs in a root layout (`app/layout.tsx` with the App Router, `pages/_app.tsx` with the Pages Router):
 
 ```tsx
 import { GlassProvider } from 'oneglass/react';
@@ -90,9 +90,9 @@ import { createGlassEngine } from 'oneglass';
 
 const engine = createGlassEngine();
 const scene = engine.createScene(); // the page; or { root: scrollContainer }
-const lens = scene.attachLens(document.querySelector('nav')!, { preset: 'liquid' });
+const lens = scene.attachLens(document.querySelector('nav')!); // Apple's regular glass
 
-lens.update({ blur: 6 }); // change the material in place
+lens.update({ variant: 'clear', tint: '#0a84ff' }); // change the material in place
 lens.dispose(); // when the element goes away
 ```
 
@@ -123,19 +123,36 @@ All lenses in a provider (or engine) share one engine, which starts with the fir
 
 The glass takes its shape from the element's CSS `border-radius`: a `999px` pill gets pill-shaped glass and `50%` a circle, with nothing more to set. When corners differ, the glass follows the largest. Set `radius` in the material only to give the glass a different shape from the box.
 
-Presets are tuned for controls 40–70 CSS pixels tall. For bigger glass, scale `bevel` and `refraction` up with it: a 200 px lens looks right with a bevel around 30 and refraction around −25.
+Apple's glasses (`regular`, `clear`, `field`) size their rim to the glass, as iOS does: the bevel is 0.3 of the shorter side (at most 36 px) and the bend reaches twice as far in. OneGlass's other presets are tuned for controls 40–70 CSS pixels tall; for bigger glass, scale `bevel` and `refraction` up with it: a 200 px lens looks right with a bevel around 30 and refraction around −25.
 
 ### Light and dark
 
-`liquid`, the iOS-style milky glass, turns into `liquidDark` wherever the element's `color-scheme` is dark. Set `color-scheme: light dark` on `:root` to follow the system, or set `light` or `dark` on any element to force it. A page that declares no `color-scheme` is light. The switch happens in place, with no remount, including when a theme toggle changes an attribute or class.
+`regular`, `clear`, `field` and `liquid` turn into their dark versions wherever the element's `color-scheme` is dark. Set `color-scheme: light dark` on `:root` to follow the system, or set `light` or `dark` on any element to force it. A page that declares no `color-scheme` is light. The switch happens in place, with no remount, including when a theme toggle changes an attribute or class.
 
 ```tsx
-<Glass preset="liquid" />                                  // follows color-scheme
-<Glass preset="liquid" material={{ scheme: 'light' }} />   // always light
-<Glass preset="liquidDark" />                              // always dark
+<Glass />                                                  // regular, follows color-scheme
+<Glass material={{ scheme: 'light' }} />                   // always light
+<Glass preset="regularDark" />                             // always dark
 ```
 
 Other presets read whatever is behind them, so they work on either. The tab bar and controls follow the scheme too: the tab bar takes its ink from CSS `color` and its selected tab from `accent-color`, and the controls use `light-dark()`.
+
+### Apple's glass: `variant`, `tint`, `interactive`
+
+OneGlass speaks SwiftUI's `glassEffect` where it can. Apple has two glasses, and they're the default:
+
+```tsx
+<Glass />                                   // .glassEffect(.regular): frosted, for anything with content on it
+<Glass variant="clear" />                   // .glassEffect(.clear): for glass over pictures and video
+<Glass variant="regular" tint="#0a84ff" />  // .tint(.blue): the color at the glass's own strength
+<Glass variant="regular" interactive />     // .interactive(): answers a press
+```
+
+`variant` is the same as `preset="regular"` or `"clear"`; `field` (the glass of buttons and text fields) and OneGlass's own looks (`liquid`, `frosted`, `crystal`…) go by `preset`. A color `tint` takes the preset's strength (86% for regular, 70% for clear); a number still mixes toward `tintColor`.
+
+`interactive` makes glass answer a press as iOS 26 does: it grows a few pixels under a mouse and more under a finger (bouncing back past rest on release), stretches toward a drag and leans after it, lights up where it's touched, and thickens its veil (the material's `pressed` state). Enter and Space press it too. `controls.css` draws the glow; reduced motion keeps the glow and drops the motion; `overscroll-behavior: none` turns off the stretch. The engine takes the same: `scene.attachLens(el, { variant: 'regular' }, { interactive: true })`, or `bindPress(el, { lens })` on any element.
+
+The sizes, colors and springs of Apple's glass and controls follow Kelvin Zhang's measurements of iOS 26 in [Glisse](https://glisse.kelvinzhang.com).
 
 ### Fallbacks and accessibility
 
@@ -205,7 +222,7 @@ const [held, setHeld] = useState(false);
 
 <div className="stage">                       {/* the bounds: its parent */}
   <Glass
-    preset="clear"
+    variant="clear"
     className="lens"
     tabIndex={0}                              // for the arrow keys
     drag={{ onHold: setHeld }}
@@ -220,14 +237,17 @@ Without React: `const drag = bindDrag(element, options)`, with `drag.set(x, y, a
 
 ### Controls
 
-`GlassSwitch`, `GlassSlider` and `GlassMenu` follow Rida's iOS 26 controls in size and springs. A held thumb grows into a magnifying lens and squashes with speed; the menu grows out of its button. They need their stylesheet once:
+Apple's iOS 26 controls, built on the engine: the switch, slider, segmented control, buttons, stepper and fields follow Glisse's measurements in size, color and springs, and the menu and tab bar follow Rida's. A held thumb lifts into a glass lens and squashes with speed; buttons grow and light up under a press; the menu grows out of its button. They need their stylesheet once:
 
 ```tsx
 import 'oneglass/controls.css';
-import { GlassMenu, GlassSlider, GlassSwitch } from 'oneglass/react';
+import { GlassButton, GlassMenu, GlassSegmentedControl, GlassSlider, GlassSwitch } from 'oneglass/react';
 
 <GlassSwitch label="Notifications" checked={on} onChange={setOn} />
 <GlassSlider label="Volume" value={volume} onChange={setVolume} />
+<GlassSegmentedControl label="View" items={['Day', 'Week', 'Month']} value={view} onChange={setView} />
+<GlassButton icon={<ShareIcon />}>Share</GlassButton>
+<GlassButton variant="filled" loading={saving} onClick={save}>Save</GlassButton>
 <GlassMenu
   label="Sort"
   items={[
@@ -237,7 +257,9 @@ import { GlassMenu, GlassSlider, GlassSwitch } from 'oneglass/react';
 />
 ```
 
-They work with forms and assistive technology: give a switch or slider a `name` and it submits with its form (the switch keeps a hidden checkbox in step and fires `input` and `change` on it), and both take `aria-describedby`. The menu is a menu button (`role="menu"`, `menuitem`s): arrow keys, Home, End and typeahead move between items, and disabled ones are skipped by the keys and by press-and-drag. Items take an `icon` and can be `disabled`. A menu can be controlled with `open` and `onOpenChange`, and `side` (`below` or `above`) and `align` say where it prefers to open.
+Also `GlassStepper` (− and + that repeat while held), `GlassInput` and `GlassSearchField` (an icon, a clear button, a shortcut hint; Escape clears a search), `GlassCheckbox`, `GlassRadioGroup`, `GlassProgress` and `GlassSpinner`.
+
+They work with forms and assistive technology: give a switch, slider, segmented control or stepper a `name` and it submits with its form (the switch keeps a hidden checkbox in step and fires `input` and `change` on it), and both take `aria-describedby`. The menu is a menu button (`role="menu"`, `menuitem`s): arrow keys, Home, End and typeahead move between items, and disabled ones are skipped by the keys and by press-and-drag. Items take an `icon` and can be `disabled`. A menu can be controlled with `open` and `onOpenChange`, and `side` (`below` or `above`) and `align` say where it prefers to open.
 
 The menu picks its side once, when it opens, and never flips while open. Over a scrolling page the browser carries it with its button, so scrolling with it open costs no script and redraws no glass.
 
@@ -262,16 +284,18 @@ Restyle them with custom properties:
 
 | Property | Default (light / dark) |
 | --- | --- |
-| `--lg-switch-off` | `rgb(197 197 199)` / `rgb(90 90 94)` |
-| `--lg-switch-on` | `rgb(52 199 89)` / `rgb(48 209 88)` |
+| `--lg-accent` | `rgb(0 136 255)` / `rgb(0 145 255)` (slider fill, filled buttons, checked boxes, progress, focus rings) |
+| `--lg-on` | `rgb(52 199 89)` / `rgb(48 209 88)` (a switch that's on; `--lg-switch-on` for one switch) |
+| `--lg-switch-off` | `rgb(59 59 66 / 0.3)` / `rgb(235 235 245 / 0.3)` |
+| `--lg-destructive` | `rgb(255 56 60)` / `rgb(255 66 69)` |
+| `--lg-rail` | `rgb(0 0 0 / 0.1)` / `rgb(255 255 255 / 0.1)` (slider groove, progress track, unchecked boxes) |
 | `--lg-thumb` | `#fff` |
-| `--lg-accent` | `rgb(0 136 255)` / `rgb(0 145 255)` (slider fill, focus rings) |
-| `--lg-slider-track` | `rgb(120 120 128 / 0.2)` / `rgb(235 235 245 / 0.2)` |
-| `--lg-ink` | menu text |
-| `--lg-highlight` | menu row highlight |
+| `--lg-ink`, `--lg-muted` | text and secondary text |
+| `--lg-highlight`, `--lg-separator` | pressed rows and hairlines |
+| `--lg-field-outline`, `--lg-field-shade`, `--lg-field-drop` | the outline, side shading and drop shadow around control glass |
 | `--lg-menu-width` | `264px` |
 
-Without React, `bindSwitch`, `bindSlider` and `bindMenu` attach the same behavior to your own markup. `bindSwitch` takes a `field` option (a checkbox, or a getter for one) for forms; `bindMenu` returns `set(open)`, an `open` getter and the `side` it opened on, and skips items that are `disabled` or `aria-disabled="true"`.
+Without React, `bindSwitch`, `bindSlider`, `bindSegmented`, `bindStepper`, `bindInput`, `bindPress` and `bindMenu` attach the same behavior to your own markup (`playground/controls.html` builds every control this way). `bindSwitch` takes a `field` option (a checkbox, or a getter for one) for forms; `bindMenu` returns `set(open)`, an `open` getter and the `side` it opened on, and skips items that are `disabled` or `aria-disabled="true"`.
 
 The menu is built from three primitives, exported for your own selects, listboxes and popovers:
 
@@ -324,7 +348,7 @@ Items, colors and materials update in place. Without React: `createTabBar(scene,
 An element with glass behind its content. It renders exactly the element you ask for, with your props, on the server and in the browser.
 
 ```tsx
-<Glass as="button" preset="frosted" className="pill" onClick={save}>
+<Glass as="button" variant="regular" interactive className="pill" onClick={save}>
   Save
 </Glass>
 ```
@@ -332,7 +356,10 @@ An element with glass behind its content. It renders exactly the element you ask
 | Prop | Type | |
 | --- | --- | --- |
 | `as` | element type | The element to render. Default `div`. Any intrinsic element, or a component that forwards its ref to one. |
-| `preset` | `PresetName` | A [preset](#presets) to start from. |
+| `preset` | `PresetName` | A [preset](#presets) to start from. With no preset or material, Apple's `regular`. |
+| `variant` | `'regular'` or `'clear'` | Apple's name for its two glasses, as SwiftUI's `glassEffect`. |
+| `tint` | CSS color or number | A color tints the glass at its own strength; a number mixes toward `material.tintColor`. |
+| `interactive` | `boolean` or options | Answer a press as iOS glass does ([guide](#apples-glass-variant-tint-interactive)). Options: `grow` (px; default 6 for a mouse, 15 for touch), `flex` (default `true`). |
 | `material` | `GlassMaterial` | [Parameters](#parameters) over the preset. Changes apply in place and the glass springs to them; no need to memoize. |
 | `transition` | `boolean` or spring | How material changes reach the glass. Default: a critically damped spring with a 0.35 s response, so a hover or a held state eases in. `false` jumps; `{ response: 0.6 }` sets the pace. |
 | `fixed` | `boolean` | Force a fixed lens. Detected for `position: fixed`; set it for a lens positioned beside a scroller. |
@@ -343,7 +370,7 @@ An element with glass behind its content. It renders exactly the element you ask
 | `ref` | ref | The rendered element. |
 | …rest | | Passed to the element: `className`, `style`, event handlers, `aria-*`, children. |
 
-Changing `fixed`, `overflow` or `scroller` reattaches the lens; everything else updates in place.
+Changing `fixed`, `overflow`, `scroller` or `interactive` reattaches the lens; everything else updates in place.
 
 ### `<GlassProvider>`
 
@@ -364,28 +391,35 @@ A scroll container for glass to follow ([guide](#scroll-containers)). Takes `as`
 | `items` | `{ label, icon }[]` | `icon` is a name from `tabIcons` (`home`, `messages`, `bell`, `person`, `layers`, `search`) or any 24 × 24 SVG path, drawn stroked, and filled when selected. |
 | `selected`, `onChange` | `number`, `(index) => void` | Controlled with both; otherwise the bar keeps its own selection. |
 | `label` | `string` | Accessible name of the tab list. |
-| `material` | `GlassMaterial` | The bar's glass. Default `{ preset: 'liquid' }`, a capsule. |
+| `material` | `GlassMaterial` | The bar's glass. Default `{ preset: 'regular' }`, a capsule. |
 | `lens` | `GlassMaterial` | The lifted lens. Default `{ preset: 'magnifier' }`. |
 | `ink`, `selectedInk` | CSS colors | Default to the bar's CSS `color` and `accent-color`. |
 | `pill` | CSS color | The resting selection platter. Default a faint black, or white when dark. |
 | `overflow` | `number` | Room for the lens to rise into. Changing it rebuilds the bar. |
 | `id`, `className`, `style`, `scroller` | | As on `Glass`. |
 
-### `<GlassSwitch>`, `<GlassSlider>`, `<GlassMenu>`
+### Controls
 
 | Component | Props |
 | --- | --- |
 | `GlassSwitch` | `label` (accessible name), `checked` + `onChange` or `defaultChecked`, `name` and `value` (default `on`) for forms, `aria-describedby`, `id`, `className`, `disabled` |
 | `GlassSlider` | `label`, `value` + `onChange` or `defaultValue` (50), `min` (0), `max` (100), `step` (1), `name`, `aria-describedby`, `id`, `className` (sets the width; default 200 px), `disabled` |
-| `GlassMenu` | `label` (button content), `aria-label` (when `label` isn't text), `items: { label, href?, onSelect?, separator?, disabled?, icon? }[]`, `open` + `onOpenChange` or uncontrolled, `preset` (default `liquid`), `material`, `side` (default `below`), `align` (default `auto`), `className` |
+| `GlassMenu` | `label` (button content), `aria-label` (when `label` isn't text), `items: { label, href?, onSelect?, separator?, disabled?, icon? }[]`, `open` + `onOpenChange` or uncontrolled, `preset` (default `regular`), `material`, `side` (default `below`), `align` (default `auto`), `className` |
+| `GlassSegmentedControl` | `label`, `items` (strings, or `{ value, label }`), `value` + `onChange` or `defaultValue`, `name`, `size` (`sm` 28, `md` 32, `lg` 40 px), `disabled`, `className`, `style` |
+| `GlassButton` | `variant` (`glass` or `filled`), `destructive`, `tint`, `size` (`sm` 28, `md` 32, `lg` 40 px; default `lg`), `icon` (alone: a round icon button, which needs `aria-label`), `loading`, `preset` (default `field`), `material`, and every `<button>` prop |
+| `GlassStepper` | `label`, `value` + `onChange` or `defaultValue` (0), `min`, `max`, `step` (1), `name`, `disabled`, `decrementLabel`, `incrementLabel` |
+| `GlassInput`, `GlassSearchField` | `icon`, `trailing`, `clearable` (a search field's default), `shortcut` (a hint such as `⌘K`), `onClear`, `size`, `preset` (default `field`), and every `<input>` prop |
+| `GlassCheckbox` | `indeterminate`, `onChange(checked)`, children (its label), and every checkbox prop |
+| `GlassRadioGroup` | `label`, `items` (strings, or `{ value, label, disabled? }`), `value` + `onChange` or `defaultValue`, `name`, `orientation`, `disabled` |
+| `GlassProgress`, `GlassSpinner` | `value` and `max` (100; leave `value` out for an indeterminate bar), `label`; a spinner's `size` (16, 20 or 32 px) |
 
-The switch is a `role="switch"` button with a 10 px larger hit area. The slider is a native `input type="range"`. The menu panel opens in the browser's top layer (the `popover` attribute), so an `overflow: hidden` container can't clip it; arrow keys, Home and End move between items and Escape closes.
+The switch is a `role="switch"` button with a 44 px tall hit area. The slider is a native `input type="range"`. The menu panel opens in the browser's top layer (the `popover` attribute), so an `overflow: hidden` container can't clip it; arrow keys, Home and End move between items and Escape closes.
 
 ### Hooks
 
 | Hook | |
 | --- | --- |
-| `useLens(ref, config?, lensRef?)` | Glass on an element you render yourself. Takes `Glass`'s `preset`, `material`, `fixed`, `overflow` and `scroller`; returns a ref to the lens. |
+| `useLens(ref, config?, lensRef?)` | Glass on an element you render yourself. Takes `Glass`'s `preset`, `variant`, `tint`, `interactive`, `material`, `fixed`, `overflow` and `scroller`; returns a ref to the lens. |
 | `useGlassDrag(ref, drag)` | `Glass`'s `drag` for an element you render yourself ([guide](#moving-glass)). |
 | `useGlassSource(ref, scroller?)` | Register a canvas or video ([guide](#canvas-and-video)). Returns a function to call after drawing a canvas. |
 | `useGlassEngine()` | The engine once glass on the page has started it (`null` before, and on the server): `stats()`, `tune()`, `measureFrames()`. It reads the engine without starting or holding it. |
@@ -433,7 +467,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 
 | Method | |
 | --- | --- |
-| `attachLens(element, material?, options?)` | Make an element glass. Options: `fixed`, `overflow`, `onScheme(dark)` (called when the element's color scheme changes). Returns a [`Lens`](#lens). |
+| `attachLens(element, material?, options?)` | Make an element glass; with no material, Apple's `regular`. Options: `fixed`, `overflow`, `interactive` (answer a press; see [`bindPress`](#apples-glass-variant-tint-interactive)), `onScheme(dark)` (called when the element's color scheme changes). Returns a [`Lens`](#lens). |
 | `registerSource(canvasOrVideo)` | Returns `{ invalidate, dispose }`. |
 | `invalidate()` | Re-read the scene after a change no observer can see. |
 | `dispose()` | Detach every lens and source. |
@@ -450,14 +484,15 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 
 ### Also exported
 
-`presets`, `presetNames`, `isPresetName`, `parameters` (every parameter's range, step and unit, for building your own controls), `resolveMaterial`, `mixMaterial`, `createTabBar`, `tabIcons`, `bindDrag`, `bindSwitch`, `bindSlider`, `bindMenu`, `anchorPopover`, `listNavigation`, `pressDragSelect`, `thumbRest`, `thumbHeld`, and the motion primitives behind the controls: `Spring`, `liftMachine`, `deform`, `rubberBand`, `bounces` (whether an element allows a bounce on an axis: not under `overscroll-behavior: none`), `softLimit`, `animator`, `springEasing`, `scrollKeepalive` and `touchDisplayBoost`.
+`presets`, `presetNames`, `presetGroups` (Apple's and OneGlass's, for menus), `isPresetName`, `parameters` (every parameter's range, step and unit, for building your own controls), `resolveMaterial`, `mixMaterial`, `createTabBar`, `tabIcons`, `bindDrag`, `bindPress`, `bindSwitch`, `bindSlider`, `bindSegmented`, `bindStepper`, `bindInput`, `bindMenu`, `anchorPopover`, `listNavigation`, `pressDragSelect`, `glassThumb`, `thumbRest`, `thumbHeld`, `sliderThumbHeld`, `segmentThumbHeld`, and the motion primitives behind the controls: `Spring`, `liftMachine`, `controlLift`, `segmentLift`, `deform`, `rubberBand`, `bounces` (whether an element allows a bounce on an axis: not under `overscroll-behavior: none`), `softLimit`, `animator`, `springEasing`, `scrollKeepalive` and `touchDisplayBoost`.
 
 ## Materials
 
 A material is a plain object. Name a preset and override what you need:
 
 ```tsx
-<Glass preset="liquid" material={{ blur: 6, tint: 0.2, tintColor: '#ffd6e8' }} />
+<Glass variant="regular" material={{ blur: 6 }} />
+<Glass preset="liquid" material={{ tint: 0.2, tintColor: '#ffd6e8' }} />
 // or, anywhere: scene.attachLens(el, { preset: 'liquid', blur: 6 })
 ```
 
@@ -468,15 +503,23 @@ Every field carries JSDoc with what it does, its default and its range, so your 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/presets-dark.jpg" />
-    <img alt="A grid of twelve tiles, each showing one preset as a glass pill over the same backdrop of type, color and stripes." src="../../docs/images/presets-light.jpg" width="820" />
+    <img alt="Apple's regular, clear and field glass, then OneGlass's nine other presets and a material of your own, each as a glass pill over the same backdrop of type, color and stripes." src="../../docs/images/presets-light.jpg" width="820" />
   </picture>
 </p>
 
+Apple's glass, measured from iOS 26 by Glisse:
+
 | Key | | |
 | --- | --- | --- |
-| `liquid` | Liquid | Rida's fit of iOS regular glass: rolled rim, frost σ10, milky tone. Legible over anything; turns into `liquidDark` on dark pages. |
-| `liquidDark` | Liquid · dark | The dark-mode fit, whatever the page's scheme. |
-| `clear` | Clear | Untinted and unfrosted, with a light inward rim and slight aberration. |
+| `regular` | Regular | Apple's regular glass: σ16 frost, saturation 1.5, a 60% white veil, a rim sized to the glass and a fine gleam from the upper left. The default. Turns into `regularDark` on dark pages. |
+| `clear` | Clear | Apple's clear glass, for over pictures and video: σ0.5 frost and a 14% veil over the same rim. Turns into `clearDark` on dark pages. |
+| `field` | Field | The glass of Apple's controls (buttons, text fields, steppers): a lighter 50% veil, saturation 1.95, σ3 frost, lit along its top and bottom. Turns into `fieldDark` on dark pages. |
+
+OneGlass's own:
+
+| Key | | |
+| --- | --- | --- |
+| `liquid` | Liquid | Rida's fit of iOS regular glass with light frost, so the refraction beneath reads: rolled rim, milky tone. Turns into `liquidDark` on dark pages. |
 | `magnifier` | Magnifier | 1.107× magnification with a wide bevel that hugs the rim. |
 | `aaveSwitch` | Aave · rolled rim | A strong fold confined to a thin rim, full chroma, corner glow. |
 | `aaveDome` | Aave · dome | A gentle dome with a thin bright border and a faint corner glow. |
@@ -486,7 +529,7 @@ Every field carries JSDoc with what it does, its default and its range, so your 
 | `bubble` | Bubble | A soap-bubble lens: outward bend, 1.2× magnification, strong fringe. |
 | `crystal` | Crystal | Thick cut crystal: a deep inward fold, wide dispersion and a corner glow. |
 
-`PresetName` is the union of keys, and `isPresetName(value)` checks a string (from a URL, say) before you use it.
+Each dark version (`regularDark`, `clearDark`, `fieldDark`, `liquidDark`) can also be named, to pin it whatever the page's scheme. `PresetName` is the union of keys, and `isPresetName(value)` checks a string (from a URL, say) before you use it.
 
 ### Parameters
 
@@ -495,7 +538,8 @@ Defaults apply where neither the preset nor your material sets a value. Ranges a
 | Parameter | Default | Range | |
 | --- | --- | --- | --- |
 | **Start** | | | |
-| `preset` | | | A preset name; the other fields override it. |
+| `preset` | `regular` when nothing else is set | | A preset name; the other fields override it. |
+| `variant` | | `regular`, `clear` | Apple's name for its two glasses; the same as `preset`. |
 | `scheme` | `'auto'` | `auto`, `light`, `dark` | Which variant of a light-and-dark preset to use. |
 | **Shape** | | | |
 | `radius` | CSS `border-radius` | 0 – 200 | Corner radius, when it should differ from the element's. |
@@ -514,23 +558,26 @@ Defaults apply where neither the preset nor your material sets a value. Ranges a
 | `gain` | 1 | 0 – 2 | The tone curve's linear term. |
 | `curve` | 0 | −1 – 1 | The tone curve's squared term. |
 | `saturation` | 1.08 | 0 – 3 | Color saturation; 1 leaves it unchanged. |
-| `tint` | 0.08 | 0 – 1 | Mix toward `tintColor` after the tone curve. |
+| `tint` | 0.08 | 0 – 1, or a CSS color | Mix toward `tintColor` after the tone curve. A color tints at the preset's own strength. |
 | `tintColor` | `#ffffff` | any CSS color | The tint's color. |
 | **Light** | | | |
 | `lightAngle` | 0° | −180 – 180 | Direction the light comes from, clockwise from the top. |
 | `specular` | 0.35 | 0 – 2 | Gleam of the rolled edge facing the light. |
 | `specularWidth` | 1.2 px | 0.2 – 12 | Width of the edge that gleams. |
 | `specularPower` | 3 | 0.5 – 12 | Angular falloff of the gleam. |
+| `lightWrap` | 0 | 0 – 1 | Carry a corner's full gleam onto the sides beside it (iOS's rim, lit along the whole top and left). |
 | `glint` | 0.5 | 0 – 1.5 | Gleam on the opposite rim, as a share of `specular`. |
 | `sheen` | 0.06 | 0 – 0.6 | Screen-blended sheen along both lit arcs. |
 | `sheenDepth` | 6 px | 0.5 – 40 | How far the sheen reaches in from the rim. |
 | `glow` | 0 | 0 – 1 | Broad highlight on the corners along the light axis. |
 | `glowSpread` | 0.5 | 0.05 – 1 | How wide the glow spreads. |
-| `rimLine` | 0 | 0 – 1 | Thin white line just inside the edge. |
+| `rimLine` | 0 | −1 – 1 | Thin line just inside the edge: white when positive, a dark hairline when negative. |
 | `rimLineWidth` | 1 px | 0.25 – 6 | Width of the rim line. |
 | `innerShadow` | 0 | 0 – 1 | Darkening of the rim facing away from the light. |
 | `innerShadowWidth` | 8 px | 1 – 48 | Width of the inner shadow. |
 | `adaptive` | 0 | 0 – 1 | Highlights darken instead of lighten over bright backdrops. |
+| **State** | | | |
+| `pressed` | `false` | | Show the preset's pressed state (a thicker veil, for Apple's glass). `interactive` sets it while held. |
 | **Debugging** | | | |
 | `inspection` | `false` | | Draw the rebuilt backdrop without optics, to check that the glass lines up with the page. |
 
@@ -596,6 +643,7 @@ OneGlass grew out of the work of people who showed what glass on the web could b
 - **Rida**, whose iOS 26-style web demo set the look and motion OneGlass is tuned against, and whose post on [bypassing iOS Safari's 60 fps limit](https://rida.dev/blog/bypassing-ios-safari-60-fps-limit) showed how to make it move at the display's full rate. OneGlass adapts both into an engine.
 - **Aave**, whose [Building glass for the web](https://aave.com/design/building-glass-for-the-web) laid out the lens principles so clearly. The `aaveSwitch` and `aaveDome` presets carry their name.
 - **Sam Asante**, whose [liquid-glass](https://github.com/samasante/liquid-glass) is a fantastic derivation of Aave's lens principles into a lens over the live DOM.
+- **Kelvin Zhang**, whose [Glisse](https://glisse.kelvinzhang.com) measured Apple's Liquid Glass and its controls so carefully: the `regular`, `clear` and `field` presets, the switch, slider, segmented control, buttons, stepper and fields, the press that `interactive` gives any glass, and the SwiftUI-style `variant`, `tint` and `interactive` all follow its numbers and names.
 - **Luca Perullo**, whose [simple-liquid-glass](https://github.com/lucaperullo/simple-liquid-glass) benchmark tooling set the bar for measuring glass honestly, and shaped how OneGlass measures itself.
 
 From there, OneGlass brings its own: a scene reader that rebuilds the DOM into texture tiles, a compositor that redraws only what changed, and fixed glass that samples the scroll position twice a frame to keep up with native scrolling, momentum and rubber-banding on every browser.

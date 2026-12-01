@@ -16,7 +16,7 @@ uniform vec4 tinting;  // tint, rgb
 uniform vec4 gleam;    // specular, width, power, glint
 uniform vec4 light;    // angle (radians), sheen, sheen depth, adaptive
 uniform vec4 lobes;    // glow, glow spread, rim line, rim line width
-uniform vec2 shade;    // inner shadow, inner shadow width
+uniform vec4 shade;    // inner shadow, inner shadow width, light wrap
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 // Signed distance to a rounded box centered at the origin, with its outward normal.
 float roundedBox(vec2 local, vec2 halfSize, float r, out vec2 n) {
@@ -46,7 +46,9 @@ vec3 applyFinish(vec3 rgb, vec2 n, float depth, float x, vec2 local, vec2 halfSi
   float facing = dot(n, toward);
   // Bevel gleam: the surface normal tilts to the horizon across the rolled edge.
   float tilt = (1.0 - clamp(depth / max(gleam.y, 0.05), 0.0, 1.0)) * 1.5707963;
-  float lit = sin(tilt) * facing;
+  // Light wrap carries a corner's full light onto the sides beside it (iOS's rim lights the whole
+  // of the top and left sides): facing √2 times as squarely, at most fully.
+  float lit = sin(tilt) * clamp(facing * (1.0 + shade.z * 0.41421356), -1.0, 1.0);
   float highlight = gleam.x * (pow(max(lit, 0.0), gleam.z) + gleam.w * pow(max(-lit, 0.0), gleam.z));
   // Corner glow lobe along the light axis (after Aave).
   float axis = abs(dot(clamp(local / halfSize, -1.0, 1.0), toward));
@@ -60,8 +62,9 @@ vec3 applyFinish(vec3 rgb, vec2 n, float depth, float x, vec2 local, vec2 halfSi
   float sheen = light.y * arcs * clamp(1.0 - depth / max(light.z, 0.1), 0.0, 1.0);
   rgb = rgb * (1.0 - sheen) + sheen;
   rgb *= 1.0 - shade.x * exp(-depth / max(shade.y, 0.5)) * (0.35 + 0.65 * max(-facing, 0.0));
+  // The rim line is white when positive, a dark hairline when negative.
   float line = lobes.z * (1.0 - smoothstep(0.0, max(lobes.w, 0.05), depth));
-  return clamp(mix(rgb, vec3(1.0), line), 0.0, 1.0);
+  return clamp(mix(rgb, vec3(step(0.0, line)), abs(line)), 0.0, 1.0);
 }
 `;
 
@@ -406,7 +409,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     gl.uniform4f(at('gleam'), m.specular, m.specularWidth, m.specularPower, m.glint);
     gl.uniform4f(at('light'), (m.lightAngle * Math.PI) / 180, m.sheen, m.sheenDepth, m.adaptive);
     gl.uniform4f(at('lobes'), m.glow, m.glowSpread, m.rimLine, m.rimLineWidth);
-    gl.uniform2f(at('shade'), m.innerShadow, m.innerShadowWidth);
+    gl.uniform4f(at('shade'), m.innerShadow, m.innerShadowWidth, m.lightWrap, 0);
   }
   let kernelSigma = NaN,
     kernel = gaussianKernel(1);

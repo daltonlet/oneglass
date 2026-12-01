@@ -29,6 +29,7 @@ import {
   thumbRest,
   type DragOptions,
   type MaterialTransition,
+  type PressOptions,
   type GlassEngine,
   type GlassEngineOptions,
   type GlassMaterial,
@@ -162,15 +163,35 @@ const serverEngine = () => null;
 export interface LensConfig {
   /**
    * A named starting material; `material` overrides any of its values. Shorthand for
-   * `material={{ preset }}`.
+   * `material={{ preset }}`. With neither, the glass is Apple's `regular`.
    *
-   * `liquid` (iOS glass, milky, legible anywhere; turns into `liquidDark` where the element's
-   * `color-scheme` is dark) · `liquidDark` · `clear` (no frost or tint) · `magnifier` ·
-   * `aaveSwitch` · `aaveDome` · `studio` · `frosted` · `smoked` (dark, for light text) · `bubble` ·
-   * `crystal`. See `presets` for each one's description and values.
+   * Apple's: `regular` (frosted, for anything with content on it) · `clear` (for over pictures and
+   * video) · `field` (the glass of buttons and text fields). OneGlass's own: `liquid` (refraction
+   * you can see) · `magnifier` · `aaveSwitch` · `aaveDome` · `studio` · `frosted` · `smoked` ·
+   * `bubble` · `crystal`. Each turns dark with the element's `color-scheme` where it has a dark
+   * version. See `presets` for each one's description and values.
    * @example preset="liquid"
    */
   preset?: PresetName;
+  /**
+   * Apple's name for its two glasses, as SwiftUI's `glassEffect(.regular)`: the same as
+   * `preset="regular"` or `preset="clear"`.
+   * @example variant="clear"
+   */
+  variant?: 'regular' | 'clear';
+  /**
+   * Tint the glass: a CSS color at the glass's own strength (as SwiftUI's `.tint(_:)`), or a
+   * number for how far to mix toward `material.tintColor`.
+   * @example tint="rgb(0 136 255)"
+   */
+  tint?: string | number;
+  /**
+   * Answer a press as iOS 26 glass does: grow under the pointer, stretch toward a drag, light up
+   * where it's touched and brighten its veil. Changing it reattaches the lens.
+   * @example interactive
+   * @example interactive={{ grow: 10 }}
+   */
+  interactive?: boolean | Omit<PressOptions, 'lens'>;
   /**
    * Material parameters, over the preset when there is one, else over the defaults. Changes
    * apply in place, so the object needn't be memoized. The glass takes the element's CSS
@@ -206,9 +227,19 @@ export interface LensConfig {
   transition?: MaterialTransition;
 }
 
-// The material as written; the engine resolves the preset, scheme and radius.
-const materialOf = ({ preset, material }: LensConfig): GlassMaterial =>
-  preset ? { preset, ...material } : (material ?? {});
+// The material as written; the engine resolves the preset, scheme and radius. `material` overrides
+// the shorthands.
+const materialOf = ({ preset, variant, tint, material }: LensConfig): GlassMaterial => {
+  const out: GlassMaterial = {};
+  if (preset) out.preset = preset;
+  if (variant) out.variant = variant;
+  if (tint !== undefined) out.tint = tint;
+  return { ...out, ...material };
+};
+// Lens options from the config; `interactive` as a key, so an inline object doesn't reattach.
+const pressKey = (interactive: LensConfig['interactive']) =>
+  interactive ? JSON.stringify(interactive === true ? {} : interactive) : '';
+const pressOf = (key: string) => (key ? (JSON.parse(key) as Omit<PressOptions, 'lens'>) : undefined);
 
 /**
  * Attach glass to an element you render. Returns a ref to the lens, set while it is attached.
@@ -225,12 +256,13 @@ export function useLens(
   exposed.current = lensRef;
   const latest = useMaterial(lens, config);
   const { fixed, overflow } = config;
+  const press = pressKey(config.interactive);
   useSceneEffect(
     config.scroller,
     (scene) => {
       const element = host.current;
       if (!element) return () => {};
-      const attached = scene.attachLens(element, latest.current, { fixed, overflow });
+      const attached = scene.attachLens(element, latest.current, { fixed, overflow, interactive: pressOf(press) });
       lens.current = attached;
       const target = exposed.current;
       setLensRef(target, attached);
@@ -240,7 +272,7 @@ export function useLens(
         attached.dispose();
       };
     },
-    [host, fixed, overflow],
+    [host, fixed, overflow, press],
   );
   return lens;
 }
@@ -369,7 +401,21 @@ export type GlassProps<T extends ElementType = 'div'> = GlassOwnProps<T> &
  * ```
  */
 export const Glass = forwardRef(function Glass(
-  { as, preset, material, fixed, overflow, scroller, transition, lensRef, drag, ...rest }: GlassProps<ElementType>,
+  {
+    as,
+    preset,
+    variant,
+    tint,
+    interactive,
+    material,
+    fixed,
+    overflow,
+    scroller,
+    transition,
+    lensRef,
+    drag,
+    ...rest
+  }: GlassProps<ElementType>,
   ref: ForwardedRef<HTMLElement>,
 ) {
   const Element = (as ?? 'div') as ElementType;
@@ -377,7 +423,8 @@ export const Glass = forwardRef(function Glass(
   const lens = useRef<Lens | null>(null);
   const exposed = useRef(lensRef);
   exposed.current = lensRef;
-  const latest = useMaterial(lens, { preset, material, transition });
+  const latest = useMaterial(lens, { preset, variant, tint, material, transition });
+  const press = pressKey(interactive);
   useGlassDrag(host, drag);
   const runtime = useRuntime();
   const scoped = useContext(ScrollerContext);
@@ -395,7 +442,7 @@ export const Glass = forwardRef(function Glass(
   } | null>(null);
   const setHost = useCallback(
     (element: HTMLElement | null) => {
-      const settings = [runtime, scoped, scroller, fixed, overflow];
+      const settings = [runtime, scoped, scroller, fixed, overflow, press];
       const leave = () => {
         const held = binding.current;
         if (!held || held.leaving) return;
@@ -423,7 +470,7 @@ export const Glass = forwardRef(function Glass(
           held.detach();
         }
         const stop = bindScene(runtime, scoped, scroller, (scene) => {
-          const handle = scene.attachLens(element, latest.current, { fixed, overflow });
+          const handle = scene.attachLens(element, latest.current, { fixed, overflow, interactive: pressOf(press) });
           lens.current = handle;
           const target = exposed.current;
           setLensRef(target, handle);
@@ -443,10 +490,10 @@ export const Glass = forwardRef(function Glass(
     },
     // `latest` and `exposed` are refs, read when the scene arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [runtime, scoped, scroller, fixed, overflow, ref],
+    [runtime, scoped, scroller, fixed, overflow, press, ref],
   );
   // The frost the CSS fallback shows until the glass draws: the material's blur, in light.
-  const blur = resolveMaterial(materialOf({ preset, material }), { dark: false }).blur;
+  const blur = resolveMaterial(materialOf({ preset, variant, tint, material }), { dark: false }).blur;
   const style = {
     '--glass-blur': `${Math.round(blur * 100) / 100}px`,
     ...(rest as { style?: CSSProperties }).style,
@@ -794,9 +841,9 @@ export interface GlassMenuProps {
   /** Called when the menu opens or closes. */
   onOpenChange?: (open: boolean) => void;
   /**
-   * Glass for the button and the panel. `liquid` (which follows the page's color scheme) reads
-   * best.
-   * @default 'liquid'
+   * Glass for the button and the panel: Apple's `regular` (which follows the page's color
+   * scheme) by default; `liquid` shows more refraction.
+   * @default 'regular'
    */
   preset?: PresetName;
   /** Parameters over the preset, for both button and panel. */
@@ -830,7 +877,7 @@ export function GlassMenu({
   items,
   open,
   onOpenChange,
-  preset = 'liquid',
+  preset = 'regular',
   material,
   side,
   align,
@@ -901,3 +948,25 @@ export function GlassMenu({
     </div>
   );
 }
+
+export {
+  GlassButton,
+  GlassCheckbox,
+  GlassInput,
+  GlassProgress,
+  GlassRadioGroup,
+  GlassSearchField,
+  GlassSegmentedControl,
+  GlassSpinner,
+  GlassStepper,
+  type GlassButtonProps,
+  type GlassCheckboxProps,
+  type GlassInputProps,
+  type GlassProgressProps,
+  type GlassRadioGroupProps,
+  type GlassRadioItem,
+  type GlassSegment,
+  type GlassSegmentedControlProps,
+  type GlassSpinnerProps,
+  type GlassStepperProps,
+} from './controls';
