@@ -4,8 +4,8 @@
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/hero-dark.jpg" />
-    <img alt="Three glass lenses over a heading, gradients and stripes: a clear circular lens refracting the word Glass, a frosted card and a glass pill." src="../../docs/images/hero-light.jpg" width="820" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/daltonlet/oneglass/main/docs/images/hero-dark.jpg" />
+    <img alt="Three glass lenses over a heading, gradients and stripes: a clear circular lens refracting the word Glass, a frosted card and a glass pill." src="https://raw.githubusercontent.com/daltonlet/oneglass/main/docs/images/hero-light.jpg" width="820" />
   </picture>
 </p>
 
@@ -33,7 +33,7 @@ npm install oneglass
 - [Engine API](#engine-api)
 - [Materials](#materials): [presets](#presets), [parameters](#parameters)
 - [What the glass can see](#what-the-glass-can-see)
-- [Performance](#performance) · [Browser support](#browser-support) · [Troubleshooting](#troubleshooting) · [Credits](#credits)
+- [Performance](#performance) · [Browser support](#browser-support) · [Troubleshooting](#troubleshooting) · [Credits](#credits) · [License](#license)
 
 ## Quick start
 
@@ -98,7 +98,7 @@ lens.dispose(); // when the element goes away
 
 The engine adds its fallback styles to the page when it starts. To have them before the script runs, import `oneglass/fallback.css` and mark server-rendered glass with `data-glass="pending"` (and the material's blur as `--glass-blur`, if you like).
 
-**See it running:** `npm run dev` at the repository root serves the demo site at `localhost:4174`. [`/showcase`](../../apps/site/app/showcase) shows every component with its code, a material lab and what the glass can and can't see. [`/sandbox`](../../apps/site/app/sandbox/page.tsx) is one short file to edit while it runs.
+**See it running:** `npm run dev` at the repository root serves the demo site at `localhost:4174`. [`/showcase`](https://github.com/daltonlet/oneglass/tree/main/apps/site/app/showcase) shows every component with its code, a material lab and what the glass can and can't see. [`/sandbox`](https://github.com/daltonlet/oneglass/tree/main/apps/site/app/sandbox/page.tsx) is one short file to edit while it runs.
 
 ## How it works
 
@@ -467,8 +467,8 @@ Every field carries JSDoc with what it does, its default and its range, so your 
 
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/presets-dark.jpg" />
-    <img alt="A grid of twelve tiles, each showing one preset as a glass pill over the same backdrop of type, color and stripes." src="../../docs/images/presets-light.jpg" width="820" />
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/daltonlet/oneglass/main/docs/images/presets-dark.jpg" />
+    <img alt="A grid of twelve tiles, each showing one preset as a glass pill over the same backdrop of type, color and stripes." src="https://raw.githubusercontent.com/daltonlet/oneglass/main/docs/images/presets-light.jpg" width="820" />
   </picture>
 </p>
 
@@ -599,3 +599,7 @@ OneGlass grew out of the work of people who showed what glass on the web could b
 - **Luca Perullo**, whose [simple-liquid-glass](https://github.com/lucaperullo/simple-liquid-glass) benchmark tooling set the bar for measuring glass honestly, and shaped how OneGlass measures itself.
 
 From there, OneGlass brings its own: a scene reader that rebuilds the DOM into texture tiles, a compositor that redraws only what changed, and fixed glass that samples the scroll position twice a frame to keep up with native scrolling, momentum and rubber-banding on every browser.
+
+## License
+
+[MIT](https://github.com/daltonlet/oneglass/blob/main/LICENSE) © Dalton Letorney

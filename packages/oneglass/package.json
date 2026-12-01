@@ -2,6 +2,12 @@
   "name": "oneglass",
   "version": "0.1.0",
   "description": "Liquid glass for the web: WebGL refraction over live DOM, in step with native scrolling.",
+  "license": "MIT",
+  "author": "Dalton Letorney",
+  "homepage": "https://github.com/daltonlet/oneglass/tree/main/packages/oneglass#readme",
+  "bugs": {
+    "url": "https://github.com/daltonlet/oneglass/issues"
+  },
   "repository": {
     "type": "git",
     "url": "git+https://github.com/daltonlet/oneglass.git",
