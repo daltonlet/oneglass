@@ -1,6 +1,6 @@
 # OneGlass
 
-Liquid glass for the web: a WebGL engine that rebuilds the DOM under a glass element and refracts it, with React bindings. It is to be published as the npm package `oneglass` (the name was free at last check; not yet released). The visual and motion reference throughout is Rida's iOS 26-style web demo (bundles in `reference/rida`). An older engine ported from Aave's site ("aave-glass") was deleted when the repo became this library.
+Liquid glass for the web: a WebGL engine that rebuilds the DOM under a glass element and refracts it, with React bindings. It is published on npm as [`oneglass`](https://www.npmjs.com/package/oneglass) (0.1.0, MIT, 2026-12-01, from `main` at the release commit). The visual and motion reference throughout is Rida's iOS 26-style web demo (bundles in `reference/rida`). An older engine ported from Aave's site ("aave-glass") was deleted when the repo became this library.
 
 ## Sources
 
@@ -283,4 +283,4 @@ reference/               Rida's and Aave's original bundles, for comparison only
 - [ ] **Controls on device.** The rebuilt switch, slider and menu were checked in the iOS Simulator only. Confirm feel and frame rate on a phone; the switch still uses pointer events, while Rida gives it a native scroll controller.
 - [x] **Bundlers.** Workers load from webpack (Next dev), Turbopack (`next build --turbopack`, Next 15.5) and Vite 6 builds, in Chromium and WebKit, installed from an `npm pack` tarball. Turbopack dev (`next dev --turbopack`) isn't checked yet.
 - [x] **Review simple-liquid-glass.** Done: `docs/simple-liquid-glass-review.md`. The benchmark, flowing-lens performance and draggable-lens items above come from it.
-- [ ] **Release.** Choose a license, add one to `packages/oneglass/package.json`, and publish `oneglass` to npm. The package README links images at `../../docs/images/`; check that npm resolves them through `repository.directory`, or switch to absolute raw GitHub URLs on `main`.
+- [x] **Release.** `oneglass@0.1.0` published 2026-12-01 under MIT (`LICENSE` at the root and in the package), maintainer `daltonlet`. The package README's images and links are absolute GitHub URLs on `main`, so they work on npmjs.com. Publish with `npm publish <tarball> --access public --auth-type=web` from a terminal tab (the login and 2FA approvals are browser links; a background shell can't wait for them). The tarball was checked by a clean install: both entries import in Node, the CSS subpaths resolve, and server rendering carries the fallback.
