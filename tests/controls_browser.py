@@ -1,0 +1,299 @@
+"""Apple's glasses and the controls built to Glisse's specs, on the engine alone
+(`playground/controls.html`) and, with --react, in the showcase.
+
+    python tests/controls_browser.py --url http://127.0.0.1:4183 [--react http://127.0.0.1:4174] [--browsers webkit chromium]
+
+It checks:
+- materials: a lens with no material is `regular` (σ16 frost), `variant` names Apple's glasses,
+  a color `tint` takes the preset's own strength, and `regular`/`clear` size their rim to the glass;
+- the switch: 62.1 x 26 with a 36.8 x 23.2 thumb 1.4 px in, growing to about 51 x 32 while held;
+  a drag past half its travel flips it, a shorter one doesn't; Space toggles it;
+- the slider: 40 px tall, a 36 x 24 thumb growing to 60 x 40 while held;
+- the segmented control: click, arrow keys, a drag of the selection onto another segment, and its
+  form field;
+- the stepper's limits (its buttons disable at min and max), checkbox and radio keyboards, and the
+  text and search fields' clear button and Escape;
+- interactive glass: a press grows the element (CSS `scale`), marks it pressed and thickens its
+  veil (`pressed`), and lets go after release; pressing, hovering and typing cost the scene no invalidation.
+`--react` runs the showcase's controls: segmented, stepper, a filled button's loading state, the
+search field and an interactive card.
+"""
+import argparse
+from playwright.sync_api import sync_playwright
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--url', default='http://127.0.0.1:4183')
+parser.add_argument('--react')
+parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
+args = parser.parse_args()
+
+BOX = "s => { const r = document.querySelector(s).getBoundingClientRect(); return {x: r.x, y: r.y, w: r.width, h: r.height}; }"
+INVALIDATIONS = """() => { const s = (window.__engine || window.__glassEngine).stats();
+  return Object.values(s.invalidations).reduce((a, b) => a + b, 0); }"""
+CAUSES = """() => JSON.stringify((window.__engine || window.__glassEngine).stats().invalidations)"""
+# Mean luminance of the middle of a lens's canvas, 0..255.
+LUMA = """s => { const c = document.querySelector(s + ' > canvas[data-glass-canvas]');
+  const x = c.getContext('2d'), w = c.width, h = c.height;
+  const d = x.getImageData(w * 0.3 | 0, h * 0.3 | 0, w * 0.4 | 0, h * 0.4 | 0).data;
+  let sum = 0; for (let i = 0; i < d.length; i += 4) sum += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+  return sum / (d.length / 4); }"""
+
+
+def near(a, b, tolerance, label):
+    assert abs(a - b) <= tolerance, f'{label}: {a:.2f}, expected {b:.2f} ± {tolerance}'
+
+
+def live(page, selector):
+    page.locator(selector).scroll_into_view_if_needed()
+    page.wait_for_function(f"document.querySelector({selector!r}).dataset.glass === 'live'", timeout=8000)
+
+
+def center(page, selector):
+    b = page.evaluate(BOX, selector)
+    return b['x'] + b['w'] / 2, b['y'] + b['h'] / 2
+
+
+def materials(page, name):
+    out = page.evaluate("""async () => {
+      const m = await import('oneglass');
+      const size = {width: 132, height: 79};
+      const blur = id => getComputedStyle(document.getElementById(id)).getPropertyValue('--glass-blur');
+      return {
+        bare: m.resolveMaterial({}, {dark: false}),
+        tinted: m.resolveMaterial({variant: 'regular', tint: 'rgb(0 136 255)'}, {dark: false}),
+        clearDark: m.resolveMaterial({variant: 'clear'}, {dark: true, size}),
+        pressed: m.resolveMaterial({variant: 'regular', pressed: true}, {dark: false}),
+        own: m.resolveMaterial({variant: 'regular', bevel: 5}, {dark: false, size}),
+        blurs: [blur('regular'), blur('clear'), blur('field')],
+      };
+    }""")
+    assert out['bare']['blur'] == 16 and out['bare']['tint'] == 0.6, f'{name}: bare material isn\'t regular {out["bare"]}'
+    assert out['tinted']['tint'] == 0.86 and out['tinted']['tintRGB'][2] > 0.99, f'{name}: color tint {out["tinted"]}'
+    near(out['clearDark']['bevel'], 0.3 * 79, 0.01, f'{name}: clear bevel sized to the glass')
+    near(out['clearDark']['refraction'], -2 * 0.3 * 79, 0.01, f'{name}: clear refraction sized to the glass')
+    assert out['clearDark']['tint'] == 0.12, f'{name}: clear dark veil {out["clearDark"]["tint"]}'
+    assert out['pressed']['tint'] == 0.85, f'{name}: pressed regular {out["pressed"]["tint"]}'
+    assert out['own']['bevel'] == 5, f'{name}: a set bevel should win over the sized rim'
+    assert out['blurs'] == ['16px', '0.5px', '3px'], f'{name}: written blurs {out["blurs"]}'
+    print(f'  {name}: materials ok')
+
+
+def switch(page, name):
+    live(page, '#switch-on-glass')
+    track = page.evaluate(BOX, '#switch-on')
+    thumb = page.evaluate(BOX, '#switch .lg-switch-thumb')
+    base = page.evaluate(BOX, '#switch')
+    near(track['w'], 62.1, 0.1, f'{name}: switch width')
+    near(track['h'], 26, 0.1, f'{name}: switch height')
+    near(thumb['w'], 36.8, 0.1, f'{name}: thumb width')
+    near(thumb['h'], 23.2, 0.1, f'{name}: thumb height')
+    near(thumb['x'] - base['x'], 1.4, 0.1, f'{name}: thumb inset')
+    # Held: it grows evenly to about 51 x 32.
+    x, y = center(page, '#switch .lg-switch-thumb')
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.wait_for_timeout(450)
+    held = page.evaluate(BOX, '#switch .lg-switch-thumb')
+    near(held['w'], 51.0, 0.8, f'{name}: held thumb width')
+    near(held['h'], 32.1, 0.8, f'{name}: held thumb height')
+    # 8 px is short of half the 22.5 px travel: it stays off.
+    page.mouse.move(x + 8, y, steps=4)
+    page.mouse.up()
+    page.wait_for_timeout(500)
+    assert page.get_attribute('#switch', 'aria-checked') == 'false', f'{name}: an 8 px drag flipped the switch'
+    # 15 px is past half: it flips.
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 15, y, steps=6)
+    page.mouse.up()
+    page.wait_for_timeout(500)
+    assert page.get_attribute('#switch', 'aria-checked') == 'true', f'{name}: a 15 px drag didn\'t flip the switch'
+    page.focus('#switch')
+    page.keyboard.press('Space')
+    page.wait_for_timeout(300)
+    assert page.get_attribute('#switch', 'aria-checked') == 'false', f'{name}: Space didn\'t toggle'
+    print(f'  {name}: switch ok')
+
+
+def slider(page, name):
+    live(page, '#slider-glass')
+    root = page.evaluate(BOX, '#slider-root')
+    thumb = page.evaluate(BOX, '#slider-root .lg-slider-thumb')
+    near(root['h'], 40, 0.1, f'{name}: slider height')
+    near(thumb['w'], 36, 0.1, f'{name}: slider thumb width')
+    near(thumb['h'], 24, 0.1, f'{name}: slider thumb height')
+    x, y = center(page, '#slider-root .lg-slider-thumb')
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.wait_for_timeout(450)
+    held = page.evaluate(BOX, '#slider-root .lg-slider-thumb')
+    near(held['w'], 60, 1, f'{name}: held slider thumb width')
+    near(held['h'], 40, 1, f'{name}: held slider thumb height')
+    page.mouse.up()
+    print(f'  {name}: slider ok')
+
+
+def segmented(page, name):
+    live(page, '#segment-glass')
+    checked = "() => document.querySelector('#segmented [aria-checked=true]').textContent"
+    page.click('#segmented [data-value=month]')
+    page.wait_for_timeout(300)
+    assert page.evaluate(checked) == 'Month', f'{name}: click didn\'t select Month'
+    assert page.input_value('#segmented-field') == 'month', f'{name}: form field {page.input_value("#segmented-field")}'
+    page.keyboard.press('ArrowLeft')
+    page.wait_for_timeout(300)
+    assert page.evaluate(checked) == 'Week', f'{name}: ArrowLeft didn\'t select Week'
+    # Press the selection (Week) and drag it onto Day.
+    wx, wy = center(page, '#segmented [data-value=week]')
+    dx, _ = center(page, '#segmented [data-value=day]')
+    page.mouse.move(wx, wy)
+    page.mouse.down()
+    page.mouse.move(dx, wy, steps=10)
+    page.wait_for_timeout(250)
+    page.mouse.up()
+    page.wait_for_timeout(500)
+    assert page.evaluate(checked) == 'Day', f'{name}: dragging the selection didn\'t land on Day'
+    assert page.text_content('#segmented-value') == 'Day', f'{name}: change wasn\'t called'
+    thumb = page.evaluate(BOX, '#segmented .lg-segmented-thumb')
+    day = page.evaluate(BOX, '#segmented [data-value=day]')
+    near(thumb['x'], day['x'] + 2, 0.6, f'{name}: selection settled under Day')
+    print(f'  {name}: segmented ok')
+
+
+def stepper(page, name):
+    up, down = '#stepper [data-step=up]', '#stepper [data-step=down]'
+    for _ in range(3):
+        page.click(up)
+    assert page.text_content('#stepper-value') == '5', f'{name}: stepper value {page.text_content("#stepper-value")}'
+    assert page.is_disabled(up), f'{name}: + should disable at max'
+    for _ in range(6):
+        if not page.is_disabled(down):
+            page.click(down)
+    assert page.text_content('#stepper-value') == '0', f'{name}: stepper value {page.text_content("#stepper-value")}'
+    assert page.is_disabled(down), f'{name}: − should disable at min'
+    print(f'  {name}: stepper ok')
+
+
+def choices(page, name):
+    page.focus('#check')
+    page.keyboard.press('Space')
+    assert not page.is_checked('#check'), f'{name}: Space didn\'t uncheck'
+    page.focus('input[name=size][value=s]')
+    page.keyboard.press('ArrowRight')
+    assert page.is_checked('input[name=size][value=l]'), f'{name}: ArrowRight didn\'t move the radio'
+    print(f'  {name}: choices ok')
+
+
+def fields(page, name):
+    live(page, '#input')
+    before = page.evaluate(INVALIDATIONS)
+    page.click('#input-box')
+    page.keyboard.type('Glass')
+    assert page.get_attribute('#input', 'data-filled') == '', f'{name}: field not marked filled'
+    page.click('#input .lg-input-clear')
+    assert page.input_value('#input-box') == '', f'{name}: clear button left text'
+    assert page.evaluate("document.activeElement.id") == 'input-box', f'{name}: focus left the field'
+    assert page.get_attribute('#input', 'data-filled') is None, f'{name}: still marked filled'
+    page.click('#search-box')
+    page.keyboard.type('lens')
+    page.keyboard.press('Escape')
+    assert page.input_value('#search-box') == '', f'{name}: Escape didn\'t clear the search'
+    page.wait_for_timeout(200)
+    after = page.evaluate(INVALIDATIONS)
+    assert after == before, f'{name}: typing invalidated the scene ({after - before})'
+    print(f'  {name}: fields ok')
+
+
+def interactive(page, name, selector='#regular', canvas=True):
+    live(page, selector)
+    page.wait_for_timeout(400)
+    rest = page.evaluate(LUMA, selector) if canvas else 0
+    before = page.evaluate(INVALIDATIONS)
+    causes = page.evaluate(CAUSES)
+    x, y = center(page, selector)
+    page.mouse.move(x - 30, y - 20)
+    page.mouse.move(x, y, steps=4)
+    page.mouse.down()
+    page.wait_for_timeout(650)
+    scale = page.evaluate(f"getComputedStyle(document.querySelector({selector!r})).scale")
+    sx = float(scale.split()[0]) if scale not in ('none', '') else 1
+    assert sx > 1.01, f'{name}: press didn\'t grow it (scale {scale})'
+    assert page.get_attribute(selector, 'data-pressed') == '', f'{name}: not marked pressed'
+    if canvas:
+        pressed = page.evaluate(LUMA, selector)
+        # Pressed, the veil thickens toward a light gray: lighter over a dark backdrop, a touch
+        # darker over a white one.
+        assert abs(pressed - rest) > 1.5, f'{name}: pressed veil didn\'t change ({rest:.1f} → {pressed:.1f})'
+    page.mouse.up()
+    page.wait_for_timeout(1200)
+    scale = page.evaluate(f"getComputedStyle(document.querySelector({selector!r})).scale")
+    assert scale in ('none', ''), f'{name}: still scaled after release ({scale})'
+    assert page.get_attribute(selector, 'data-pressed') is None, f'{name}: still marked pressed'
+    after = page.evaluate(INVALIDATIONS)
+    assert after == before, f'{name}: pressing and hovering invalidated the scene ({causes} → {page.evaluate(CAUSES)})'
+    print(f'  {name}: interactive ok')
+
+
+def vanilla(browser, name):
+    page = browser.new_page(viewport={'width': 1100, 'height': 900})
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.goto(args.url.rstrip('/') + '/playground/controls.html')
+    page.wait_for_function("window.__controls", timeout=8000)
+    materials(page, name)
+    switch(page, name)
+    slider(page, name)
+    segmented(page, name)
+    stepper(page, name)
+    choices(page, name)
+    fields(page, name)
+    interactive(page, name)
+    assert not errors, f'{name}: page errors {errors}'
+    page.close()
+
+
+def react(browser, name):
+    page = browser.new_page(viewport={'width': 1200, 'height': 900})
+    errors = []
+    page.on('pageerror', lambda e: errors.append(str(e)))
+    page.goto(args.react.rstrip('/') + '/showcase')
+    # The press first: the other controls change layout for a while after (a saving button's width
+    # springs back), which can invalidate the scene during the press's window.
+    page.wait_for_selector('.press-card')
+    page.locator('.press-card').first.scroll_into_view_if_needed()
+    page.evaluate("document.querySelector('.press-card').id = 'press-card'")
+    interactive(page, f'{name} react', '#press-card')
+    page.wait_for_selector('.lg-segmented')
+    page.locator('.lg-segmented').scroll_into_view_if_needed()
+    page.wait_for_function("document.querySelector('.lg-segmented').dataset.glass === 'live'", timeout=8000)
+    page.click('.lg-segmented [data-value=Month]')
+    page.wait_for_function("[...document.querySelectorAll('.part-caption')].some(e => e.textContent === 'Showing month')", timeout=3000)
+    up = '.lg-stepper [data-step=up]'
+    page.locator(up).scroll_into_view_if_needed()
+    page.click(up)
+    page.wait_for_function("[...document.querySelectorAll('.part-caption')].some(e => e.textContent.trim() === '3 guests')", timeout=3000)
+    save = page.locator('.lg-button[data-variant=filled]', has_text='Save')
+    save.scroll_into_view_if_needed()
+    save.click()
+    page.wait_for_selector('.lg-button[data-loading]', timeout=2000)
+    search = page.locator('.lg-input input[type=search]')
+    search.scroll_into_view_if_needed()
+    search.click()
+    page.keyboard.type('glass')
+    page.wait_for_selector('.lg-input[data-filled]', timeout=2000)
+    page.click('.lg-input[data-filled] .lg-input-clear')
+    assert search.input_value() == '', f'{name} react: clear left text'
+    assert not [e for e in errors if 'Load cannot follow' not in e and 'cancelled' not in e], f'{name} react: page errors {errors}'
+    print(f'  {name} react: ok')
+    page.close()
+
+
+with sync_playwright() as playwright:
+    for name in args.browsers:
+        browser = getattr(playwright, name).launch()
+        print(name)
+        vanilla(browser, name)
+        if args.react:
+            react(browser, name)
+        browser.close()
+print('controls: all passed')

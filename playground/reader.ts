@@ -16,6 +16,9 @@ ctx.arc(48, 12, 9, 0, Math.PI * 2);
 ctx.fill();
 const url = `url("${pattern.toDataURL('image/png')}")`;
 for (const id of ['image', 'cover']) (document.querySelector(`#${id} .subject`) as HTMLElement).style.backgroundImage = url;
+const filtered = document.querySelector<HTMLImageElement>('#image-filter img')!;
+filtered.src = pattern.toDataURL('image/png');
+await filtered.decode();
 
 const engine = createGlassEngine({ worker: new URLSearchParams(location.search).get('worker') !== 'off' });
 const scene = engine.createScene();

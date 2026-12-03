@@ -1,4 +1,4 @@
-import type { RenderJob } from './types';
+import type { Rect, RenderJob } from './types';
 import type { ResolvedMaterial } from './material';
 
 const vertex = `#version 300 es
@@ -16,7 +16,7 @@ uniform vec4 tinting;  // tint, rgb
 uniform vec4 gleam;    // specular, width, power, glint
 uniform vec4 light;    // angle (radians), sheen, sheen depth, adaptive
 uniform vec4 lobes;    // glow, glow spread, rim line, rim line width
-uniform vec2 shade;    // inner shadow, inner shadow width
+uniform vec4 shade;    // inner shadow, inner shadow width, light wrap
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 // Signed distance to a rounded box centered at the origin, with its outward normal.
 float roundedBox(vec2 local, vec2 halfSize, float r, out vec2 n) {
@@ -46,7 +46,9 @@ vec3 applyFinish(vec3 rgb, vec2 n, float depth, float x, vec2 local, vec2 halfSi
   float facing = dot(n, toward);
   // Bevel gleam: the surface normal tilts to the horizon across the rolled edge.
   float tilt = (1.0 - clamp(depth / max(gleam.y, 0.05), 0.0, 1.0)) * 1.5707963;
-  float lit = sin(tilt) * facing;
+  // Light wrap carries a corner's full light onto the sides beside it (iOS's rim lights the whole
+  // of the top and left sides): facing √2 times as squarely, at most fully.
+  float lit = sin(tilt) * clamp(facing * (1.0 + shade.z * 0.41421356), -1.0, 1.0);
   float highlight = gleam.x * (pow(max(lit, 0.0), gleam.z) + gleam.w * pow(max(-lit, 0.0), gleam.z));
   // Corner glow lobe along the light axis (after Aave).
   float axis = abs(dot(clamp(local / halfSize, -1.0, 1.0), toward));
@@ -60,8 +62,9 @@ vec3 applyFinish(vec3 rgb, vec2 n, float depth, float x, vec2 local, vec2 halfSi
   float sheen = light.y * arcs * clamp(1.0 - depth / max(light.z, 0.1), 0.0, 1.0);
   rgb = rgb * (1.0 - sheen) + sheen;
   rgb *= 1.0 - shade.x * exp(-depth / max(shade.y, 0.5)) * (0.35 + 0.65 * max(-facing, 0.0));
+  // The rim line is white when positive, a dark hairline when negative.
   float line = lobes.z * (1.0 - smoothstep(0.0, max(lobes.w, 0.05), depth));
-  return clamp(mix(rgb, vec3(1.0), line), 0.0, 1.0);
+  return clamp(mix(rgb, vec3(step(0.0, line)), abs(line)), 0.0, 1.0);
 }
 `;
 
@@ -253,6 +256,39 @@ void main() {
   }
   color = vec4(pow(max(sum, vec3(0.0)), vec3(1.0 / gamma)), alpha);
 }`;
+/*
+ * Promoted layers (see `compose`): the backdrop around the lens is copied from the resident sheet,
+ * then content that moves by itself (an endless marquee) is drawn over it, chunk by chunk, at its
+ * transform for this frame. The lens then samples the copy as its sheet.
+ */
+const backdropCopy = `#version 300 es
+precision highp float;
+uniform sampler2D backdrop;
+uniform vec2 sheetSize, origin;
+uniform float scale;
+out vec4 color;
+void main() { color = texture(backdrop, (origin + gl_FragCoord.xy / scale) / sheetSize); }`;
+const chunkVertex = `#version 300 es
+uniform vec4 quad;
+uniform vec3 placeX, placeY;
+uniform vec2 regionSize;
+out vec2 uv;
+void main() {
+  vec2 c = vec2(float(gl_VertexID & 1), float((gl_VertexID >> 1) & 1));
+  uv = c;
+  vec3 p = vec3(quad.xy + c * quad.zw, 1.0);
+  gl_Position = vec4(vec2(dot(placeX, p), dot(placeY, p)) / regionSize * 2.0 - 1.0, 0.0, 1.0);
+}`;
+const chunkFragment = `#version 300 es
+precision highp float;
+uniform sampler2D chunk;
+uniform float alpha;
+in vec2 uv;
+out vec4 color;
+void main() {
+  vec4 c = texture(chunk, uv);
+  color = vec4(c.rgb * c.a, c.a) * alpha;
+}`;
 const MAX_TAPS = 32;
 
 /**
@@ -277,6 +313,16 @@ export function gaussianKernel(sigma: number) {
   return { center: w[0], offsets, weights };
 }
 
+/** A promoted layer for `compose`: its chunks, where they were read, and how it has moved since. */
+export interface ComposeLayer {
+  /** Maps scene coordinates when the chunks were read to scene coordinates now: a, b, c, d, e, f. */
+  matrix: readonly number[];
+  /** Where the layer may show, in scene coordinates now (its ancestors' overflow clip). */
+  clip: Rect;
+  alpha: number;
+  chunks: { key: string; rect: Rect }[];
+}
+
 export interface TextureSpec {
   width: number;
   height: number;
@@ -296,10 +342,10 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
   }) as WebGL2RenderingContext | null;
   if (!context) throw Error('WebGL 2 unavailable');
   const gl = context;
-  function link(fragmentSource: string) {
+  function link(fragmentSource: string, vertexSource = vertex) {
     const program = gl.createProgram()!;
     for (const [kind, source] of [
-      [gl.VERTEX_SHADER, vertex],
+      [gl.VERTEX_SHADER, vertexSource],
       [gl.FRAGMENT_SHADER, fragmentSource],
     ] as const) {
       const shader = gl.createShader(kind)!;
@@ -323,7 +369,9 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
   const lensPass = link(fragment),
     sourcePass = link(frostSource),
     blurPass = link(frostBlur),
-    compositePass = link(composite);
+    compositePass = link(composite),
+    copyPass = link(backdropCopy),
+    chunkPass = link(chunkFragment, chunkVertex);
   // Texture units: 0 holds the backdrop, 1 a frost buffer or the bar layer, 2 the glyphs.
   gl.useProgram(lensPass.program);
   gl.uniform1i(lensPass.at('backdrop'), 0);
@@ -336,6 +384,10 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
   gl.uniform1i(sourcePass.at('backdrop'), 0);
   gl.useProgram(blurPass.program);
   gl.uniform1i(blurPass.at('source'), 1);
+  gl.useProgram(copyPass.program);
+  gl.uniform1i(copyPass.at('backdrop'), 0);
+  gl.useProgram(chunkPass.program);
+  gl.uniform1i(chunkPass.at('chunk'), 0);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
   const maxTextureSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) as number;
   const textures = new Map<number, WebGLTexture>();
@@ -395,6 +447,9 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     layer.width = width;
     layer.height = height;
   }
+  // Chunks of promoted layers, and the backdrop they're composed into.
+  const chunks = new Map<string, WebGLTexture>();
+  const composed = { texture: null as WebGLTexture | null, buffer: gl.createFramebuffer()!, width: 0, height: 0 };
   const glyphTexture = gl.createTexture()!;
   let hasGlyphs = false,
     layerKey = '';
@@ -406,7 +461,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     gl.uniform4f(at('gleam'), m.specular, m.specularWidth, m.specularPower, m.glint);
     gl.uniform4f(at('light'), (m.lightAngle * Math.PI) / 180, m.sheen, m.sheenDepth, m.adaptive);
     gl.uniform4f(at('lobes'), m.glow, m.glowSpread, m.rimLine, m.rimLineWidth);
-    gl.uniform2f(at('shade'), m.innerShadow, m.innerShadowWidth);
+    gl.uniform4f(at('shade'), m.innerShadow, m.innerShadowWidth, m.lightWrap, 0);
   }
   let kernelSigma = NaN,
     kernel = gaussianKernel(1);
@@ -474,6 +529,85 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      return true;
+    },
+    /** Store (or replace) a promoted layer's chunk. */
+    chunk(key: string, source: TexImageSource) {
+      let texture = chunks.get(key);
+      gl.activeTexture(gl.TEXTURE0);
+      if (!texture) {
+        texture = gl.createTexture()!;
+        chunks.set(key, texture);
+      }
+      configure(texture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+    },
+    hasChunk: (key: string) => chunks.has(key),
+    dropChunk(key: string) {
+      gl.deleteTexture(chunks.get(key) ?? null);
+      chunks.delete(key);
+    },
+    /**
+     * Draw the backdrop for `region` (scene coordinates) into texture `id` at `scale`: the resident
+     * sheet `base` copied, then each promoted layer's chunks at their transform, clipped to the
+     * layer's clip, in order. `draw` then samples texture `id` with `region` as its sheet. Returns
+     * false when the region is too large to hold.
+     */
+    compose(id: number, region: Rect, scale: number, base: { id: number; sheet: Rect }, layers: ComposeLayer[]) {
+      const width = Math.max(1, Math.round(region.width * scale)),
+        height = Math.max(1, Math.round(region.height * scale));
+      const source = textures.get(base.id);
+      if (!source || width > maxTextureSize || height > maxTextureSize) return false;
+      if (!composed.texture || composed.width !== width || composed.height !== height) {
+        if (composed.texture) gl.deleteTexture(composed.texture);
+        const texture = gl.createTexture()!;
+        gl.activeTexture(gl.TEXTURE0);
+        configure(texture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, composed.buffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+        Object.assign(composed, { texture, width, height });
+      }
+      if (textures.get(id) !== composed.texture) textures.set(id, composed.texture!);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, composed.buffer);
+      gl.viewport(0, 0, width, height);
+      gl.useProgram(copyPass.program);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, source);
+      gl.uniform2f(copyPass.at('sheetSize'), base.sheet.width, base.sheet.height);
+      gl.uniform2f(copyPass.at('origin'), region.x - base.sheet.x, region.y - base.sheet.y);
+      gl.uniform1f(copyPass.at('scale'), width / region.width);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.useProgram(chunkPass.program);
+      gl.uniform2f(chunkPass.at('regionSize'), region.width, region.height);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      gl.enable(gl.SCISSOR_TEST);
+      const sx = width / region.width,
+        sy = height / region.height;
+      for (const layer of layers) {
+        const c = layer.clip;
+        const x0 = Math.max(0, Math.floor((c.x - region.x) * sx)),
+          y0 = Math.max(0, Math.floor((c.y - region.y) * sy)),
+          x1 = Math.min(width, Math.ceil((c.x + c.width - region.x) * sx)),
+          y1 = Math.min(height, Math.ceil((c.y + c.height - region.y) * sy));
+        if (x1 <= x0 || y1 <= y0) continue;
+        gl.scissor(x0, y0, x1 - x0, y1 - y0);
+        const [a, b, cc, d, e, f] = layer.matrix;
+        gl.uniform3f(chunkPass.at('placeX'), a, cc, e - region.x);
+        gl.uniform3f(chunkPass.at('placeY'), b, d, f - region.y);
+        gl.uniform1f(chunkPass.at('alpha'), layer.alpha);
+        for (const chunk of layer.chunks) {
+          const texture = chunks.get(chunk.key);
+          if (!texture) continue;
+          gl.bindTexture(gl.TEXTURE_2D, texture);
+          gl.uniform4f(chunkPass.at('quad'), chunk.rect.x, chunk.rect.y, chunk.rect.width, chunk.rect.height);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        }
+      }
+      gl.disable(gl.SCISSOR_TEST);
+      gl.disable(gl.BLEND);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       return true;
     },
     /** Replace the glyph texture used by layered surfaces. */
@@ -598,7 +732,11 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       gl.deleteFramebuffer(layer.buffer);
       gl.deleteTexture(layer.texture);
       gl.deleteTexture(glyphTexture);
-      for (const pass of [lensPass, sourcePass, blurPass, compositePass]) gl.deleteProgram(pass.program);
+      for (const texture of chunks.values()) gl.deleteTexture(texture);
+      chunks.clear();
+      gl.deleteFramebuffer(composed.buffer);
+      for (const pass of [lensPass, sourcePass, blurPass, compositePass, copyPass, chunkPass])
+        gl.deleteProgram(pass.program);
       gl.getExtension('WEBGL_lose_context')?.loseContext();
     },
   };

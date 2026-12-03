@@ -1,11 +1,11 @@
 'use client';
 import { useState } from 'react';
 import Link from 'next/link';
-import { presets } from 'oneglass';
 import { Glass, GlassScroller, GlassTabBar } from 'oneglass/react';
 import { sections } from '../../../../playground/tabbar-content';
+import { ridaClear } from '../../../../playground/rida-clear';
 
-const material = { ...presets.clear.material, radius: 999 };
+const material = { ...ridaClear, radius: 999 };
 const items = sections.map(({ label, icon }) => ({ label, icon }));
 
 /**

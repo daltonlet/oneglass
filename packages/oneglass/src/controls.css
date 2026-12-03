@@ -1,54 +1,107 @@
 /*
- * OneGlass controls: switch, slider, menu and tab bar. Sizes follow Rida's iOS 26 controls.
+ * OneGlass controls. Sizes, colors and motion follow Apple's iOS 26 controls as Kelvin Zhang's
+ * Glisse measured them; the menu and tab bar follow Rida's.
  *
  * Colors use light-dark(), so they follow the page's `color-scheme` (set `color-scheme: light
- * dark` to follow the system). Each can be overridden with the custom property in its var().
+ * dark` to follow the system). Override any token below on :root or on one control.
  */
+:where(:root) {
+  /* The accent: filled buttons, slider fill, checked boxes, progress. */
+  --lg-accent: light-dark(rgb(0 136 255), rgb(0 145 255));
+  --lg-on: light-dark(rgb(52 199 89), rgb(48 209 88));
+  --lg-destructive: light-dark(rgb(255 56 60), rgb(255 66 69));
+  --lg-ink: light-dark(rgb(0 0 0 / 0.88), rgb(255 255 255));
+  --lg-muted: light-dark(rgb(60 60 67 / 0.6), rgb(235 235 245 / 0.6));
+  --lg-rail: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.1));
+  --lg-separator: light-dark(rgb(60 60 67 / 0.15), rgb(235 235 245 / 0.16));
+  --lg-highlight: light-dark(rgb(60 60 67 / 0.09), rgb(235 235 245 / 0.13));
+  --lg-hover: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.1));
+  /* Field glass (buttons, inputs, steppers, segmented tracks): the outline and shading around it. */
+  --lg-field-outline: light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.2));
+  --lg-field-shade: light-dark(rgb(0 0 0 / 0.07), rgb(0 0 0 / 0.2));
+  --lg-field-drop: light-dark(rgb(0 0 0 / 0.06), transparent);
+  --lg-ring: light-dark(rgb(0 0 0 / 0.4), rgb(255 255 255 / 0.5));
+  --lg-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --lg-field-shadow:
+    0 0 0 0.5px var(--lg-field-outline), 1.5px 0 0 -0.5px var(--lg-field-shade),
+    -1.5px 0 0 -0.5px var(--lg-field-shade), 0 1px 3px var(--lg-field-drop);
+}
+
 .lg-foreground {
   position: relative;
   z-index: 1;
   pointer-events: none;
 }
 
-/* ---- Switch: a 64 × 28 capsule with a 37 × 24 thumb, 2 px from the ends ---- */
+/* ---- Switch: a 62 × 26 capsule with a 36.8 × 23.2 thumb, 1.4 px from the ends ---- */
 .lg-switch {
   position: relative;
   flex: none;
-  width: 64px;
-  height: 28px;
+  width: 62.1px;
+  height: 26px;
   padding: 0;
   border: 0;
-  border-radius: 14px;
-  background: var(--lg-switch-off, light-dark(rgb(197 197 199), rgb(90 90 94)));
+  border-radius: 13px;
+  background: var(--lg-switch-off, light-dark(rgb(59 59 66 / 0.3), rgb(235 235 245 / 0.3)));
   color: inherit;
   font: inherit;
   touch-action: pan-y;
   cursor: pointer;
-  /* Rida's off-to-on tint spring, ζ1 r0.45. */
-  transition: background-color 0.45s cubic-bezier(0.25, 0.8, 0.25, 1);
   -webkit-tap-highlight-color: transparent;
 }
-/* A 10 px larger hit area on every side, as in Rida's controller. */
+/* A 44 px tall hit area, 8 px wider at each end. */
 .lg-switch::before {
   content: '';
   position: absolute;
-  inset: -10px;
+  inset: -9px -8px;
 }
-/* `data-on` follows the thumb during a drag; `aria-checked` changes on release. */
-.lg-switch[data-on='true'] {
-  background: var(--lg-switch-on, light-dark(rgb(52 199 89), rgb(48 209 88)));
+/* The green, faded in and out by the switch's spring (--lg-switch-mix, 0..1, from bindSwitch);
+   `data-on` follows the thumb during a drag, `aria-checked` changes on release. */
+.lg-switch::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--lg-switch-on, var(--lg-on));
+  opacity: var(--lg-switch-mix, 0);
+  pointer-events: none;
+}
+.lg-switch:disabled,
+.lg-slider:has(input:disabled) {
+  opacity: 0.35;
+  cursor: default;
 }
 .lg-switch-thumb,
 .lg-slider-thumb {
   position: absolute;
-  left: 2px;
-  top: 2px;
-  width: 37px;
-  height: 24px;
-  border-radius: 12px;
+  z-index: 1;
   pointer-events: none;
   transform-origin: center;
   will-change: transform;
+}
+.lg-switch-thumb {
+  left: 1.4px;
+  top: 1.4px;
+  width: 36.8px;
+  height: 23.2px;
+  border-radius: 11.6px;
+}
+/* The thumb's shadow and, as its white face clears (--lift, from the controller), the soft volume
+   inside it, over its glass. The wrapper is excluded from the scene, so none of this is read. */
+.lg-switch-thumb::after,
+.lg-slider-thumb::after {
+  --lg-volume: calc(0.85 * var(--lift, 0));
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 6px 24px var(--lg-thumb-shadow, rgb(0 0 0 / 0.2)),
+    inset 0 0 0 1.5px rgb(255 255 255 / calc(0.5 * var(--lg-volume))),
+    inset 0 2px 1px rgb(255 255 255 / calc(0.45 * var(--lg-volume))),
+    inset 2px 7px 24px rgb(0 0 0 / calc(0.09 * var(--lg-volume))),
+    inset -2px -7px 24px rgb(255 255 255 / calc(0.16 * var(--lg-volume)));
 }
 /* The opaque thumb, which clears into a lens as it lifts. --lift (0..1) comes from the controller. */
 .lg-thumb-surface {
@@ -57,61 +110,654 @@
   border-radius: inherit;
   background: var(--lg-thumb, #fff);
   pointer-events: none;
-  box-shadow: 0 calc(6px * var(--lift, 0)) calc(9px * var(--lift, 0))
-    var(--lg-thumb-shadow, light-dark(rgb(0 0 0 / 0.1), rgb(0 0 0 / 0.4)));
 }
 
-/* ---- Slider: a 6 px groove with an accent fill and the switch's thumb ---- */
+/* ---- Slider: 40 px tall, a 6 px groove with an accent fill, and a 36 × 24 thumb ---- */
 .lg-slider {
   position: relative;
   display: inline-block;
   width: 200px;
-  height: 28px;
+  height: 40px;
   vertical-align: middle;
 }
 .lg-slider-track,
 .lg-slider-fill {
   position: absolute;
   left: 0;
-  top: 11px;
+  top: 17px;
   height: 6px;
   border-radius: 3px;
   pointer-events: none;
 }
 .lg-slider-track {
   right: 0;
-  background: var(--lg-slider-track, light-dark(rgb(120 120 128 / 0.2), rgb(235 235 245 / 0.2)));
+  background: var(--lg-slider-track, var(--lg-rail));
 }
 .lg-slider-fill {
   width: var(--lg-fill, 0);
-  background: var(--lg-accent, light-dark(rgb(0 136 255), rgb(0 145 255)));
+  background: var(--lg-accent);
+}
+.lg-slider-thumb {
+  left: 0;
+  top: 8px;
+  width: 36px;
+  height: 24px;
+  border-radius: 12px;
 }
 .lg-slider input {
   position: absolute;
-  inset: -8px 0;
+  inset: 0;
   width: 100%;
-  height: calc(100% + 16px);
+  height: 100%;
   margin: 0;
   appearance: none;
   opacity: 0;
   cursor: pointer;
   touch-action: pan-y;
 }
+.lg-slider input:disabled {
+  cursor: default;
+}
 .lg-slider input::-webkit-slider-thumb {
   appearance: none;
-  width: 37px;
-  height: 24px;
+  width: 36px;
+  height: 40px;
 }
 .lg-slider input::-moz-range-thumb {
-  width: 37px;
-  height: 24px;
+  width: 36px;
+  height: 40px;
   border: 0;
 }
 .lg-slider:has(input:focus-visible),
 .lg-switch:focus-visible,
 .lg-menu-button:focus-visible {
-  outline: 2px solid var(--lg-accent, light-dark(rgb(0 136 255), rgb(0 145 255)));
+  outline: 2px solid var(--lg-accent);
   outline-offset: 3px;
+}
+
+/* ---- Interactive glass (bindPress, `interactive`): a glow where it's touched ---- */
+[data-glass-interactive] {
+  -webkit-tap-highlight-color: transparent;
+}
+[data-glass-interactive]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(
+    180px circle at var(--lg-x, 50%) var(--lg-y, 50%),
+    rgb(255 255 255 / 0.2),
+    rgb(255 255 255 / 0.07) 55%,
+    transparent
+  );
+  opacity: 0;
+  transition: opacity 0.22s ease-in-out;
+}
+[data-glass-interactive][data-pressed]::after {
+  opacity: 1;
+  transition: none;
+}
+
+/* ---- Button: field glass (or filled) capsules, 40 / 32 / 28 px tall ---- */
+.lg-button {
+  --lg-h: 40px;
+  --lg-pad: 16px;
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-sizing: border-box;
+  height: var(--lg-h);
+  min-width: var(--lg-h);
+  padding: 0 var(--lg-pad);
+  border: 0;
+  border-radius: calc(var(--lg-h) / 2);
+  background: transparent;
+  color: var(--lg-button-ink, var(--lg-ink));
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+  box-shadow: var(--lg-field-shadow);
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+.lg-button[data-size='md'] {
+  --lg-h: 32px;
+  --lg-pad: 14px;
+  font-size: 13px;
+}
+.lg-button[data-size='sm'] {
+  --lg-h: 28px;
+  --lg-pad: 12px;
+  font-size: 13px;
+}
+.lg-button:has(> .lg-button-icon:first-child) {
+  padding-left: calc(var(--lg-pad) - 4px);
+}
+.lg-button[data-icon-only] {
+  width: var(--lg-h);
+  padding: 0;
+}
+.lg-button-icon {
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.lg-button > span {
+  position: relative;
+}
+.lg-button[data-variant='filled'],
+.lg-button[data-destructive] {
+  --lg-fill-color: var(--lg-tint, var(--lg-accent));
+  background: var(--lg-fill-color);
+  color: #fff;
+  box-shadow: none;
+  transition: background-color 0.2s var(--lg-ease);
+}
+.lg-button[data-destructive] {
+  --lg-fill-color: color-mix(in srgb, var(--lg-destructive) 86%, transparent);
+}
+@media (hover: hover) {
+  .lg-button[data-variant='filled']:hover:not(:disabled),
+  .lg-button[data-destructive]:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--lg-fill-color) 88%, #fff);
+  }
+}
+.lg-button[data-variant='filled'][data-pressed],
+.lg-button[data-destructive][data-pressed] {
+  background: color-mix(in srgb, var(--lg-fill-color) 85%, #000);
+  transition: none;
+}
+.lg-button:disabled,
+.lg-button[aria-disabled='true'] {
+  opacity: 0.35;
+  cursor: default;
+}
+.lg-button:focus-visible {
+  outline: 2px solid var(--lg-accent);
+  outline-offset: 2px;
+}
+/* The loading spinner takes its room as it appears, and the button grows to make it. */
+.lg-button-spinner {
+  display: inline-grid;
+  place-items: center;
+  width: 0;
+  margin-inline-end: -8px;
+  opacity: 0;
+  transform: scale(0.5);
+  overflow: hidden;
+  transition:
+    width 0.35s cubic-bezier(0.25, 0.8, 0.25, 1),
+    margin 0.35s cubic-bezier(0.25, 0.8, 0.25, 1),
+    opacity 0.25s var(--lg-ease),
+    transform 0.35s cubic-bezier(0.25, 0.8, 0.25, 1);
+}
+.lg-button[data-loading] .lg-button-spinner {
+  width: 16px;
+  margin-inline-end: 0;
+  opacity: 1;
+  transform: none;
+}
+
+/* ---- Segmented control: a field-glass track and a sliding selection ----
+   The control itself is the track's lens, so neither glass reads the labels (which would frost
+   into a halo behind them); the selection's lens, inside it, stays under the labels even lifted,
+   as iOS's, and bends the page beneath. */
+.lg-segmented {
+  --lg-h: 32px;
+  position: relative;
+  display: inline-grid;
+  /* As wide as its segments (at least 84 px each); set a width to spread them. */
+  width: fit-content;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(84px, 1fr);
+  height: var(--lg-h);
+  border-radius: calc(var(--lg-h) / 2);
+  color: var(--lg-ink);
+  font:
+    400 13px/1 system-ui,
+    -apple-system,
+    sans-serif;
+  box-shadow: var(--lg-field-shadow);
+  isolation: isolate;
+  touch-action: pan-y;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.lg-segmented[data-size='sm'] {
+  --lg-h: 28px;
+}
+.lg-segmented[data-size='lg'] {
+  --lg-h: 40px;
+  font-size: 14px;
+}
+.lg-segmented[aria-disabled='true'] {
+  opacity: 0.35;
+}
+/* A faint gray in the track (light pages only), over its glass. */
+.lg-segmented::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  background: var(--lg-segmented-track, light-dark(rgb(118 118 128 / 0.12), transparent));
+  pointer-events: none;
+}
+.lg-segmented-thumb {
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  top: 2px;
+  height: calc(var(--lg-h) - 4px);
+  border-radius: calc(var(--lg-h) / 2 - 2px);
+  pointer-events: none;
+  transform-origin: center;
+  will-change: transform;
+}
+.lg-segmented-thumb::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 3px 8px rgb(0 0 0 / calc(0.12 * (1 - var(--lift, 0)))),
+    0 3px 1px rgb(0 0 0 / calc(0.04 * (1 - var(--lift, 0))));
+}
+.lg-segment {
+  position: relative;
+  z-index: 2;
+  min-width: 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: calc(var(--lg-h) / 2);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.lg-segment[aria-checked='true'] {
+  font-weight: 500;
+}
+.lg-segment:focus-visible {
+  outline: 2px solid var(--lg-accent);
+  outline-offset: -2px;
+}
+
+/* ---- Checkbox and radio: 20 px, solid ---- */
+.lg-checkbox,
+.lg-radio {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-grid;
+  flex: none;
+  place-content: center;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  border-radius: 6px;
+  background: var(--lg-rail);
+  box-shadow: inset 0 0 0 0.5px var(--lg-field-outline);
+  vertical-align: middle;
+  cursor: pointer;
+  transition:
+    transform 0.12s var(--lg-ease),
+    background-color 0.15s var(--lg-ease);
+  -webkit-tap-highlight-color: transparent;
+}
+.lg-radio {
+  border-radius: 50%;
+}
+.lg-checkbox:checked,
+.lg-checkbox:indeterminate,
+.lg-radio:checked {
+  background: var(--lg-accent);
+  box-shadow: none;
+}
+.lg-checkbox::before,
+.lg-radio::before {
+  content: '';
+  width: 12px;
+  height: 12px;
+  background: #fff;
+  opacity: 0;
+  -webkit-mask: var(--lg-check-mark) center / contain no-repeat;
+  mask: var(--lg-check-mark) center / contain no-repeat;
+}
+.lg-checkbox {
+  --lg-check-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.4 6.3 4.9 8.7 9.6 3.4' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+.lg-checkbox:indeterminate {
+  --lg-check-mark: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.6 6h6.8' fill='none' stroke='%23000' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E");
+}
+.lg-radio::before {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  -webkit-mask: none;
+  mask: none;
+}
+.lg-checkbox:checked::before,
+.lg-checkbox:indeterminate::before,
+.lg-radio:checked::before {
+  opacity: 1;
+}
+.lg-checkbox:active:not(:disabled),
+.lg-radio:active:not(:disabled) {
+  transform: scale(0.92);
+}
+.lg-checkbox:disabled,
+.lg-radio:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.lg-checkbox:focus-visible,
+.lg-radio:focus-visible {
+  outline: 2px solid var(--lg-accent);
+  outline-offset: 2px;
+}
+.lg-radio-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.lg-radio-group[aria-orientation='horizontal'] {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+.lg-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font:
+    400 14px/1.3 system-ui,
+    -apple-system,
+    sans-serif;
+  cursor: pointer;
+}
+.lg-choice:has(input:disabled) {
+  cursor: default;
+}
+
+/* ---- Stepper: a 32 px field-glass capsule with − and + ---- */
+.lg-stepper {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 32px;
+  border-radius: 16px;
+  color: var(--lg-ink);
+  box-shadow: var(--lg-field-shadow);
+  vertical-align: middle;
+}
+.lg-stepper-button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.lg-stepper-button:first-child {
+  border-radius: 16px 0 0 16px;
+}
+.lg-stepper-button:last-child {
+  border-radius: 0 16px 16px 0;
+}
+.lg-stepper-button:active:not(:disabled) {
+  background: var(--lg-highlight);
+}
+.lg-stepper-button:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+.lg-stepper-button:focus-visible {
+  outline: 2px solid var(--lg-accent);
+  outline-offset: -2px;
+}
+.lg-stepper-button svg {
+  width: 16px;
+  height: 16px;
+}
+.lg-stepper-divider {
+  flex: none;
+  width: 1px;
+  height: 16px;
+  background: var(--lg-separator);
+}
+
+/* ---- Progress and spinner (solid) ---- */
+.lg-progress {
+  position: relative;
+  display: block;
+  width: 100%;
+  max-width: 360px;
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--lg-rail);
+}
+.lg-progress-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--lg-progress, 0%);
+  border-radius: inherit;
+  background: var(--lg-accent);
+  transition: width 0.2s var(--lg-ease);
+}
+.lg-progress:not([aria-valuenow]) .lg-progress-fill {
+  width: 40%;
+  animation: lg-progress-slide 1.4s ease-in-out infinite;
+}
+@keyframes lg-progress-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+.lg-spinner {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: var(--lg-spinner-size, 20px);
+  height: var(--lg-spinner-size, 20px);
+  vertical-align: middle;
+}
+.lg-spinner[data-size='sm'] {
+  --lg-spinner-size: 16px;
+}
+.lg-spinner[data-size='lg'] {
+  --lg-spinner-size: 32px;
+}
+.lg-spinner > i {
+  position: absolute;
+  left: 43.75%;
+  top: 0;
+  width: 12.5%;
+  height: 30%;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.05;
+  transform-origin: 50% 166.667%;
+  animation: lg-spoke 0.8s linear infinite;
+}
+.lg-spinner > i:nth-child(2) {
+  transform: rotate(45deg);
+  animation-delay: -0.7s;
+}
+.lg-spinner > i:nth-child(3) {
+  transform: rotate(90deg);
+  animation-delay: -0.6s;
+}
+.lg-spinner > i:nth-child(4) {
+  transform: rotate(135deg);
+  animation-delay: -0.5s;
+}
+.lg-spinner > i:nth-child(5) {
+  transform: rotate(180deg);
+  animation-delay: -0.4s;
+}
+.lg-spinner > i:nth-child(6) {
+  transform: rotate(225deg);
+  animation-delay: -0.3s;
+}
+.lg-spinner > i:nth-child(7) {
+  transform: rotate(270deg);
+  animation-delay: -0.2s;
+}
+.lg-spinner > i:nth-child(8) {
+  transform: rotate(315deg);
+  animation-delay: -0.1s;
+}
+.lg-spinner > i:nth-child(1) {
+  animation-delay: -0.8s;
+}
+@keyframes lg-spoke {
+  0% {
+    opacity: 0.05;
+  }
+  12.5% {
+    opacity: 0.6;
+  }
+  100% {
+    opacity: 0.05;
+  }
+}
+
+/* ---- Text field and search field: a 40 px field-glass capsule ---- */
+.lg-input {
+  --lg-h: 40px;
+  --lg-pad: 14px;
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 360px;
+  height: var(--lg-h);
+  padding: 0 var(--lg-pad);
+  border-radius: calc(var(--lg-h) / 2);
+  color: var(--lg-ink);
+  font:
+    400 14px/1 system-ui,
+    -apple-system,
+    sans-serif;
+  box-shadow: var(--lg-field-shadow);
+  cursor: text;
+}
+.lg-input[data-size='md'] {
+  --lg-h: 32px;
+  --lg-pad: 12px;
+  font-size: 13px;
+}
+.lg-input[data-size='sm'] {
+  --lg-h: 28px;
+  --lg-pad: 10px;
+  font-size: 13px;
+}
+.lg-input input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+.lg-input input::placeholder {
+  color: light-dark(rgb(0 0 0 / 0.5), rgb(255 255 255 / 0.66));
+}
+.lg-input input::-webkit-search-decoration,
+.lg-input input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+.lg-input:has(input:disabled) {
+  opacity: 0.35;
+  cursor: default;
+}
+.lg-input-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--lg-muted);
+}
+.lg-input-clear {
+  display: none;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-right: calc(-1 * var(--lg-pad) + 4px);
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--lg-muted);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.lg-input[data-filled] .lg-input-clear {
+  display: grid;
+}
+.lg-input-clear svg {
+  width: 14px;
+  height: 14px;
+}
+.lg-input-kbd {
+  flex: none;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--lg-highlight);
+  color: var(--lg-muted);
+  font:
+    500 11px/20px system-ui,
+    -apple-system,
+    sans-serif;
+}
+.lg-input[data-filled] .lg-input-kbd {
+  display: none;
+}
+
+@media (prefers-contrast: more) {
+  .lg-button,
+  .lg-input,
+  .lg-stepper,
+  .lg-segmented {
+    outline: 1px solid color-mix(in srgb, currentColor 55%, transparent);
+  }
 }
 
 /* ---- Menu: a 48 px glass button and Rida's contents panel ---- */
@@ -129,7 +775,10 @@
   border-radius: 24px;
   background: transparent;
   color: var(--lg-ink);
-  font: 500 16.4px/20.33px system-ui, -apple-system, sans-serif;
+  font:
+    500 16.4px/20.33px system-ui,
+    -apple-system,
+    sans-serif;
   letter-spacing: 0.17px;
   cursor: pointer;
   transition: transform 0.32s cubic-bezier(0.3, 1.5, 0.5, 1);
@@ -196,7 +845,10 @@
   border-radius: 21px;
   background: transparent;
   color: inherit;
-  font: 400 16.4px/20.33px system-ui, -apple-system, sans-serif;
+  font:
+    400 16.4px/20.33px system-ui,
+    -apple-system,
+    sans-serif;
   letter-spacing: 0.17px;
   text-align: left;
   text-decoration: none;
@@ -235,7 +887,6 @@
   background: light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.08));
 }
 @media (prefers-reduced-motion: reduce) {
-  .lg-switch,
   .lg-menu-button {
     transition: none;
   }
@@ -259,7 +910,11 @@
   border: 0;
   background: none;
   color: inherit;
-  font: 600 10.5px/1 system-ui, -apple-system, 'Helvetica Neue', sans-serif;
+  font:
+    600 10.5px/1 system-ui,
+    -apple-system,
+    'Helvetica Neue',
+    sans-serif;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }

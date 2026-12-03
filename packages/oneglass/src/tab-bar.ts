@@ -35,8 +35,8 @@ export interface TabBarOptions {
   onChange?: (index: number) => void;
   label?: string;
   /**
-   * The bar's glass. Defaults to `{ preset: 'liquid' }`, Rida's iOS fit, which turns dark with
-   * the bar's `color-scheme`. Its radius defaults to a capsule.
+   * The bar's glass. Defaults to `{ preset: 'regular' }`, Apple's regular glass, which turns dark
+   * with the bar's `color-scheme`. Its radius defaults to a capsule.
    */
   material?: GlassMaterial;
   /** The lifted lens. Defaults to `{ preset: 'magnifier' }`, Rida's magnifier. */
@@ -85,7 +85,7 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
   let options = { ...initial },
     items = options.items;
   const overflow = options.overflow ?? 28;
-  const barMaterial = (): GlassMaterial => ({ radius: 999, ...(options.material ?? { preset: 'liquid' }) });
+  const barMaterial = (): GlassMaterial => ({ radius: 999, ...(options.material ?? { preset: 'regular' }) });
   let held: GlassMaterial, rest: GlassMaterial;
   function lensMaterials() {
     held = { radius: 999, ...(options.lens ?? { preset: 'magnifier' }) };

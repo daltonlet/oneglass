@@ -3,7 +3,7 @@
  * fixed glass bar on top, scrolled by script at a steady speed. Reports the page's frame pacing,
  * the main-thread time glass took, and what the engine did (scene reads, rasters, uploads).
  *
- * Flags: ?n=48 (panels) · ?preset=clear · ?mode=scroll|mutate|churn|idle · ?seconds=5 · ?speed=0.8
+ * Flags: ?n=48 (panels) · ?preset=regular (default: Rida's clear, as earlier runs) · ?mode=scroll|mutate|churn|idle · ?seconds=5 · ?speed=0.8
  * (CSS px per ms) · ?stale=0.34 (hold back that share of scroll updates, as iOS does) · ?fixed=off
  * (no fixed bar) · ?worker=off · ?auto (run on load).
  * `mutate` also ticks one small counter in the page every 100 ms, like a live clock; `churn`
@@ -11,12 +11,13 @@
  * `window.__bench.run()` resolves with the report, for Playwright.
  */
 import { createGlassEngine, isPresetName, type GlassEngine } from 'oneglass';
+import { ridaClear } from './rida-clear';
 import { copyLegacy } from './meter';
 
 const params = new URLSearchParams(location.search);
 const count = Math.max(1, Number(params.get('n') ?? 48) || 48);
 const requested = params.get('preset');
-const preset = isPresetName(requested) ? requested : 'clear';
+const preset = isPresetName(requested) ? requested : undefined;
 const mode = (['scroll', 'mutate', 'churn', 'drag', 'idle'] as const).find((m) => m === params.get('mode')) ?? 'scroll';
 const seconds = Math.max(1, Number(params.get('seconds') ?? 5) || 5);
 const speed = Number(params.get('speed') ?? 0.8) || 0.8;
@@ -79,7 +80,7 @@ grid.style.rowGap = `${ROW - 120}px`;
 const engine: GlassEngine = createGlassEngine({ worker: params.get('worker') !== 'off' });
 const scene = engine.createScene();
 const barLens = params.get('fixed') !== 'off' ? scene.attachLens(bar, { preset: 'liquid' }) : (bar.remove(), undefined);
-for (const card of cards) scene.attachLens(card, { preset });
+for (const card of cards) scene.attachLens(card, preset ? { preset } : ridaClear);
 // `drag`: a 200 px magnifier moved every frame by a CSS transform, as a drag handler moves one.
 const dragged = document.createElement('div');
 dragged.className = 'bench-drag';
@@ -200,7 +201,7 @@ async function run(): Promise<string> {
   const report = [
     `OneGlass benchmark · ${new Date().toISOString()}`,
     `${navigator.userAgent}`,
-    `${stale ? `stale reads ${stale} · ` : ''}viewport ${innerWidth}×${innerHeight} @${devicePixelRatio} · ${count} panels (${columns}×${rows}) · preset ${preset} · mode ${mode} · ${seconds} s`,
+    `${stale ? `stale reads ${stale} · ` : ''}viewport ${innerWidth}×${innerHeight} @${devicePixelRatio} · ${count} panels (${columns}×${rows}) · preset ${preset ?? 'ridaClear'} · mode ${mode} · ${seconds} s`,
     `renderer ${after.backend} · lenses ${Object.entries(kinds)
       .map(([k, v]) => `${v} ${k}`)
       .join(', ')}`,

@@ -1,6 +1,22 @@
 'use client';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Glass, GlassMenu, GlassSlider, GlassSwitch, GlassTabBar, useGlassSource } from 'oneglass/react';
+import {
+  Glass,
+  GlassButton,
+  GlassCheckbox,
+  GlassInput,
+  GlassMenu,
+  GlassProgress,
+  GlassRadioGroup,
+  GlassSearchField,
+  GlassSegmentedControl,
+  GlassSlider,
+  GlassSpinner,
+  GlassStepper,
+  GlassSwitch,
+  GlassTabBar,
+  useGlassSource,
+} from 'oneglass/react';
 import { Art } from './art';
 import { Code } from './code';
 import { Section, Subhead } from './section';
@@ -11,7 +27,7 @@ export function Components() {
       id="components"
       eyebrow="Components"
       title="Controls that lift into glass."
-      lede="Sized and sprung after iOS 26: a held thumb grows into a magnifying lens and squashes with speed, and the menu grows out of its button. Native elements underneath, so keyboards and screen readers work as usual."
+      lede="Apple's controls as iOS 26 draws them, to Glisse's measurements: a held thumb lifts into a lens, buttons grow and light up under a finger, and the menu grows out of its button. Native elements underneath, so keyboards, forms and screen readers work as usual."
     >
       <div className="parts">
         <Part
@@ -33,6 +49,56 @@ export function Components() {
   value={level}
   onChange={setLevel}
 />`}
+        />
+        <Part
+          name="GlassSegmentedControl"
+          note="Tap a segment, or press the selection and drag it across: it lifts into a lens and lands on the nearest. Arrow keys move it."
+          demo={<SegmentedDemo />}
+          code={`<GlassSegmentedControl
+  label="View"
+  items={['Day', 'Week', 'Month']}
+  value={view}
+  onChange={setView}
+/>`}
+        />
+        <Part
+          name="GlassButton"
+          note="Apple's control glass. A press grows it, a drag stretches it toward your finger, and it lights up where you touch."
+          demo={<Buttons />}
+          art
+          code={`<GlassButton icon={<Share />}>Share</GlassButton>
+<GlassButton variant="filled">Done</GlassButton>
+<GlassButton destructive>Delete</GlassButton>`}
+        />
+        <Part
+          name="GlassInput · GlassSearchField"
+          note="Native inputs in control glass, with an icon, a clear button and a shortcut hint. Escape clears a search."
+          demo={<Fields />}
+          art
+          code={`<GlassSearchField
+  placeholder="Search"
+  shortcut="⌘K"
+  value={query}
+  onChange={(e) => setQuery(e.target.value)}
+/>`}
+        />
+        <Part
+          name="GlassStepper · choices · progress"
+          note="A stepper that repeats while held, solid checkboxes and radios on native inputs, a progress bar and an activity indicator."
+          demo={<Choices />}
+          code={`<GlassStepper label="Guests" value={n} onChange={setN} min={1} />
+<GlassCheckbox checked={on} onChange={setOn}>Remember me</GlassCheckbox>
+<GlassProgress label="Upload" value={40} />`}
+        />
+        <Part
+          name="<Glass interactive>"
+          note="Any glass can answer a press the way Apple's does. The engine takes the same option: attachLens(el, material, { interactive: true })."
+          demo={<Interactive />}
+          art
+          code={`<Glass variant="regular" interactive>
+  Press me
+</Glass>
+<Glass variant="clear" tint="#0a84ff" interactive />`}
         />
         <Part
           name="GlassMenu"
@@ -67,6 +133,7 @@ export function Components() {
       <p className="sc-note">
         The controls need their stylesheet once: <code>import &apos;oneglass/controls.css&apos;</code>. Without React,
         the same controls bind to your own markup with <code>bindSwitch</code>, <code>bindSlider</code>,{' '}
+        <code>bindSegmented</code>, <code>bindStepper</code>, <code>bindInput</code>, <code>bindPress</code>,{' '}
         <code>bindMenu</code> and <code>createTabBar</code>.
       </p>
 
@@ -176,6 +243,93 @@ function Slider() {
         </span>
         <GlassSlider label="Brightness" className="slider-wide" value={level} onChange={setLevel} />
       </div>
+    </div>
+  );
+}
+
+function SegmentedDemo() {
+  const [view, setView] = useState('Week');
+  return (
+    <div className="settings">
+      <div className="setting setting-column">
+        <GlassSegmentedControl label="View" items={['Day', 'Week', 'Month']} value={view} onChange={setView} />
+        <span className="part-caption">Showing {view.toLowerCase()}</span>
+      </div>
+    </div>
+  );
+}
+
+const share = (
+  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M10 3v10M6.5 6.5 10 3l3.5 3.5M5 10v6h10v-6" />
+  </svg>
+);
+
+function Buttons() {
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    if (!saving) return;
+    const timer = setTimeout(() => setSaving(false), 1600);
+    return () => clearTimeout(timer);
+  }, [saving]);
+  return (
+    <div className="part-row">
+      <GlassButton icon={share}>Share</GlassButton>
+      <GlassButton icon={share} aria-label="Share" />
+      <GlassButton variant="filled" loading={saving} onClick={() => setSaving(true)}>
+        {saving ? 'Saving' : 'Save'}
+      </GlassButton>
+      <GlassButton destructive size="md">
+        Delete
+      </GlassButton>
+    </div>
+  );
+}
+
+function Fields() {
+  const [query, setQuery] = useState('');
+  return (
+    <div className="part-column">
+      <GlassSearchField placeholder="Search" shortcut="⌘K" value={query} onChange={(e) => setQuery(e.target.value)} />
+      <GlassInput placeholder="Name" clearable />
+    </div>
+  );
+}
+
+function Choices() {
+  const [guests, setGuests] = useState(2);
+  const [remember, setRemember] = useState(true);
+  return (
+    <div className="part-column">
+      <div className="part-row">
+        <GlassStepper label="Guests" value={guests} onChange={setGuests} min={1} max={8} />
+        <span className="part-caption">
+          {guests} guest{guests === 1 ? '' : 's'}
+        </span>
+      </div>
+      <div className="part-row">
+        <GlassCheckbox checked={remember} onChange={setRemember}>
+          Remember me
+        </GlassCheckbox>
+        <GlassRadioGroup label="Size" orientation="horizontal" items={['Small', 'Large']} defaultValue="Small" />
+      </div>
+      <div className="part-row">
+        <GlassProgress label="Upload" value={guests * 12.5} />
+        <GlassSpinner />
+      </div>
+    </div>
+  );
+}
+
+function Interactive() {
+  return (
+    <div className="part-row">
+      <Glass className="press-card" variant="regular" interactive tabIndex={0} role="button">
+        Regular
+      </Glass>
+      <Glass className="press-card" variant="clear" tint="rgb(10 132 255)" interactive tabIndex={0} role="button">
+        Tinted
+      </Glass>
     </div>
   );
 }

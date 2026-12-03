@@ -38,7 +38,7 @@ const sections = [
  */
 export function Showcase() {
   const { choice, choose, attribute } = useTheme();
-  const [labPreset, setLabPreset] = useState<PresetName>('clear');
+  const [labPreset, setLabPreset] = useState<PresetName>('regular');
   // The navbar's and tab bar's glass, set from the navbar's settings panel.
   const bars = useBarGlass();
   // The section in view is the tab bar's state alone: held here, every section change re-rendered

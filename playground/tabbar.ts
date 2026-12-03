@@ -1,4 +1,5 @@
 import { createGlassEngine, createTabBar, isPresetName, presets } from 'oneglass';
+import { ridaClear } from './rida-clear';
 import { attachTuner } from './tuner';
 import { createMeter } from './meter';
 import { sections } from './tabbar-content';
@@ -36,7 +37,7 @@ show(0);
 
 const requested = query.get('preset');
 const material = {
-  ...presets[isPresetName(requested) ? requested : 'clear'].material,
+  ...(isPresetName(requested) ? presets[requested].material : ridaClear),
   radius: 999,
 };
 // A second fixed lens: each viewport-fixed lens gets its own surface and resident tiles.
@@ -55,7 +56,7 @@ if (query.get('tuner') !== 'off')
     [bar.lens, top],
     material,
     0,
-    query.get('preset') ?? 'clear',
+    query.get('preset') ?? 'ridaClear',
     // ?debug shows the meter in its own overlay instead.
     query.has('debug') ? false : { edge: document.getElementById('tabbar') },
   );

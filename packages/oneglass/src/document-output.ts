@@ -205,6 +205,40 @@ export class DocumentOutput {
       releasePixels(image);
     }
   }
+  /** A promoted layer's chunk (see `promotedLayers`). Never on the per-frame path. */
+  chunk(layer: number, key: string, image: TilePixels) {
+    if (!this.live) {
+      releasePixels(image);
+      return false;
+    }
+    if (this.worker) {
+      try {
+        this.worker.postMessage({ kind: 'chunk', layer, key, image: image as ImageBitmap } satisfies DirectMessage, [
+          image as ImageBitmap,
+        ]);
+        return true;
+      } catch {
+        releasePixels(image);
+        this.useMain();
+        return false;
+      }
+    }
+    try {
+      const redraw = this.main!.chunk(layer, key, image);
+      if (redraw?.drawn) this.events.drawn(redraw);
+      return true;
+    } catch {
+      return false;
+    } finally {
+      releasePixels(image);
+    }
+  }
+  /** Drop a promoted layer's chunks: the listed ones, or all of them. */
+  drop(layer: number, keys?: string[]) {
+    if (!this.live) return;
+    if (this.worker) this.worker.postMessage({ kind: 'drop', layer, keys } satisfies DirectMessage);
+    else this.main!.drop(layer, keys);
+  }
   /** Extend the canvas beyond the host: top, right, bottom, left. */
   setInsets([top, right, bottom, left]: [number, number, number, number]) {
     this.viewport.style.inset = `${-top}px ${-right}px ${-bottom}px ${-left}px`;

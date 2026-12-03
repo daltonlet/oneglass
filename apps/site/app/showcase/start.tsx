@@ -15,8 +15,10 @@ const recipes: Record<Stack, { title: string; file: string; code: string }[]> = 
       code: `import { Glass } from 'oneglass/react';
 
 export function Navbar() {
+  // Apple's regular glass by default; variant="clear", a tint,
+  // or any of OneGlass's presets (preset="liquid").
   return (
-    <Glass as="nav" preset="liquid" className="navbar">
+    <Glass as="nav" className="navbar">
       …
     </Glass>
   );
@@ -43,7 +45,7 @@ import 'oneglass/fallback.css'; // CSS glass until WebGL draws
 const engine = createGlassEngine();
 const scene = engine.createScene();
 scene.attachLens(document.querySelector('nav')!, {
-  preset: 'liquid',
+  variant: 'regular', // or a preset: 'liquid', 'frosted'…
 });`,
     },
     {
@@ -87,7 +89,8 @@ export function GetStarted() {
 
       <Subhead title="What the glass can see">
         The engine repaints the page from the DOM, so it sees most of what CSS draws, but not all of it. Each tile below
-        has a magnifying lens over its right side (drag it around): what is missing in the lens is missing from the glass.
+        has a magnifying lens over its right side (drag it around): what is missing in the lens is missing from the
+        glass.
       </Subhead>
       <Visibility />
     </Section>
@@ -151,6 +154,42 @@ const seen: { label: string; ok: boolean; note: string; content: ReactNode }[] =
     content: <span className="see-filter" />,
   },
   {
+    label: 'Inline SVG',
+    ok: true,
+    note: 'Paths and shapes, filled and stroked: icon sets work.',
+    content: (
+      <svg
+        className="see-svg"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        aria-hidden="true"
+      >
+        <path
+          d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5-4.8-4.6 6.6-.9z"
+          fill="#ffd33c"
+          stroke="#e0a800"
+        />
+        <circle cx="12" cy="12" r="2.2" />
+      </svg>
+    ),
+  },
+  {
+    label: 'Gradient text',
+    ok: true,
+    note: 'background-clip: text.',
+    content: <span className="see-gradient-text">Glass</span>,
+  },
+  {
+    label: 'Animations',
+    ok: true,
+    note: 'Transitions and CSS animations, followed frame by frame.',
+    content: <span className="see-spin" />,
+  },
+  {
     label: 'Other glass',
     ok: false,
     note: 'Lenses don’t refract each other yet.',
@@ -173,7 +212,8 @@ function Visibility() {
               as="span"
               className="see-lens"
               preset="clear"
-              material={{ magnify: 1.15, bevel: 14, refraction: -8, dispersion: 0 }}
+              // No veil or saturation: this lens shows what the glass sees, true to color.
+              material={{ magnify: 1.15, bevel: 14, refraction: -8, dispersion: 0, tint: 0, saturation: 1, rimLine: 0 }}
               drag
             />
           </span>
