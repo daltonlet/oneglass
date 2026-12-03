@@ -75,4 +75,6 @@ export interface RenderJob {
   outputScale?: number;
   material: ResolvedMaterial;
   layers?: LayerState;
+  /** Also measure the backdrop's luminance under the lens (`Optics.tone`). */
+  tone?: boolean;
 }

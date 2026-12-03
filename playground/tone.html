@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Glass studies · Tone</title>
+    <script>
+      // ?dist loads the built package instead of the source.
+      const dist = new URLSearchParams(location.search).has('dist');
+      const map = document.createElement('script');
+      map.type = 'importmap';
+      map.textContent = JSON.stringify({
+        imports: { oneglass: dist ? '/packages/oneglass/dist/index.js' : '/packages/oneglass/src/index.ts' },
+      });
+      document.currentScript.after(map);
+    </script>
+    <style>
+      body {
+        margin: 0;
+        background: #fff;
+        color: #15171c;
+        font: 16px/1.5 system-ui, sans-serif;
+      }
+      /* Content over the glass follows its backdrop's tone. */
+      [data-glass-tone] {
+        transition: color 0.2s;
+      }
+      [data-glass-tone='dark'] {
+        color: #fff;
+      }
+      [data-glass-tone='light'] {
+        color: #15171c;
+      }
+      .bar {
+        position: fixed;
+        inset: 12px 12px auto;
+        z-index: 10;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 64px;
+        padding: 0 28px;
+        border-radius: 32px;
+        font-weight: 600;
+      }
+      .rail {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        right: 24px;
+        width: 160px;
+      }
+      .sticky {
+        position: sticky;
+        top: 120px;
+        display: grid;
+        place-items: center;
+        height: 96px;
+        border-radius: 28px;
+        font-weight: 600;
+      }
+      main {
+        position: relative;
+      }
+      .band {
+        display: flex;
+        align-items: center;
+        gap: 24px;
+        min-height: 640px;
+        padding: 0 220px 0 40px;
+        font: 800 48px/1.1 Georgia, serif;
+      }
+      .band .chip {
+        display: grid;
+        place-items: center;
+        width: 180px;
+        height: 72px;
+        border-radius: 36px;
+        font: 600 15px system-ui, sans-serif;
+      }
+      .white {
+        background: #fff;
+      }
+      .ink {
+        background: #101216;
+        color: #e8e8ea;
+      }
+      .sunset {
+        background: linear-gradient(120deg, #ffd27a, #ff9a6b 60%, #ffe3b3);
+      }
+      .night {
+        background: linear-gradient(120deg, #0b1d4a, #253d8a 60%, #0a1230);
+        color: #dfe6ff;
+      }
+      .paper {
+        background: repeating-linear-gradient(0deg, #f6f1e4 0 22px, #e7dfca 22px 24px);
+      }
+      .forest {
+        background: radial-gradient(circle at 30% 40%, #2f6b3c, #0d2414 70%);
+        color: #e0f2e4;
+      }
+      .switcher {
+        display: flex;
+        align-items: center;
+        gap: 24px;
+        padding: 40px;
+        font: 600 15px system-ui, sans-serif;
+      }
+      #swatch {
+        position: relative;
+        display: grid;
+        place-items: center;
+        width: 360px;
+        height: 200px;
+        border-radius: 24px;
+        background: #fafafa;
+        transition: none;
+      }
+      #swatch .chip {
+        display: grid;
+        place-items: center;
+        width: 200px;
+        height: 72px;
+        border-radius: 36px;
+      }
+      #log {
+        position: fixed;
+        left: 12px;
+        bottom: 12px;
+        z-index: 10;
+        padding: 6px 10px;
+        border-radius: 8px;
+        background: rgb(0 0 0 / 0.7);
+        color: #fff;
+        font: 12px ui-monospace, monospace;
+      }
+    </style>
+  </head>
+  <body>
+    <nav class="bar" id="bar">
+      <span>OneGlass</span>
+      <span id="bar-tone">tone…</span>
+    </nav>
+    <main>
+      <div class="rail"><div class="sticky" id="sticky">sticky</div></div>
+      <section class="band white" data-expect="light">White <span class="chip" data-expect="light">light</span></section>
+      <section class="band ink" data-expect="dark">Ink <span class="chip" data-expect="dark">dark</span></section>
+      <section class="band sunset" data-expect="light">Sunset <span class="chip" data-expect="light">light</span></section>
+      <section class="band night" data-expect="dark">Night <span class="chip" data-expect="dark">dark</span></section>
+      <section class="band paper" data-expect="light">Paper <span class="chip" data-expect="light">light</span></section>
+      <section class="band forest" data-expect="dark">Forest <span class="chip" data-expect="dark">dark</span></section>
+      <div class="switcher">
+        <div id="swatch"><span class="chip" id="swatch-chip">swatch</span></div>
+        <button id="flip" type="button">Flip the swatch</button>
+      </div>
+      <section class="band white" data-expect="light">White again</section>
+    </main>
+    <div id="log" data-glass-exclude></div>
+    <script type="module" src="./tone.ts"></script>
+  </body>
+</html>

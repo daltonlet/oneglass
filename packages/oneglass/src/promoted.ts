@@ -1,4 +1,4 @@
-import { geometry, ownTransform, readScene, type DisplayList } from './scene-reader';
+import { geometry, ownTransform, readScene, type DisplayList, type Extent } from './scene-reader';
 import { intersects, type Rect, type SceneRoot, type SourceElement } from './types';
 
 /**
@@ -10,19 +10,23 @@ import { intersects, type Rect, type SceneRoot, type SourceElement } from './typ
  * painted again (every photo and its blurred copy) and uploaded, about 2.6 MB a tile, on the main
  * thread, at the page's frame rate at best.
  *
- * So an element moved only by a long-running transform animation (`transform`, `translate`,
- * `rotate`, `scale`) is promoted, as a browser promotes such an element to a compositor layer:
+ * So an element moved or faded only by a long-running animation (`transform`, `translate`,
+ * `rotate`, `scale`, `opacity`: a marquee, a spinner, a pulsing glow) is promoted, as a browser
+ * promotes such an element to a compositor layer:
  * - Fixed glass leaves it out of its tiles (`skip`), which then stay valid while it moves.
  * - Its subtree is read once, as it is at that moment, and painted lazily in chunks of 512 CSS
  *   pixels that are uploaded to the worker once each.
- * - Each animation frame reads its transform (one computed style, no layout), and each view the
- *   scroll sampler sends carries the layer's matrix, extrapolated to the sample's time from the
- *   last two frames: the worker composes the chunks over the tiles at that matrix and refracts the
- *   result. A marquee then costs the main thread a style read a frame, and the glass follows it
- *   at the sampler's rate (twice a page frame), as the browser's compositor moves the original.
+ * - Each animation frame reads its transform and opacity (one computed style, no layout), and each
+ *   view the scroll sampler sends carries the layer's matrix, extrapolated to the sample's time
+ *   from the last two frames, and its opacity: the worker composes the chunks over the tiles at
+ *   that matrix and opacity and refracts the result. The content is read without the element's
+ *   own opacity, which the worker applies to it as one image, as CSS's group opacity does. A
+ *   marquee then costs the main thread a style read a frame, and the glass follows it at the
+ *   sampler's rate (twice a page frame), as the browser's compositor moves the original.
  *
- * Only what can be drawn over the tiles without changing the picture is promoted: no transformed,
- * filtered, masked or blended ancestor, no rounded clip, no live source or fixed content inside,
+ * Only what can be drawn over the tiles without changing the picture is promoted: no transformed
+ * (an identity transform, left by a finished entrance animation, doesn't count), filtered, masked
+ * or blended ancestor, no rounded clip, no live source or fixed content inside,
  * no running animation inside, and nothing the page paints after it overlapping where it is
  * (checked against each read of the page, and on every frame as it moves). Short animations (a
  * hover's scale) stay on the damage path: promoting one costs a read of the page. A change inside
@@ -41,9 +45,10 @@ export interface PromotedLayer {
   alpha: number;
   /**
    * The latest transforms from scene coordinates when read to scene coordinates now, newest last,
-   * with their animation timeline times (the clock `performance.now()` uses).
+   * with their animation timeline times (the clock `performance.now()` uses), and the element's
+   * own opacity then (the content is read without it).
    */
-  samples: { t: number; m: DOMMatrix }[];
+  samples: { t: number; m: DOMMatrix; o: number }[];
   /** What the page paints after the element inside its clip, from the last read of the page. */
   above: Rect[];
   /** The untransformed box's transform origin in scene coordinates, and its size. */
@@ -63,13 +68,20 @@ export interface SceneLayers {
 export interface PromotionCounters {
   promotions: number;
   demotions: Record<string, number>;
+  /** Animated elements that otherwise qualified but weren't promoted, by cause. */
+  refusals: Record<string, number>;
+  sceneReads: number;
+  readMs: number;
 }
 
-const MOVING = new Set(['transform', 'translate', 'rotate', 'scale']);
+// What a layer can do as the worker composes it: move it and fade it.
+const MOVING = new Set(['transform', 'translate', 'rotate', 'scale', 'opacity']);
 const KEYFRAME_META = new Set(['offset', 'computedOffset', 'easing', 'composite']);
 // Animations with less left than this stay on the damage path: promoting costs a read of the page.
 const LONG_MS = 1500;
-// After a demotion, the element isn't promoted again for this long.
+// After a demotion, the element isn't promoted again for this long, doubling with each further
+// demotion up to 16 times as long: a pulsing glow the page paints its content over is covered
+// every time, and each promotion and demotion repaints every fixed tile.
 const REFUSE_MS = 4000;
 const CORNERS = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
 const EVERYWHERE: Rect = { x: -1e7, y: -1e7, width: 2e7, height: 2e7 };
@@ -80,6 +92,24 @@ const timelineTime = () => {
 };
 const parse = (v: string) => (Number.isFinite(parseFloat(v)) ? parseFloat(v) : 0);
 
+const opacityOf = (s: CSSStyleDeclaration) => {
+  const o = parseFloat(s.opacity);
+  return Number.isFinite(o) ? Math.max(0, Math.min(1, o)) : 1;
+};
+/**
+ * Whether the style transforms its element at all. An identity transform doesn't: HeroUI's and
+ * Tailwind's entrance animations fill forwards and leave `matrix(1, 0, 0, 1, 0, 0)` behind.
+ */
+function transforms(s: CSSStyleDeclaration) {
+  const set = (v: string, none: RegExp) => !!v && v !== 'none' && !none.test(v);
+  if (set(s.translate, /^0(px)?( 0(px)?){0,2}$/) || set(s.rotate, /^0(deg)?$/) || set(s.scale, /^1( 1){0,2}$/)) return true;
+  if (!s.transform || s.transform === 'none') return false;
+  try {
+    return !new DOMMatrixReadOnly(s.transform).isIdentity;
+  } catch {
+    return true;
+  }
+}
 /** The element's own transform now, the identity without one, or undefined when it isn't 2D. */
 function transformOf(el: HTMLElement, s = getComputedStyle(el)) {
   if ([s.translate, s.rotate, s.scale, s.transform].every((p) => !p || p === 'none')) return new DOMMatrix();
@@ -117,19 +147,21 @@ const shrink = (r: Rect, d: number): Rect => ({ x: r.x + d, y: r.y + d, width: r
 
 /**
  * A scene's promoted layers. `changed` is told whenever the set of layers or a layer's content
- * changes (fixed glass then repaints its tiles and drops old chunks); `refuse` reports why an
- * element wasn't promoted, for `stats()`.
+ * changes (fixed glass then repaints the tiles it covers and drops old chunks). `extents` gives the
+ * scene's known subtree extents for page reads, so checking a candidate reads only around it.
  */
 export function promotedLayers(
   root: SceneRoot,
   sources: ReadonlySet<SourceElement>,
   counters: PromotionCounters,
   changed: () => void,
+  extents?: () => ReadonlyMap<Element, Extent>,
 ) {
   const element = root instanceof Document ? root.documentElement : root;
   const byElement = new Map<Element, PromotedLayer>();
   const skip = new Set<Element>();
   const refused = new WeakMap<Element, number>();
+  const demotedTimes = new WeakMap<Element, number>();
   let ordered: PromotedLayer[] = [],
     nextId = 0;
   const reorder = () => {
@@ -171,9 +203,8 @@ export function promotedLayers(
       const s = getComputedStyle(a);
       const top = a === document.documentElement || a === document.body || a === element;
       if (
-        [s.transform, s.translate, s.rotate, s.scale, s.perspective, s.filter, s.backdropFilter, s.clipPath].some(
-          (v) => v && v !== 'none',
-        ) ||
+        transforms(s) ||
+        [s.perspective, s.filter, s.backdropFilter, s.clipPath].some((v) => v && v !== 'none') ||
         (s.mixBlendMode && s.mixBlendMode !== 'normal') ||
         (s.maskImage && s.maskImage !== 'none')
       )
@@ -211,7 +242,7 @@ export function promotedLayers(
     const anchor = { x: r.left - world.x + r.width / 2 - v.x, y: r.top - world.y + r.height / 2 - v.y };
     if (![anchor.x, anchor.y, ox, oy].every(Number.isFinite)) return 'transform';
     const placed = new DOMMatrix().translate(anchor.x, anchor.y).multiply(own).translate(-anchor.x, -anchor.y);
-    const list = readScene(root, EVERYWHERE, sources, { only: el });
+    const list = readScene(root, EVERYWHERE, sources, { only: el, ownOpacity: false });
     if (list.live.size || list.scrollSensitive || !list.extent) return 'content';
     let inverse: DOMMatrix;
     try {
@@ -227,7 +258,7 @@ export function promotedLayers(
       extent: list.extent,
       clip: family.clip,
       alpha: family.alpha,
-      samples: [{ t: timelineTime(), m: new DOMMatrix() }],
+      samples: [{ t: timelineTime(), m: new DOMMatrix(), o: opacityOf(s) }],
       above: held?.above ?? [],
       anchor,
       width,
@@ -242,15 +273,50 @@ export function promotedLayers(
     if (shown.width <= 0 || shown.height <= 0) return false;
     return layer.above.some((r) => intersects(shrink(r, 3), shown));
   }
+  /** Keep `el` from being promoted for a while, longer each time. */
+  function backOff(el: Element) {
+    const times = (demotedTimes.get(el) ?? 0) + 1;
+    demotedTimes.set(el, times);
+    refused.set(el, performance.now() + REFUSE_MS * 2 ** Math.min(times - 1, 4));
+  }
   function demote(el: Element, reason: string) {
     const layer = byElement.get(el);
     if (!layer) return;
     byElement.delete(el);
     skip.delete(el);
-    refused.set(el, performance.now() + REFUSE_MS);
+    backOff(el);
     counters.demotions[reason] = (counters.demotions[reason] ?? 0) + 1;
     reorder();
     changed();
+  }
+  /**
+   * What the page paints over a candidate, from a read around it: why it can't be a layer, or ''.
+   * Promoting an element the page paints over (a pulsing glow under a card) and finding out from
+   * the next read of the page repainted its tiles twice, once without it and once with it again.
+   */
+  function overlaps(layer: PromotedLayer): string {
+    const area = meet(layer.extent, layer.clip);
+    if (area.width <= 0 || area.height <= 0) return '';
+    const started = performance.now();
+    const known = extents?.();
+    const probe = readScene(root, area, sources, {
+      skipFixed: true,
+      promoted: new Set([...skip, layer.element]),
+      // A copy: with one more layer left out, the ancestors' extents read here aren't the page's.
+      extents: known && new Map(known),
+    });
+    counters.readMs += performance.now() - started;
+    counters.sceneReads++;
+    const info = probe.promoted?.get(layer.element);
+    if (!info) return '';
+    if (!info.ok) return 'reader';
+    layer.above = info.above;
+    return covered(layer) ? 'covered' : '';
+  }
+  function refuse(el: Element, reason: string) {
+    counters.refusals[reason] = (counters.refusals[reason] ?? 0) + 1;
+    if (reason === 'covered') backOff(el);
+    else refused.set(el, performance.now() + REFUSE_MS);
   }
 
   return {
@@ -265,8 +331,9 @@ export function promotedLayers(
       const rule = animationsRule(el);
       if (rule) return false;
       const layer = read(el);
-      if (typeof layer === 'string') {
-        refused.set(el, performance.now() + REFUSE_MS);
+      const why = typeof layer === 'string' ? layer : overlaps(layer);
+      if (typeof layer === 'string' || why) {
+        refuse(el, why);
         return false;
       }
       byElement.set(el, layer);
@@ -287,22 +354,24 @@ export function promotedLayers(
       const t = timelineTime();
       if (!running) {
         // Paused: a sample at the same place, so nothing extrapolates past it.
-        if (t > last.t) layer.samples = [last, { t, m: last.m }];
+        if (t > last.t) layer.samples = [last, { t, m: last.m, o: last.o }];
         return true;
       }
       if (animationsRule(layer.element) === 'inner animation') {
         demote(el, 'inner animation');
         return false;
       }
-      const own = transformOf(layer.element);
+      const s = getComputedStyle(layer.element);
+      const own = transformOf(layer.element, s);
       if (!own) {
         demote(el, 'transform');
         return false;
       }
       const { x, y } = layer.anchor;
       const m = new DOMMatrix().translate(x, y).multiply(own).translate(-x, -y).multiply(layer.inverse);
-      if (t > last.t) layer.samples = [last, { t, m }];
-      else layer.samples[layer.samples.length - 1] = { t, m };
+      const o = opacityOf(s);
+      if (t > last.t) layer.samples = [last, { t, m, o }];
+      else layer.samples[layer.samples.length - 1] = { t, m, o };
       if (covered(layer)) {
         demote(el, 'covered');
         return false;
@@ -321,16 +390,20 @@ export function promotedLayers(
         .getAnimations()
         .some((a) => (a.playState === 'running' || a.playState === 'paused') && a.timeline === document.timeline);
     },
-    /** What a read of the page painted over each layer. Demotions wait for the read to finish. */
-    fromRead(list: DisplayList) {
+    /**
+     * What a read of the page painted over each layer. A read of one `area` (a tile) replaces only
+     * what lies there. Demotions wait for the read to finish.
+     */
+    fromRead(list: DisplayList, area?: Rect) {
       if (!list.promoted) return;
       for (const [el, info] of list.promoted) {
         const layer = byElement.get(el);
         if (!layer) continue;
         if (!info.ok) queueMicrotask(() => demote(el, 'reader'));
         else {
-          layer.above = info.above;
-          if (covered(layer)) queueMicrotask(() => demote(el, 'covered'));
+          layer.above = area ? [...layer.above.filter((r) => !intersects(r, area)), ...info.above] : info.above;
+          if (layer.above.length > 64) queueMicrotask(() => demote(el, 'reader'));
+          else if (covered(layer)) queueMicrotask(() => demote(el, 'covered'));
         }
       }
     },
@@ -346,6 +419,18 @@ export function promotedLayers(
         }
       for (const el of stale) this.refresh(el);
     },
+    /**
+     * Read again the layer `node` is inside (an image in it loaded), keeping it promoted. Returns
+     * whether there was one.
+     */
+    refreshInside(node: Node) {
+      for (const el of byElement.keys())
+        if (el.contains(node)) {
+          this.refresh(el);
+          return true;
+        }
+      return false;
+    },
     /** Read layers again (all, or one): after a full invalidation, layout or content may have moved. */
     refresh(only?: Element) {
       let any = false;
@@ -356,7 +441,7 @@ export function promotedLayers(
           demote(el, next);
           continue;
         }
-        next.samples = [{ t: timelineTime(), m: new DOMMatrix() }];
+        next.samples = [{ t: timelineTime(), m: new DOMMatrix(), o: next.samples[0].o }];
         byElement.set(el, next);
         any = true;
       }

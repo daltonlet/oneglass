@@ -33,6 +33,14 @@ self.onmessage = ({ data }: MessageEvent<DirectMessage>) => {
         data.image.close();
       }
     } else if (data.kind === 'drop') target.drop(data.layer, data.keys);
+    else if (data.kind === 'tone') {
+      const send = (luminance: number | undefined) => reply({ kind: 'tone', luminance });
+      try {
+        target.tone(send);
+      } catch {
+        send(undefined);
+      }
+    }
     else reply({ kind: 'drawn', result: target.draw(data.view), ack: true });
   } catch {
     reply({ kind: 'failed' });
