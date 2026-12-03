@@ -1,6 +1,6 @@
 {
   "name": "oneglass",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Liquid glass for the web: WebGL refraction over live DOM, in step with native scrolling.",
   "license": "MIT",
   "author": "Dalton Letorney",
