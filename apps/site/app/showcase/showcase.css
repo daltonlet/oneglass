@@ -1279,6 +1279,39 @@ html:has(.sc[data-theme='dark']) {
   background: linear-gradient(90deg, #ff6a3d, #4d7cff);
   filter: grayscale(1);
 }
+.see-svg {
+  width: 64px;
+  height: 64px;
+  color: #4d7cff;
+}
+.see-gradient-text {
+  font:
+    800 46px / 1 Georgia,
+    'Times New Roman',
+    serif;
+  letter-spacing: -0.03em;
+  background: linear-gradient(90deg, #ff6a3d, #c084fc 55%, #4d7cff);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+@keyframes see-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+.see-spin {
+  width: 56px;
+  height: 56px;
+  border-radius: 14px;
+  background: conic-gradient(#ff6a3d, #ffd33c, #30c85e, #4d7cff, #ff6a3d);
+  animation: see-spin 3s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .see-spin {
+    animation: none;
+  }
+}
 .see-glass {
   display: grid;
   place-items: center;

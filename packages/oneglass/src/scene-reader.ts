@@ -16,7 +16,15 @@ export type Op =
   // A filtered element draws into a layer of its own, filtered as a whole when it's composited.
   // `rect` is where its paint can land on the page (its box, grown by the filter's reach): a tile
   // that misses it skips the whole layer, and one that meets it filters only that region.
-  | { kind: 'layer'; filter: string; top: number; bottom: number; rect: Rect }
+  | {
+      kind: 'layer';
+      filter: string;
+      top: number;
+      bottom: number;
+      rect: Rect;
+      /** Painted into the layer with `source-in` before it's composited: a `background-clip: text` fill. */
+      mask?: Painter;
+    }
   | { kind: 'unlayer' };
 
 export interface DisplayList {
@@ -413,12 +421,42 @@ function positionToken(token: string, span: number) {
  * An element's own 2D transform: the individual `translate`, `rotate` and `scale` properties, then
  * `transform`, as CSS composes them. Null for none, or for a 3D transform (drawn untransformed).
  */
-function ownTransform(s: CSSStyleDeclaration): DOMMatrix | null {
+/**
+ * A computed length-percentage in px against `basis`: `12px`, `-50%`, or a `calc()` sum of those
+ * (`calc(-50% + 8px)`, as Tailwind's translate utilities compute). NaN for anything else.
+ */
+function lengthIn(value: string, basis: number): number {
+  const term = (t: string) => {
+    const n = parseFloat(t);
+    return t.trim().endsWith('%') ? (n / 100) * basis : /px\s*$|^\s*-?[\d.]+\s*$/.test(t) ? n : NaN;
+  };
+  const calc = /^calc\((.*)\)$/.exec(value.trim());
+  if (!calc) return term(value);
+  // A flat sum of terms: `a + b - c`.
+  const parts = calc[1].split(/\s+([+-])\s+/);
+  let total = term(parts[0]);
+  for (let i = 1; i + 1 < parts.length; i += 2) total += (parts[i] === '-' ? -1 : 1) * term(parts[i + 1]);
+  return total;
+}
+/** A scale factor as computed: `1.05` or `105%`. */
+const factor = (value: string) => (value.trim().endsWith('%') ? parseFloat(value) / 100 : parseFloat(value));
+/**
+ * An element's own 2D transform from `translate`, `rotate`, `scale` and `transform`, with
+ * percentages against its border box (`width` × `height`). Null for none, for 3D, and for anything
+ * that doesn't resolve to finite numbers: the subtree is then drawn at its bounding box. Parsing
+ * `translate: calc(-50% + 8px)` as a number once gave NaN, which reached a matrix's z terms and
+ * threw on every read ("is2D … but the input matrix is a 3d matrix").
+ */
+function ownTransform(s: CSSStyleDeclaration, width: number, height: number): DOMMatrix | null {
   const parts = [s.translate, s.rotate, s.scale, s.transform];
   if (parts.every((p) => !p || p === 'none')) return null;
   let m = new DOMMatrix();
   if (s.translate && s.translate !== 'none') {
-    const [x = 0, y = 0] = s.translate.split(/\s+/).map(parseFloat);
+    // Split on spaces outside parentheses: `calc(-50% + 8px) 0px`.
+    const values = s.translate.match(/(?:calc\([^)]*\)|[^\s])+/g) ?? [];
+    const x = lengthIn(values[0] ?? '0', width),
+      y = lengthIn(values[1] ?? '0', height);
+    if (values[2] && lengthIn(values[2], 0) !== 0) return null;
     m = m.translate(x, y);
   }
   if (s.rotate && s.rotate !== 'none') {
@@ -428,7 +466,8 @@ function ownTransform(s: CSSStyleDeclaration): DOMMatrix | null {
     m = m.rotate(angleTurns(+angle[1], angle[2]) * 360);
   }
   if (s.scale && s.scale !== 'none') {
-    const [x = 1, y = x] = s.scale.split(/\s+/).map(parseFloat);
+    const [x = 1, y = x, z = 1] = s.scale.trim().split(/\s+/).map(factor);
+    if (z !== 1) return null;
     m = m.scale(x, y);
   }
   if (s.transform && s.transform !== 'none') {
@@ -436,7 +475,8 @@ function ownTransform(s: CSSStyleDeclaration): DOMMatrix | null {
     if (!own.is2D) return null;
     m = m.multiply(own);
   }
-  return m.is2D ? m : null;
+  const finite = [m.a, m.b, m.c, m.d, m.e, m.f].every(Number.isFinite);
+  return m.is2D && finite ? m : null;
 }
 
 /** Box shadows, as `box-shadow` computes them: `color x y blur spread [inset]`. */
@@ -753,6 +793,75 @@ function drawMedia(
   );
 }
 
+/** A basic SVG shape as a canvas path, in its own user units; undefined for anything else. */
+function shapePath(el: SVGElement, tag: string): Path2D | undefined {
+  const path = new Path2D();
+  const len = (v: SVGAnimatedLength) => v.baseVal.value;
+  if (tag === 'path') return new Path2D(el.getAttribute('d') ?? '');
+  if (tag === 'rect') {
+    const r = el as SVGRectElement;
+    const x = len(r.x),
+      y = len(r.y),
+      w = len(r.width),
+      h = len(r.height);
+    let rx = len(r.rx),
+      ry = len(r.ry);
+    // An unset radius takes the other's value.
+    if (!r.hasAttribute('rx') && !getComputedStyle(r).rx?.match(/\d/)) rx = ry;
+    if (!r.hasAttribute('ry') && !getComputedStyle(r).ry?.match(/\d/)) ry = rx;
+    rx = Math.min(rx, w / 2);
+    ry = Math.min(ry, h / 2);
+    if (w <= 0 || h <= 0) return undefined;
+    if (!rx || !ry) path.rect(x, y, w, h);
+    else {
+      path.moveTo(x + rx, y);
+      path.lineTo(x + w - rx, y);
+      path.ellipse(x + w - rx, y + ry, rx, ry, 0, -Math.PI / 2, 0);
+      path.lineTo(x + w, y + h - ry);
+      path.ellipse(x + w - rx, y + h - ry, rx, ry, 0, 0, Math.PI / 2);
+      path.lineTo(x + rx, y + h);
+      path.ellipse(x + rx, y + h - ry, rx, ry, 0, Math.PI / 2, Math.PI);
+      path.lineTo(x, y + ry);
+      path.ellipse(x + rx, y + ry, rx, ry, 0, Math.PI, (Math.PI * 3) / 2);
+      path.closePath();
+    }
+    return path;
+  }
+  if (tag === 'circle') {
+    const c = el as SVGCircleElement;
+    path.arc(len(c.cx), len(c.cy), len(c.r), 0, Math.PI * 2);
+    return path;
+  }
+  if (tag === 'ellipse') {
+    const e = el as SVGEllipseElement;
+    path.ellipse(len(e.cx), len(e.cy), len(e.rx), len(e.ry), 0, 0, Math.PI * 2);
+    return path;
+  }
+  if (tag === 'line') {
+    const l = el as SVGLineElement;
+    path.moveTo(len(l.x1), len(l.y1));
+    path.lineTo(len(l.x2), len(l.y2));
+    return path;
+  }
+  if (tag === 'polyline' || tag === 'polygon') {
+    const points = (el as SVGPolylineElement).points;
+    for (let i = 0; i < points.numberOfItems; i++) {
+      const p = points.getItem(i);
+      if (i) path.lineTo(p.x, p.y);
+      else path.moveTo(p.x, p.y);
+    }
+    if (tag === 'polygon') path.closePath();
+    return path;
+  }
+  return undefined;
+}
+/** An SVG paint (`fill`, `stroke`) as a canvas color, or undefined for none and for paint servers. */
+const svgPaint = (value: string) =>
+  !value || value === 'none' || value.startsWith('url(') || !opaqueColor(value) ? undefined : value;
+// Subtrees that don't render where they sit, and content the reader doesn't draw.
+const SVG_SKIP =
+  /^(defs|clippath|mask|symbol|marker|pattern|lineargradient|radialgradient|filter|style|script|title|desc|metadata|text|foreignobject|image|use|switch)$/;
+
 export function readScene(
   root: SceneRoot,
   area: Rect,
@@ -778,6 +887,8 @@ export function readScene(
   // How far paint inside the current filtered element can spread past its boxes (a blur's reach),
   // so each op still lands in every tile it touches.
   let spill = 0;
+  // Inside an element with `background-clip: text`: transparent text is drawn, as the mask.
+  let clipText = 0;
   // `b` is where the paint goes, in the current frame; `cull` is where it lands on the page.
   const draw = (b: Rect, paint: Painter, cull: Rect = b) =>
     ops.push({ kind: 'draw', top: cull.y - spill, bottom: cull.y + cull.height + spill, paint });
@@ -829,9 +940,13 @@ export function readScene(
       collapse = !/^pre/.test(style.whiteSpace),
       justify = style.textAlign === 'justify',
       decoration = style.textDecorationLine;
-    // Text drawn with a background-clip fill has a transparent fill color; leave it out.
-    const fill = style.webkitTextFillColor || color;
-    if (!opaqueColor(fill)) return;
+    // Text with a transparent fill shows nothing of its own, except inside a `background-clip:
+    // text` element, where its shapes cut the background out (drawn opaque, then masked).
+    let fill = style.webkitTextFillColor || color;
+    if (!opaqueColor(fill)) {
+      if (!clipText) return;
+      fill = '#000';
+    }
     // Text shadows: each glyph run is drawn far away with its shadow offset back, so only the shadow
     // lands, through the current transform (a rotated word's shadow turns with it).
     const shadows = parseShadows(style.textShadow),
@@ -957,15 +1072,22 @@ export function readScene(
    * A box's own paint, in CSS order: outer shadows, background color and images, inset shadows,
    * borders. Shared by elements and the pseudo-elements the reader can place.
    */
-  function paintBox(s: CSSStyleDeclaration, b: Rect, r: Corners | undefined, shadows: Shadow[], cull = onPage(b)) {
+  function paintBox(
+    s: CSSStyleDeclaration,
+    b: Rect,
+    r: Corners | undefined,
+    shadows: Shadow[],
+    cull = onPage(b),
+    background = true,
+  ) {
     const reach = shadowReach(shadows);
     if (reach && intersects(grow(cull, reach), area)) {
       const outer = shadowPainter(shadows, b, r, false);
       if (outer) draw(grow(b, reach), outer, grow(cull, reach));
     }
     if (!intersects(cull, area)) return;
-    const bg = s.backgroundColor,
-      image = imagePainter(s, b);
+    const bg = background ? s.backgroundColor : 'transparent',
+      image = background ? imagePainter(s, b) : undefined;
     // A solid color fills the shape itself, unclipped, so a blur filter can spread past it as in CSS.
     if (opaqueColor(bg))
       draw(
@@ -1033,6 +1155,107 @@ export function readScene(
    * insets and size are the used ones. That covers decoration (underlines, overlays, badges,
    * rules); in-flow generated content and its text are left out.
    */
+  /**
+   * Inline SVG (icons, logos), drawn on the canvas itself: each path or basic shape as a `Path2D`,
+   * placed by its screen transform (viewBox, `<g transform>` and CSS transforms included), with
+   * its computed fill and stroke, so `currentColor` and CSS classes apply. Drawing the SVG as an
+   * image instead can taint the canvas in WebKit, and a tainted canvas can't reach WebGL. Text,
+   * images, `<use>`, gradients, patterns, clip paths, masks and filters inside an SVG aren't drawn.
+   */
+  function svg(el: SVGSVGElement, b: Rect) {
+    const toScene = new DOMMatrix().translate(-origin.x, -origin.y);
+    const shapes: {
+      path: Path2D;
+      m: DOMMatrix;
+      fill?: string;
+      fillAlpha: number;
+      rule: CanvasFillRule;
+      stroke?: string;
+      strokeAlpha: number;
+      width: number;
+      cap: CanvasLineCap;
+      join: CanvasLineJoin;
+      miter: number;
+      dash: number[];
+    }[] = [];
+    const visit = (node: Element, alpha: number) => {
+      for (const child of node.children) {
+        if (!(child instanceof SVGElement)) continue;
+        const tag = child.tagName.toLowerCase();
+        if (SVG_SKIP.test(tag)) continue;
+        const cs = getComputedStyle(child);
+        if (cs.display === 'none') continue;
+        const a = alpha * (Number.isFinite(parseFloat(cs.opacity)) ? parseFloat(cs.opacity) : 1);
+        if (a <= 0) continue;
+        if (tag === 'g' || tag === 'a' || tag === 'svg') {
+          visit(child, a);
+          continue;
+        }
+        if (cs.visibility === 'hidden' || !(child instanceof SVGGraphicsElement)) continue;
+        const fill = svgPaint(cs.fill),
+          stroke = svgPaint(cs.stroke),
+          width = parseFloat(cs.strokeWidth) || 0;
+        if (!fill && !(stroke && width > 0)) continue;
+        const path = shapePath(child, tag),
+          ctm = child.getScreenCTM();
+        if (!path || !ctm) continue;
+        let m = toScene.multiply(ctm);
+        if (inverse) m = inverse.multiply(m);
+        if (![m.a, m.b, m.c, m.d, m.e, m.f].every(Number.isFinite)) continue;
+        const opacity = (v: string) => (Number.isFinite(parseFloat(v)) ? parseFloat(v) : 1);
+        shapes.push({
+          path,
+          m,
+          fill,
+          fillAlpha: a * opacity(cs.fillOpacity),
+          rule: cs.fillRule === 'evenodd' ? 'evenodd' : 'nonzero',
+          stroke: width > 0 ? stroke : undefined,
+          strokeAlpha: a * opacity(cs.strokeOpacity),
+          width,
+          cap: (cs.strokeLinecap as CanvasLineCap) || 'butt',
+          join: ((cs.strokeLinejoin === 'arcs' || cs.strokeLinejoin === 'miter-clip' ? 'miter' : cs.strokeLinejoin) as CanvasLineJoin) || 'miter',
+          miter: parseFloat(cs.strokeMiterlimit) || 4,
+          dash:
+            cs.strokeDasharray && cs.strokeDasharray !== 'none'
+              ? cs.strokeDasharray.split(/[\s,]+/).map(parseFloat).filter(Number.isFinite)
+              : [],
+        });
+      }
+    };
+    const own = getComputedStyle(el);
+    visit(el, Number.isFinite(parseFloat(own.opacity)) ? parseFloat(own.opacity) : 1);
+    if (!shapes.length) return;
+    // Strokes reach past the box by half their width (in page units, roughly).
+    const reach = Math.max(0, ...shapes.map((sh) => (sh.stroke ? sh.width * Math.hypot(sh.m.a, sh.m.b) : 0))) / 2 + 1;
+    const cull = grow(b, reach);
+    draw(
+      cull,
+      (ctx) => {
+        for (const sh of shapes) {
+          ctx.save();
+          ctx.transform(sh.m.a, sh.m.b, sh.m.c, sh.m.d, sh.m.e, sh.m.f);
+          const alpha = ctx.globalAlpha;
+          if (sh.fill) {
+            ctx.globalAlpha = alpha * sh.fillAlpha;
+            ctx.fillStyle = sh.fill;
+            ctx.fill(sh.path, sh.rule);
+          }
+          if (sh.stroke) {
+            ctx.globalAlpha = alpha * sh.strokeAlpha;
+            ctx.strokeStyle = sh.stroke;
+            ctx.lineWidth = sh.width;
+            ctx.lineCap = sh.cap;
+            ctx.lineJoin = sh.join;
+            ctx.miterLimit = sh.miter;
+            ctx.setLineDash(sh.dash);
+            ctx.stroke(sh.path);
+          }
+          ctx.restore();
+        }
+      },
+      cull,
+    );
+  }
   function pseudo(el: Element, s: CSSStyleDeclaration, b: Rect, which: '::before' | '::after') {
     if (s.position === 'static') return;
     const p = getComputedStyle(el, which);
@@ -1084,7 +1307,9 @@ export function readScene(
     if (
       el.hasAttribute('data-glass-lens') ||
       el.hasAttribute('data-glass-exclude') ||
-      /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|HEAD|IFRAME|svg)$/i.test(el.tagName)
+      /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|HEAD|IFRAME)$/i.test(el.tagName) ||
+      // Inside an SVG, `svg` below draws the shapes.
+      (el instanceof SVGElement && !(el instanceof SVGSVGElement))
     )
       return false;
     const known = options.extents?.get(el);
@@ -1104,6 +1329,10 @@ export function readScene(
     const b = local(el.getBoundingClientRect()),
       visible = intersects(b, area);
     options.boxes?.set(el, b);
+    if (el instanceof SVGSVGElement) {
+      if (visible) svg(el, b);
+      return moves ? null : grow(b, 4);
+    }
     const clips =
       el !== root &&
       el !== document.documentElement &&
@@ -1126,7 +1355,7 @@ export function readScene(
     const html = el instanceof HTMLElement;
     const resized =
       html && (Math.abs(b.width - el.offsetWidth) > 0.5 || Math.abs(b.height - el.offsetHeight) > 0.5);
-    let own = html && (resized || frame) ? ownTransform(s) : null;
+    let own = html && (resized || frame) ? ownTransform(s, el.offsetWidth, el.offsetHeight) : null;
     if ((own || frame) && el instanceof HTMLElement) {
       const width = el.offsetWidth,
         height = el.offsetHeight,
@@ -1136,12 +1365,26 @@ export function readScene(
         const [ox = 0, oy = 0] = s.transformOrigin.split(' ').map(parseFloat);
         const v = own.transformPoint(new DOMPoint(width / 2 - ox, height / 2 - oy));
         box = { x: center.x - ox - v.x, y: center.y - oy - v.y, width, height };
-        own = new DOMMatrix()
-          .translate(box.x + ox, box.y + oy)
-          .multiply(own)
-          .translate(-(box.x + ox), -(box.y + oy));
-        frame = (frame ?? new DOMMatrix()).multiply(own);
-        inverse = frame.inverse();
+        let next: DOMMatrix | undefined, placed: DOMMatrix | undefined;
+        if ([box.x, box.y, ox, oy].every(Number.isFinite))
+          try {
+            placed = new DOMMatrix()
+              .translate(box.x + ox, box.y + oy)
+              .multiply(own)
+              .translate(-(box.x + ox), -(box.y + oy));
+            next = (frame ?? new DOMMatrix()).multiply(placed);
+          } catch {
+            next = undefined;
+          }
+        if (next && placed && [next.a, next.b, next.c, next.d, next.e, next.f].every(Number.isFinite)) {
+          own = placed;
+          frame = next;
+          inverse = frame.inverse();
+        } else {
+          // Not placeable: draw the subtree at its bounding box.
+          own = null;
+          box = b;
+        }
       } else box = { x: center.x - width / 2, y: center.y - height / 2, width, height };
     } else own = null;
     let extent: Extent = moves ? null : false;
@@ -1178,7 +1421,10 @@ export function readScene(
         },
       });
     }
-    if (el !== element || isPageRoot(root)) paintBox(s, box, r, shadows, b);
+    // `background-clip: text`: the background shows only through the text, so it's painted into a
+    // layer holding the element's text (`mask` below) instead of as the box's fill.
+    const clipsText = /\btext\b/.test(`${s.backgroundClip} ${s.getPropertyValue('-webkit-background-clip')}`);
+    if (el !== element || isPageRoot(root)) paintBox(s, box, r, shadows, b, !clipsText);
     if (clips)
       ops.push({
         kind: 'push',
@@ -1189,6 +1435,30 @@ export function readScene(
         },
       });
     if (visible) before(el, s, box);
+    if (clipsText) {
+      const color = s.backgroundColor,
+        image = imagePainter(s, box),
+        rect = grow(b, spill + 4);
+      ops.push({
+        kind: 'layer',
+        filter: '',
+        top: rect.y,
+        bottom: rect.y + rect.height,
+        rect,
+        mask: (ctx) => {
+          ctx.save();
+          rounded(ctx, box, r);
+          ctx.clip();
+          if (opaqueColor(color)) {
+            ctx.fillStyle = color;
+            ctx.fill();
+          }
+          image?.(ctx);
+          ctx.restore();
+        },
+      });
+      clipText++;
+    }
     if (el instanceof HTMLImageElement || el instanceof HTMLVideoElement || el instanceof HTMLCanvasElement) {
       if (visible && (el instanceof HTMLImageElement || registered.has(el))) {
         if (!(el instanceof HTMLImageElement)) {
@@ -1218,6 +1488,10 @@ export function readScene(
         if (child instanceof Element) extent = joinExtent(extent, walk(child));
         else if (visible && child instanceof Text) text(child, s, b);
       }
+    }
+    if (clipsText) {
+      clipText--;
+      ops.push({ kind: 'unlayer' });
     }
     if (visible) after(el, s, box);
     if (clips) ops.push({ kind: 'pop' });
@@ -1266,7 +1540,14 @@ export function raster(
   if (sheet.height !== height) sheet.height = height;
   const base = sheet.getContext('2d') as PaintContext;
   let ctx = base;
-  const layers: { parent: PaintContext; canvas: HTMLCanvasElement | OffscreenCanvas; filter: string; region: Rect }[] = [];
+  const layers: {
+    parent: PaintContext;
+    canvas: HTMLCanvasElement | OffscreenCanvas;
+    filter: string;
+    region: Rect;
+    mask?: Painter;
+    transform: DOMMatrix;
+  }[] = [];
   // Layers this tile misses are skipped whole: ops until their `unlayer` don't run.
   let skipping = 0;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -1308,11 +1589,20 @@ export function raster(
         layer.setTransform(1, 0, 0, 1, 0, 0);
         layer.clearRect(region.x, region.y, region.width, region.height);
         layer.setTransform(m);
-        layers.push({ parent: ctx, canvas, filter: op.filter, region });
+        layers.push({ parent: ctx, canvas, filter: op.filter, region, mask: op.mask, transform: m });
         ctx = layer;
       } else if (op.kind === 'unlayer') {
         const layer = layers.pop();
         if (!layer) continue;
+        if (layer.mask) {
+          // Keep the layer's pixels only where the mask paints (the text), in the mask's colors.
+          const lctx = layer.canvas.getContext('2d') as PaintContext;
+          lctx.save();
+          lctx.setTransform(layer.transform);
+          lctx.globalCompositeOperation = 'source-in';
+          layer.mask(lctx);
+          lctx.restore();
+        }
         ctx = layer.parent;
         const m = ctx.getTransform();
         composite(ctx, layer.canvas, layer.filter, Math.hypot(m.a, m.b), layer.region);
@@ -1391,7 +1681,8 @@ function composite(
 ) {
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  if (canvasFilters()) {
+  if (!filter) ctx.drawImage(layer, r.x, r.y, r.width, r.height, r.x, r.y, r.width, r.height);
+  else if (canvasFilters()) {
     ctx.filter = filter.replace(/(-?[\d.]+)px/g, (_, n) => `${+n * scale}px`);
     ctx.drawImage(layer, r.x, r.y, r.width, r.height, r.x, r.y, r.width, r.height);
   } else ctx.drawImage(applyFilter(layer, filter, scale, r), 0, 0, r.width, r.height, r.x, r.y, r.width, r.height);

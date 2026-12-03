@@ -129,6 +129,8 @@ interface Stats {
   damages: number;
   /** Scroll events from scrollers nested in a scene, each confined to the scroller's box. */
   nestedScrolls: number;
+  /** Frames in which a running transition or animation on or near the screen was followed (damaged). */
+  animatedFrames: number;
   /** Times a fixed lens planned its tile strip afresh, which repaints every tile. */
   stripPlans: number;
   /** Frames in which an on-screen flowing lens had moved, and of those, frames whose glass for
@@ -435,6 +437,7 @@ export function createGlassEngine({
     invalidations: {},
     damages: 0,
     nestedScrolls: 0,
+    animatedFrames: 0,
     stripPlans: 0,
     movingFrames: 0,
     movingOnTime: 0,
@@ -677,19 +680,25 @@ export function createGlassEngine({
       return geometryValue;
     };
     /**
-     * Where each subtree paints, from the reads of the current content version (one map per kind
-     * of read): a later read skips subtrees outside its area. Started afresh when content changes.
+     * Where each subtree paints, from the reads so far (one map per kind of read): a later read
+     * skips subtrees outside its area. A full invalidation starts them afresh; damage drops only
+     * the subtrees it touches (and so their ancestors, whose extents contain theirs), so content
+     * animating in one place doesn't make every read walk the whole page again.
      */
-    let extentsVersion = -1;
+    let extentsFull = -1;
     const flowExtents = new Map<Element, Extent>(),
       documentExtents = new Map<Element, Extent>();
     const extents = (map: Map<Element, Extent>) => {
-      if (extentsVersion !== version) {
+      if (extentsFull !== fullAt) {
         flowExtents.clear();
         documentExtents.clear();
-        extentsVersion = version;
+        extentsFull = fullAt;
       }
       return map;
+    };
+    const forgetExtents = (rect: Rect) => {
+      for (const map of [flowExtents, documentExtents])
+        for (const [el, extent] of map) if (extent && intersects(extent, rect)) map.delete(el);
     };
     // Fixed lenses share one document display list per content version.
     let documentCache: { version: number; area: Rect; list: DisplayList } | undefined;
@@ -781,6 +790,7 @@ export function createGlassEngine({
     function damage(rect: Rect) {
       counters.damages++;
       version++;
+      forgetExtents(rect);
       damages.push({ version, rect });
       if (damages.length > 128) loggedFrom = damages.shift()!.version;
       for (const lens of lenses.values()) (lens.damage ?? lens.invalidate)?.call(lens, rect);
@@ -887,6 +897,74 @@ export function createGlassEngine({
       childList: true,
       characterData: true,
       characterDataOldValue: true,
+    });
+    /**
+     * Animated content. A transition or a CSS or Web animation changes what's under the glass
+     * without a DOM mutation, so the glass kept whichever frame it last read (a hover scale stuck
+     * part-way, a spinner frozen). Each running one on or near the screen is followed frame by
+     * frame: where its element was and where it is now are damaged, so glass over it repaints
+     * (fixed tiles away from the lens wait, as for a video), and once more when it ends, for its
+     * final state. Found through `transitionrun` and `animationstart`, a scan at start and a poll
+     * each second (for `element.animate()`); scroll-driven animations and content inside glass or
+     * `data-glass-exclude` are skipped. An endless animation under glass repaints it as a playing
+     * video does. `stats().animatedFrames` counts frames that followed one.
+     */
+    const animated = new Map<Element, { rect?: Rect; farUntil: number }>();
+    let animationFrame = 0;
+    const timeBased = (animation: Animation) =>
+      animation.playState === 'running' && animation.timeline === document.timeline;
+    const follow = (target: EventTarget | null | undefined) => {
+      if (dead || !(target instanceof Element) || !element.contains(target) || ignored(target)) return;
+      if (!animated.has(target)) animated.set(target, { farUntil: 0 });
+      if (!animationFrame && !document.hidden) animationFrame = requestAnimationFrame(followAnimations);
+    };
+    function followAnimations() {
+      animationFrame = 0;
+      if (dead || document.hidden) return;
+      const world = geometry(root),
+        now = performance.now();
+      const port = { x: world.clip.x - world.x, y: world.clip.y - world.y, width: world.clip.width, height: world.clip.height };
+      const near = expand(port, Math.max(256, port.height));
+      let followed = false;
+      for (const [target, state] of animated) {
+        const running = target.isConnected && target.getAnimations().some(timeBased);
+        if (!running) {
+          animated.delete(target);
+          // Its final state.
+          if (state.rect && target.isConnected) {
+            const r = target.getBoundingClientRect();
+            damage(unite(state.rect, expand({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height }, 8)));
+          }
+          continue;
+        }
+        if (now < state.farUntil) continue;
+        const r = target.getBoundingClientRect();
+        const rect = expand({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height }, 8);
+        if (!intersects(rect, near) && !(state.rect && intersects(state.rect, near))) {
+          // Far from the screen: look again in a quarter second.
+          state.farUntil = now + 250;
+          state.rect = undefined;
+          continue;
+        }
+        damage(unite(state.rect, rect));
+        state.rect = rect;
+        followed = true;
+      }
+      if (followed) counters.animatedFrames++;
+      if (animated.size) animationFrame = requestAnimationFrame(followAnimations);
+    }
+    const scanAnimations = () => {
+      if (document.hidden || typeof document.getAnimations !== 'function') return;
+      for (const animation of document.getAnimations())
+        if (timeBased(animation) && animation.effect instanceof KeyframeEffect) follow(animation.effect.target);
+    };
+    for (const type of ['transitionrun', 'animationstart'])
+      element.addEventListener(type, (event) => follow(event.target), { capture: true, signal });
+    queueMicrotask(scanAnimations);
+    const animationPoll = window.setInterval(scanAnimations, 1000);
+    signal.addEventListener('abort', () => {
+      clearInterval(animationPoll);
+      cancelAnimationFrame(animationFrame);
     });
     function syncScroll(event: Event) {
       if (

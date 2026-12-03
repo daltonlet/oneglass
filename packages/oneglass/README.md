@@ -444,7 +444,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 | --- | --- |
 | `update(material, options?)` | Merge parameters into the material. The glass springs from what it shows to the result; `{ transition: false }` jumps (for a material you drive every frame yourself), and `{ transition: { response, dampingRatio } }` sets the spring. |
 | `set(material, options?)` | Replace the material; fields it leaves out go back to the preset's or the defaults. Springs as `update` does. |
-| `invalidate()` | Re-measure after the element moves in a way observers can't see, such as a CSS animation. |
+| `invalidate()` | Re-measure after the element moves in a way observers can't see. (Transitions and animations are followed already.) |
 | `scheme()` | `'light'` or `'dark'`, as the lens last read its element. |
 | `dispose()` | Detach. |
 
@@ -548,6 +548,9 @@ The engine repaints the page from the DOM. It reads:
 - `::before` and `::after` that are absolutely positioned (underlines, overlays, badges, rules);
 - 2D transforms (`transform`, `translate`, `rotate`, `scale`): rotated, scaled and skewed content, nested or not;
 - opacity and `filter`: blur, drop shadow and the color functions;
+- gradient (or image) text, with `background-clip: text`;
+- inline SVG: paths and basic shapes, filled and stroked, with their transforms (icon sets such as Lucide work);
+- transitions and CSS or Web animations, followed frame by frame while they run on or near the screen;
 - `<img>` images from the same origin, or served with CORS;
 - `<video>` and `<canvas>` elements you register.
 
@@ -555,7 +558,8 @@ It leaves out:
 
 - in-flow pseudo-elements and generated text (`content: "→"`): their boxes can't be measured;
 - 3D transforms, which draw at their on-screen bounding box;
-- SVG images, as `<img>` or CSS backgrounds;
+- SVG images, as `<img>` or CSS backgrounds, and inside inline SVG: text, images, `<use>`, gradients, patterns, clip paths, masks and filters;
+- scroll-driven animations;
 - other glass: lenses don't refract each other yet;
 - `position: fixed` elements, in the backdrop of a fixed lens;
 - anything under `data-glass-exclude`. Use it on content that changes constantly (a clock, a counter) so it doesn't trigger re-reads.

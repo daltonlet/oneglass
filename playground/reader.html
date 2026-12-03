@@ -178,6 +178,44 @@
         background: #1b1640;
         filter: blur(4px);
       }
+      /* Tailwind v4 composes transforms from the individual properties, with percentages. */
+      #tw-translate .card {
+        translate: calc(-50% + 90px) 10%;
+        scale: 105%;
+        rotate: 6deg;
+        background: #1b1640;
+      }
+      #svg-icons .icons {
+        position: absolute;
+        left: 24px;
+        top: 52px;
+        display: flex;
+        gap: 14px;
+        color: #4d7cff;
+      }
+      #svg-icons svg.lucide {
+        width: 56px;
+        height: 56px;
+      }
+      #gradient-text .words {
+        font: 800 34px/1.05 Georgia, serif;
+        background: linear-gradient(90deg, #ff6a3d, #c084fc 55%, #4d7cff);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      /* Paused part-way, so the animated transform is a fixed one to compare against. */
+      @keyframes reader-spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+      #spin .card {
+        animation: reader-spin 4s linear infinite;
+        animation-play-state: paused;
+        animation-delay: -0.5s;
+        background: #30c85e;
+      }
     </style>
   </head>
   <body>
@@ -206,6 +244,18 @@
       <div class="tile" id="scale"><b>transform: scale</b><span class="card">Scaled</span><span class="lens"></span></div>
       <div class="tile" id="skew"><b>transform: skew</b><span class="card">Skewed</span><span class="lens"></span></div>
       <div class="tile" id="nested"><b>nested rotate</b><span class="card"><span>Nested</span></span><span class="lens"></span></div>
+      <div class="tile" id="tw-translate"><b>translate: calc(), scale: %</b><span class="card">Tailwind</span><span class="lens"></span></div>
+      <div class="tile" id="svg-icons">
+        <b>inline SVG</b>
+        <span class="icons">
+          <svg width="56" height="56" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path fill-rule="evenodd" clip-rule="evenodd" d="M11.227 0.796478L13.2574 5.09148C13.4564 5.51312 13.8405 5.8055 14.2859 5.87316L18.8282 6.56543C19.9504 6.73699 20.397 8.17711 19.5848 9.00228L16.3002 12.344C15.9774 12.6727 15.8305 13.1451 15.9068 13.609L16.682 18.3268C16.8729 19.4939 15.6997 20.3843 14.6967 19.8322L10.6369 17.6032C10.2389 17.3845 9.76225 17.3845 9.3631 17.6032L5.30334 19.8322C4.30026 20.3843 3.1271 19.4939 3.31916 18.3268L4.09316 13.609C4.16952 13.1451 4.02259 12.6727 3.6998 12.344L0.4152 9.00228C-0.396983 8.17711 0.0496019 6.73699 1.17185 6.56543L5.71406 5.87316C6.15949 5.8055 6.54475 5.51312 6.74375 5.09148L8.77305 0.796478C9.27517 -0.265493 10.7248 -0.265493 11.227 0.796478Z" fill="#FFD33C"></path></svg>
+          <svg class="lucide" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.5 12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/><circle cx="12" cy="11" r="1.5"/></svg>
+          <svg class="lucide" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><polyline points="3 10 21 10"/><g transform="translate(12 16)"><ellipse rx="3" ry="2" fill="#ff6a3d" stroke="none"/></g></svg>
+        </span>
+        <span class="lens"></span>
+      </div>
+      <div class="tile" id="gradient-text"><b>background-clip: text</b><span class="words">Gradient text</span><span class="lens"></span></div>
+      <div class="tile" id="spin"><b>animation (paused)</b><span class="card">Spinning</span><span class="lens"></span></div>
     </div>
     <script type="module" src="/playground/reader.ts"></script>
   </body>
