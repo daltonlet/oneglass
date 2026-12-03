@@ -77,6 +77,25 @@ export class GlassRuntime {
     ];
   }
 
+  private debugHolders = 0;
+  private debugOpenedHere = false;
+  /**
+   * Keep the engine's debug panel open (`<Glass debug>`); the returned function lets it close. A
+   * panel something else opened (`?glass-debug`, the provider's `debug`) stays open.
+   */
+  holdDebug(): () => void {
+    const [engine, release] = this.acquire();
+    if (!this.debugHolders++) this.debugOpenedHere = engine.debugReport() === undefined;
+    engine.debug(true);
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      if (!--this.debugHolders && this.debugOpenedHere) engine.debug(false);
+      release();
+    };
+  }
+
   /** The engine if glass has started it, else null. For `useSyncExternalStore`. */
   readonly current = () => this.engine;
   /** Called when the engine starts or stops. */

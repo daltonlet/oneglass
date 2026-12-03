@@ -1,5 +1,5 @@
 import { Backend } from './backend';
-import { makeOptics } from './optics';
+import { makeOptics, type Optics } from './optics';
 import { fixedDocumentLens, isViewportFixed } from './fixed-document';
 import { promotedLayers, type PromotedLayers } from './promoted';
 import { geometry, isPageRoot, onImageLoad, raster, readScene, type DisplayList, type Extent } from './scene-reader';
@@ -15,11 +15,13 @@ import {
   type LayerState,
   type LensStartup,
   type Rect,
+  type RenderJob,
   type SceneRoot,
   type SourceElement,
 } from './types';
 export type { GlassMaterial, LayerState, LensStartup, SceneRoot, SourceElement } from './types';
 export type { FrameReport } from './frame-meter';
+export type { BackdropTone, ToneOptions } from './tone';
 export {
   mixMaterial,
   parameters,
@@ -112,6 +114,9 @@ import { opticalReach, resolveMaterial } from './material';
 import { fallbackCss, installFallback, settleWhenLive } from './fallback-css';
 import { scrollKeepalive as holdScrollKeepalive, touchDisplayBoost as holdDisplayBoost } from './motion';
 import { bindPress, type PressOptions } from './controls';
+import { debugPanel, debugRequested, describe, type DebugPanel, type GlassChange } from './debug';
+import { toneWatch, type BackdropTone, type ToneOptions } from './tone';
+export type { GlassChange } from './debug';
 
 interface Stats {
   sceneReads: number;
@@ -177,14 +182,20 @@ interface Stats {
   /**
    * Promoted layers (engine option `promote`): content moved by a long-running transform animation,
    * drawn apart under fixed glass. `layers` is how many there are now; `promotions` and `demotions`
-   * (by cause) count changes; `layerChunks` and `layerMs` count their chunks painted and the
-   * main-thread time it took.
+   * (by cause) count changes, and `refusals` (by cause) animated elements that weren't promoted
+   * after a look at their ancestors, content and what the page paints over them; `layerChunks` and
+   * `layerMs` count their chunks painted and the main-thread time it took.
    */
   layers: number;
   promotions: number;
   demotions: Record<string, number>;
+  refusals: Record<string, number>;
   layerChunks: number;
   layerMs: number;
+  /** Changes that arrived while a full invalidation was still waiting for its read, which covers them. */
+  coalesced: number;
+  /** The latest fixed-lens tiles that took over 12 ms to paint: where (scene y, height) and when. */
+  slowTiles: { ms: number; y: number; height: number; at: number }[];
 }
 export interface Lens {
   /**
@@ -199,6 +210,11 @@ export interface Lens {
   invalidate(): void;
   /** The element's color scheme as the lens last read it. */
   scheme(): 'light' | 'dark';
+  /**
+   * The backdrop's tone as last measured, when the lens follows it (`LensOptions.tone` or
+   * `onTone`); undefined before the first measurement and otherwise.
+   */
+  tone(): BackdropTone | undefined;
   dispose(): void;
   /** Layered content over a viewport-fixed document lens; absent on other lenses. */
   layers?(state: Omit<LayerState, 'inset'> | null): void;
@@ -215,6 +231,22 @@ export interface LensOptions {
   fixed?: boolean;
   /** Called when the element's color scheme changes, for content drawn to match it. */
   onScheme?: (dark: boolean) => void;
+  /**
+   * Follow the tone of what's behind the glass, as iOS 26 glass does to keep its content legible:
+   * the lens measures the backdrop it samples and marks its element `data-glass-tone="light"` or
+   * `"dark"`, so CSS can switch the content (`[data-glass-tone='dark'] { color: white }`), and
+   * calls `onTone` when it changes. The measurement is a tiny read-back on the renderer's thread
+   * (the worker's, where there is one), at most every 150 ms while the glass redraws and once
+   * after it settles. `onTone` turns it on by itself.
+   * @example scene.attachLens(navbar, { preset: 'liquid' }, { tone: true })
+   */
+  tone?: boolean | ToneOptions;
+  /**
+   * Called when the backdrop's tone changes (and once when it's first measured), with its
+   * luminance. Turns on `tone`.
+   * @example { onTone: ({ tone }) => navbar.classList.toggle('on-dark', tone === 'dark') }
+   */
+  onTone?: (tone: BackdropTone) => void;
   /**
    * Answer a press as iOS 26 glass does (`bindPress`): grow, stretch toward a drag, light up under
    * the pointer and show the material's pressed state. Released with the lens.
@@ -451,6 +483,14 @@ export interface GlassEngineOptions {
    * @default true
    */
   promote?: boolean;
+  /**
+   * Show the debug panel: how long the glass took to appear, the page's and the glass's frame
+   * rates, the glass's main-thread time, and which changes to the page made it repaint, with a
+   * Copy button for a plain-text report. Left unset, the panel opens when the page's URL has
+   * `?glass-debug` (or localStorage has `oneglass-debug` set to `1`); false keeps it closed even
+   * then. `engine.debug()` and `__oneglass.debug()` in the console open it at any time.
+   */
+  debug?: boolean;
 }
 export function createGlassEngine({
   worker = true,
@@ -467,6 +507,7 @@ export function createGlassEngine({
   reducedTransparency = true,
   fallback = true,
   promote = true,
+  debug,
 }: GlassEngineOptions = {}) {
   if (fallback) installFallback();
   let nextId = 0,
@@ -515,10 +556,24 @@ export function createGlassEngine({
     layers: 0,
     promotions: 0,
     demotions: {},
+    refusals: {},
     layerChunks: 0,
     layerMs: 0,
+    coalesced: 0,
+    slowTiles: [],
   };
   const sceneLayers = new Set<PromotedLayers>();
+  // What made the glass repaint, kept only while the debug panel is open.
+  const changes: GlassChange[] = [];
+  let panel: DebugPanel | undefined;
+  // Full repaints and region repaints are kept apart, so a stream of one doesn't hide the other.
+  const fullChanges: GlassChange[] = [];
+  const note = (kind: GlassChange['kind'], reason: string, detail?: string) => {
+    if (!panel) return;
+    const log = kind === 'full' ? fullChanges : changes;
+    log.push({ at: performance.now(), kind, reason, detail });
+    if (log.length > 48) log.shift();
+  };
   // Every attached lens, for `stats().attached`.
   const hosts = new Map<HTMLElement, { kind: 'fixed' | 'flowing'; startup: LensStartup }>();
   const lensName = (host: HTMLElement) =>
@@ -733,7 +788,7 @@ export function createGlassEngine({
         hide(): void;
         scroll(): void;
         invalidate?(): void;
-        damage?(rect: Rect): void;
+        damage?(rect: Rect, reason?: string): void;
         live(source: SourceElement): void;
       }
     >();
@@ -742,10 +797,16 @@ export function createGlassEngine({
     // This scene's fixed lenses, and its promoted layers (see `promotedLayers`).
     const sceneFixed = new Set<ReturnType<typeof fixedDocumentLens>>();
     let layersVersion = 0;
-    const layers = promotedLayers(root, sources, counters, () => {
-      layersVersion++;
-      for (const fixed of sceneFixed) fixed.relayer();
-    });
+    const layers = promotedLayers(
+      root,
+      sources,
+      counters,
+      () => {
+        layersVersion++;
+        for (const fixed of sceneFixed) fixed.relayer();
+      },
+      () => extents(documentExtents),
+    );
     sceneLayers.add(layers);
     let geometryAt = -1,
       geometryValue: ReturnType<typeof geometry> | undefined;
@@ -780,7 +841,23 @@ export function createGlassEngine({
     };
     // Fixed lenses share one document display list per content version.
     let documentCache: { version: number; layers: number; area: Rect; list: DisplayList } | undefined;
-    function documentList(area: Rect) {
+    function documentList(area: Rect, tile = false) {
+      if (tile) {
+        // One tile's area, read afresh: subtrees the scene knows paint elsewhere are skipped, as in
+        // full reads. Walking every element's style for each tile cost about a millisecond a tile
+        // on a 1,500-element page, twice a frame under an animation.
+        const started = performance.now();
+        const list = readScene(root, area, sources, {
+          skipFixed: true,
+          extents: extents(documentExtents),
+          promoted: layers.skip,
+        });
+        counters.readMs += performance.now() - started;
+        // A layer that just joined is checked against what the page paints over it here, since
+        // joining no longer reads the whole page.
+        layers.fromRead(list, area);
+        return { list, read: true };
+      }
       const fresh = documentCache?.version === version && documentCache.layers === layersVersion;
       if (fresh && contains(documentCache!.area, area)) return { list: documentCache!.list, read: false };
       const prior = fresh ? documentCache!.area : undefined;
@@ -804,6 +881,7 @@ export function createGlassEngine({
         promoted: layers.skip,
       });
       counters.readMs += performance.now() - started;
+      readDone(union);
       documentCache = { version, layers: layersVersion, area: union, list };
       layers.fromRead(list);
       return { list, read: true };
@@ -843,6 +921,7 @@ export function createGlassEngine({
       const list = readScene(root, area, sources, { boxes, extents: extents(flowExtents) });
       counters.readMs += performance.now() - started;
       counters.sceneReads++;
+      readDone(area);
       flowingCache = { version, area, list, x: world.x, y: world.y };
       return list;
     }
@@ -856,6 +935,24 @@ export function createGlassEngine({
     let fullAt = 0,
       // Versions at or before this have fallen out of the log: treat them as full.
       loggedFrom = 0;
+    /**
+     * A full invalidation that no read has followed yet. Every lens reads the page afresh after
+     * one, so a content change before that read adds nothing. Without this, a script writing a
+     * style on every frame (motion's entrance animations) invalidated the scene on every frame:
+     * the first invalidation cleared the recorded boxes, so the next write found none to confine it
+     * to. On a page with a few of them, that was 160 full repaints in its first two seconds.
+     */
+    let unread = false;
+    /**
+     * How far down the reads since the last full invalidation reached, in scene space. Nothing
+     * below it has been painted from, so a change wholly below it (a lazy image loading ahead of
+     * the scroll, content appended to a feed) can't have moved anything a lens shows.
+     */
+    let readBottom = -Infinity;
+    function readDone(area: Rect) {
+      unread = false;
+      readBottom = Math.max(readBottom, area.y + area.height);
+    }
     /** Whether content inside `area` may have changed since `since`. */
     function affected(since: number, area: Rect) {
       if (since >= version) return false;
@@ -863,8 +960,15 @@ export function createGlassEngine({
       return damages.some((d) => d.version > since && intersects(d.rect, area));
     }
     /** Everything may have changed; every lens repaints. `reason` is counted in `stats()`. */
-    function invalidate(reason: string) {
+    function invalidate(reason: string, detail?: string) {
+      if (unread && (reason === 'mutation' || reason === 'load' || reason === 'fonts')) {
+        counters.coalesced++;
+        return wake();
+      }
+      unread = true;
+      readBottom = -Infinity;
       counters.invalidations[reason] = (counters.invalidations[reason] ?? 0) + 1;
+      note('full', reason, detail);
       version++;
       fullAt = version;
       boxes.clear();
@@ -873,19 +977,21 @@ export function createGlassEngine({
       if (layers.size()) layers.refresh();
       wake();
     }
-    function damage(rect: Rect) {
+    function damage(rect: Rect, reason = 'mutation', detail?: string) {
       counters.damages++;
+      note('region', reason, detail);
       version++;
       forgetExtents(rect);
       damages.push({ version, rect });
       if (damages.length > 128) loggedFrom = damages.shift()!.version;
-      for (const lens of lenses.values()) (lens.damage ?? lens.invalidate)?.call(lens, rect);
+      for (const lens of lenses.values()) (lens.damage ?? lens.invalidate)?.call(lens, rect, reason);
       wake();
     }
     /** Damage for flowing lenses only: a promoted layer moved, which fixed glass draws by itself. */
-    function damageFlowing(rect: Rect) {
+    function damageFlowing(rect: Rect, reason = 'layer', detail?: string) {
       if (lenses.size === sceneFixed.size) return;
       counters.damages++;
+      note('region', reason, detail);
       version++;
       forgetExtents(rect);
       damages.push({ version, rect });
@@ -906,14 +1012,28 @@ export function createGlassEngine({
       };
     };
     /**
-     * The region a batch of mutations can have repainted, or undefined when the change may have
-     * moved anything else. For each change: the nearest block box around it that the reader saw
-     * (an inline box can reflow its line without changing its bounds), which must still have the
-     * same place and size and not overflow, so nothing outside it moved. The region covers that
-     * box and every box the reader saw inside it (the old paint), plus the changed and added
-     * elements as they are now (the new paint), which catches positioned content outside it.
+     * The region a batch of changes can have repainted, or undefined when they may have moved
+     * anything else. For each change, the nearest block box around it that the reader saw (an
+     * inline box can reflow its line without changing its bounds) that is still in the same place
+     * at the same size and doesn't overflow, so nothing outside it moved: boxes that moved, resized
+     * or overflow are passed on the way up (a script animating an element's transform, a lazy
+     * image growing its card). The region covers that box and every box the reader saw inside it
+     * (the old paint), plus the changed and added elements as they are now (the new paint), which
+     * catches positioned content outside it.
+     *
+     * A change that reaches the top that way is still confined when everything it touched, before
+     * and after, lies below every read since the last full invalidation: from there down, nothing
+     * a lens shows was read, so the region is everything below its top.
      */
-    function damageRegion(records: MutationRecord[]): Rect | undefined {
+    // Why the last `damageRegion` couldn't confine its changes, for the debug panel.
+    let unconfined = '';
+    function damageRegion(
+      records: readonly { target: Node; addedNodes: Iterable<Node>; removedNodes: Iterable<Node> }[],
+    ): Rect | undefined {
+      const fail = (target: Node | null, why: string) => {
+        if (panel) unconfined = `${describe(target)}: ${why}`;
+        return undefined;
+      };
       const world = geometry(root);
       const now = (el: Element): Rect => {
         const r = el.getBoundingClientRect();
@@ -924,28 +1044,49 @@ export function createGlassEngine({
         Math.abs(a.y - b.y) < 0.01 &&
         Math.abs(a.width - b.width) < 0.01 &&
         Math.abs(a.height - b.height) < 0.01;
+      const recorded = (from: Element | null) => {
+        let box = from;
+        while (box && !(boxes.has(box) && !/^(inline|contents)$/.test(getComputedStyle(box).display)))
+          box = box.parentElement;
+        return box;
+      };
+      const top = (box: Element | null) =>
+        !box || box === element || box === document.body || box === document.documentElement;
       const containers = new Set<Element>(),
         gone = new Set<Node>(),
         changed = new Set<Element>();
+      // Changes that reached the top below every read: everything from here down.
+      let below = Infinity;
       for (const record of records) {
         if (ignored(record.target)) continue;
         const target = record.target instanceof Element ? record.target : record.target.parentElement;
-        if (!target) return;
-        let box: Element | null = target;
-        while (box && !(boxes.has(box) && !/^(inline|contents)$/.test(getComputedStyle(box).display)))
-          box = box.parentElement;
-        if (!box || box === element || box === document.body || box === document.documentElement) return;
-        if (!near(boxes.get(box)!, now(box))) return;
-        const style = getComputedStyle(box);
-        if (
-          (style.overflowX === 'visible' && box.scrollWidth > box.clientWidth + 1) ||
-          (style.overflowY === 'visible' && box.scrollHeight > box.clientHeight + 1)
-        )
-          return;
-        containers.add(box);
+        if (!target) return fail(record.target, 'detached');
         changed.add(target);
         for (const node of record.addedNodes) if (node instanceof Element) changed.add(node);
         for (const node of record.removedNodes) gone.add(node);
+        // The highest point the change reached, old or new.
+        let reach = target.isConnected ? now(target).y : -Infinity;
+        let box = recorded(target),
+          why = 'no box around it that the glass has read';
+        while (!top(box)) {
+          const old = boxes.get(box!)!,
+            current = now(box!);
+          if (!near(old, current)) why = `${describe(box)} moved or resized`;
+          else {
+            const style = getComputedStyle(box!);
+            if (
+              !(style.overflowX === 'visible' && box!.scrollWidth > box!.clientWidth + 1) &&
+              !(style.overflowY === 'visible' && box!.scrollHeight > box!.clientHeight + 1)
+            )
+              break;
+            why = `${describe(box)} overflows`;
+          }
+          reach = Math.min(reach, old.y, current.y);
+          box = recorded(box!.parentElement);
+        }
+        if (!top(box)) containers.add(box!);
+        else if (reach >= readBottom) below = Math.min(below, reach);
+        else return fail(target, why);
       }
       let region: Rect | undefined;
       for (const [el, box] of boxes) {
@@ -956,10 +1097,11 @@ export function createGlassEngine({
       for (const el of changed) {
         if (!el.isConnected) continue;
         const inside = el.getElementsByTagName('*');
-        if (inside.length > 300) return;
+        if (inside.length > 300) return fail(el, 'over 300 elements changed');
         region = unite(region, now(el));
         for (const child of inside) region = unite(region, now(child));
       }
+      if (below < Infinity) region = unite(region, { x: -1e7, y: below, width: 2e7, height: 1e9 });
       return region && expand(region, 2);
     }
     let rootWidth = element.clientWidth,
@@ -986,9 +1128,14 @@ export function createGlassEngine({
       if (!relevant.length) return wake();
       // A change inside a promoted layer demotes it; one above it reads its clip again.
       layers.touched(relevant.map((record) => record.target));
+      // A full repaint is already waiting for its read, which will see this too.
+      if (unread) {
+        counters.coalesced++;
+        return wake();
+      }
       const region = damageRegion(relevant);
-      if (region) damage(region);
-      else invalidate('mutation');
+      if (region) damage(region, 'mutation', panel && describe(relevant[0].target));
+      else invalidate('mutation', panel && unconfined);
     });
     mutations.observe(element, {
       subtree: true,
@@ -1061,7 +1208,11 @@ export function createGlassEngine({
           // Its final state.
           if (state.rect && target.isConnected) {
             const r = target.getBoundingClientRect();
-            hurt(unite(state.rect, expand({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height }, 8)));
+            hurt(
+              unite(state.rect, expand({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height }, 8)),
+              'animation',
+              panel && describe(target),
+            );
           }
           continue;
         }
@@ -1074,7 +1225,7 @@ export function createGlassEngine({
           state.rect = undefined;
           continue;
         }
-        hurt(unite(state.rect, rect));
+        hurt(unite(state.rect, rect), 'animation', panel && describe(target));
         state.rect = rect;
         followed = true;
       }
@@ -1131,7 +1282,11 @@ export function createGlassEngine({
         // fixed tile on the page on every frame the panel scrolled.
         const world = geometry(root),
           r = event.target.getBoundingClientRect();
-        damage({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height });
+        damage(
+          { x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height },
+          'scroll',
+          panel && describe(event.target),
+        );
         counters.nestedScrolls++;
       }
       wake();
@@ -1156,11 +1311,34 @@ export function createGlassEngine({
       for (const lens of lenses.values()) lens.hide();
       invalidate('visibility');
     }
-    window.addEventListener('pageshow', resync, { signal });
+    // `pageshow` also fires on every ordinary load, just after it; only a page restored from the
+    // back-forward cache needs reading again.
+    window.addEventListener('pageshow', (event) => event.persisted && resync(), { signal });
     window.addEventListener('pagehide', resync, { signal });
     document.addEventListener('visibilitychange', resync, { signal });
     document.fonts?.addEventListener('loadingdone', () => invalidate('fonts'), { signal });
-    element.addEventListener('load', () => invalidate('load'), { capture: true, signal });
+    /**
+     * Something in the scene finished loading. An image is confined like any other change: on a
+     * page of lazy images (a gallery, a marquee bringing photos into view), each one that arrived
+     * repainted every lens and every fixed tile, about 48 MB of uploads for a full-width bar. An
+     * image inside a promoted layer reads that layer again instead. A stylesheet may change
+     * anything; scripts and frames change nothing the glass reads.
+     */
+    function loaded(event: Event) {
+      const target = event.target;
+      if (!(target instanceof Element) || ignored(target) || /^(SCRIPT|IFRAME)$/i.test(target.tagName)) return;
+      if (!(target instanceof HTMLImageElement || target instanceof SVGImageElement))
+        return invalidate('load', panel && describe(target));
+      if (unread) {
+        counters.coalesced++;
+        return wake();
+      }
+      if (layers.refreshInside(target)) return wake();
+      const region = damageRegion([{ target, addedNodes: [], removedNodes: [] }]);
+      if (region) damage(region, 'load', panel && describe(target));
+      else invalidate('load', panel && unconfined);
+    }
+    element.addEventListener('load', loaded, { capture: true, signal });
     const scene: GlassScene = {
       root,
       invalidate: () => invalidate('api'),
@@ -1227,6 +1405,7 @@ export function createGlassEngine({
             reduce,
             lensOptions.onScheme,
             layers,
+            lensOptions,
           );
           fixedLenses.add(fixed);
           sceneFixed.add(fixed);
@@ -1304,6 +1483,28 @@ export function createGlassEngine({
           styleDirty = true;
           placed = undefined;
           wake();
+        };
+        // Measured with a frame the lens renders anyway, at most every 150 ms; after a burst of
+        // frames, once more with a frame of its own (`toneNext`).
+        let toneNext = false;
+        const tone = toneWatch(
+          host,
+          lensOptions.tone,
+          lensOptions.onTone,
+          () => {
+            toneNext = true;
+            last = '';
+            wake();
+          },
+          restyle,
+        );
+        const feedTone = (luminance: number | undefined) => alive && tone?.feed(luminance);
+        const measureTone = (optics: Optics, job: RenderJob) => {
+          try {
+            optics.tone(job, feedTone);
+          } catch {
+            /* The glass is drawn; the tone waits for the next measurement. */
+          }
         };
         /**
          * A page lens's place in scene space, measured once per content version. Scrolling the
@@ -1483,7 +1684,9 @@ export function createGlassEngine({
           if (last === key) return;
           const sheetArea = area;
           const movedNow = !!presentedLens && !equalRect(presentedLens, lens);
-          const job = { id, revision: texture, sheet: sheetArea, lens, clip, scale, material };
+          const toneNow = !!tone && (toneNext || tone.due());
+          toneNext = false;
+          const job = { id, revision: texture, sheet: sheetArea, lens, clip, scale, material, tone: toneNow };
           return {
             moved: movedNow,
             renderSync:
@@ -1494,6 +1697,7 @@ export function createGlassEngine({
                     try {
                       page.optics.draw(job, page.uploaded.get(id) !== texture ? sheet : undefined);
                       page.uploaded.set(id, texture);
+                      if (toneNow) measureTone(page.optics, job);
                       return page.canvas;
                     } catch {
                       page.uploaded.delete(id);
@@ -1503,10 +1707,7 @@ export function createGlassEngine({
                 : undefined,
             async render() {
               try {
-                return await backend.render(
-                  { id, revision: texture, sheet: sheetArea, lens, clip, scale, material },
-                  sheet,
-                );
+                return await backend.render(job, sheet, feedTone);
               } catch {
                 return undefined;
               }
@@ -1568,10 +1769,12 @@ export function createGlassEngine({
           },
           invalidate: restyle,
           scheme: () => (look.dark ? 'dark' : 'light'),
+          tone: () => tone?.current(),
           dispose() {
             if (!alive) return;
             alive = false;
             look.dispose();
+            tone?.dispose();
             frames.delete(flow);
             lenses.delete(host);
             hosts.delete(host);
@@ -1631,14 +1834,16 @@ export function createGlassEngine({
     scenes.add(scene);
     return scene;
   }
-  return {
+  const engine = {
     createScene,
     stats: () => ({
       ...counters,
       invalidations: { ...counters.invalidations },
       demotions: { ...counters.demotions },
+      refusals: { ...counters.refusals },
       layers: [...sceneLayers].reduce((n, l) => n + l.size(), 0),
       tileTrace: [...counters.tileTrace],
+      slowTiles: [...counters.slowTiles],
       backend: fixedLenses.values().next().value?.mode() ?? shared?.mode ?? 'pending',
       /**
        * Per fixed lens while `measureFrames(true)`: cumulative draws, display frames that carried
@@ -1685,9 +1890,27 @@ export function createGlassEngine({
       if (next.scrollLatency !== undefined && Number.isFinite(next.scrollLatency))
         fixedOptions.latency = Math.max(0, Math.min(100, next.scrollLatency));
     },
+    /**
+     * Open (true, the default) or close (false) the debug panel; see the engine option `debug`.
+     * Returns whether it is open.
+     */
+    debug(on = true) {
+      if (on && !panel && !disposed && typeof document !== 'undefined') {
+        changes.length = fullChanges.length = 0;
+        panel = debugPanel(debugSource, () => {
+          panel = undefined;
+          changes.length = fullChanges.length = 0;
+        });
+      } else if (!on) panel?.dispose();
+      return !!panel;
+    },
+    /** The debug panel's plain-text report (what its Copy button copies), or undefined while it is closed. */
+    debugReport: () => panel?.report(),
     dispose() {
       if (disposed) return;
       disposed = true;
+      panel?.dispose();
+      unhook();
       engineEvents.abort();
       mover?.optics.dispose();
       mover = null;
@@ -1697,6 +1920,45 @@ export function createGlassEngine({
       releaseFixedHelpers();
     },
   };
+  const debugSource = {
+    stats: () => engine.stats(),
+    measureFrames: (on: boolean) => engine.measureFrames(on),
+    changes: () => [...fullChanges, ...changes].sort((a, b) => a.at - b.at),
+  };
+  const unhook = hookEngine(engine);
+  if (debug ?? debugRequested()) engine.debug();
+  return engine;
 }
 export type GlassEngine = ReturnType<typeof createGlassEngine>;
+
+/**
+ * `window.__oneglass`: the page's engines, for the console. `__oneglass.debug()` opens the debug
+ * panel (of every engine), `__oneglass.debug(false)` closes it, and `__oneglass.report()` returns
+ * the report its Copy button copies.
+ */
+export interface OneGlassHook {
+  engines: GlassEngine[];
+  debug(on?: boolean): void;
+  report(): string;
+}
+function hookEngine(engine: GlassEngine) {
+  if (typeof window === 'undefined') return () => {};
+  const w = window as unknown as { __oneglass?: OneGlassHook };
+  const hook = (w.__oneglass ??= {
+    engines: [],
+    debug(on = true) {
+      for (const e of this.engines) e.debug(on);
+    },
+    report() {
+      return this.engines
+        .map((e) => e.debugReport() ?? 'The debug panel is closed: call __oneglass.debug() first.')
+        .join('\n\n');
+    },
+  });
+  hook.engines.push(engine);
+  return () => {
+    const i = hook.engines.indexOf(engine);
+    if (i >= 0) hook.engines.splice(i, 1);
+  };
+}
 

@@ -28,7 +28,7 @@ npm install oneglass
 
 - [Quick start](#quick-start)
 - [How it works](#how-it-works)
-- [Guides](#guides): [shape](#shape), [light and dark](#light-and-dark), [fallbacks and accessibility](#fallbacks-and-accessibility), [scroll containers](#scroll-containers), [canvas and video](#canvas-and-video), [moving glass](#moving-glass), [controls](#controls), [tab bar](#tab-bar)
+- [Guides](#guides): [shape](#shape), [light and dark](#light-and-dark), [backdrop tone](#backdrop-tone), [fallbacks and accessibility](#fallbacks-and-accessibility), [scroll containers](#scroll-containers), [canvas and video](#canvas-and-video), [moving glass](#moving-glass), [controls](#controls), [tab bar](#tab-bar), [debugging](#debugging)
 - [React API](#react-api)
 - [Engine API](#engine-api)
 - [Materials](#materials): [presets](#presets), [parameters](#parameters)
@@ -136,6 +136,28 @@ Apple's glasses (`regular`, `clear`, `field`) size their rim to the glass, as iO
 ```
 
 Other presets read whatever is behind them, so they work on either. The tab bar and controls follow the scheme too: the tab bar takes its ink from CSS `color` and its selected tab from `accent-color`, and the controls use `light-dark()`.
+
+### Backdrop tone
+
+iOS 26 keeps the content on its glass legible by watching what passes beneath it: dark symbols over a light photo, light ones over a dark section. `tone` does the same. The lens measures the backdrop it already samples, on the GPU, and marks its element `data-glass-tone="light"` or `"dark"`, so CSS can follow it:
+
+```tsx
+<Glass as="nav" fixed preset="liquid" tone className="navbar">…</Glass>
+```
+
+```css
+.navbar[data-glass-tone='dark'] { color: white; }
+.navbar[data-glass-tone='dark'] .logo { filter: invert(1); }
+```
+
+Or handle it in code; `onToneChange` turns `tone` on, is called once when the tone is first measured and then only when it changes, and needn't be memoized:
+
+```tsx
+const [tone, setTone] = useState<'light' | 'dark'>('light');
+<Glass fixed tone={{ threshold: 0.45 }} onToneChange={({ tone }) => setTone(tone)}>…</Glass>
+```
+
+`luminance` is the mean relative luminance under the glass, 0–1 in linear light (WCAG's definition: mid gray `#808080` is about 0.22). The backdrop counts as light from `threshold` up, 0.18 by default, the point where black text starts to contrast better than white; raise it if your glass is tinted dark. A band of 15 % either side keeps a backdrop near the threshold from flickering. The measurement is a small grid read back asynchronously, at most every 150 ms while the glass redraws and once after it stops, from the backdrop before the glass's own tint, so a tone change that restyles the glass can't feed back into it. Changing the tone attribute costs no repaint. From the engine: `attachLens(el, material, { tone: true, onTone })` and `lens.tone()`.
 
 ### Apple's glass: `variant`, `tint`, `interactive`
 
@@ -339,6 +361,32 @@ const [tab, setTab] = useState(0);
 
 Items, colors and materials update in place. Without React: `createTabBar(scene, element, options)` returns a bar with `select(index)`, `update(options)` and `dispose()`.
 
+### Debugging
+
+The debug panel shows what the glass costs on your page while you use it:
+- how long after navigation the glass went live;
+- the page's frame rate beside the glass's;
+- tiles painted and megabytes uploaded each second, and reads of the page;
+- every repaint, with the element that caused it.
+
+**Copy** puts the whole history on the clipboard as plain text, ready to paste into an issue.
+
+```tsx
+<GlassProvider debug>{children}</GlassProvider> // the whole app
+<Glass debug>…</Glass>                          // while this glass is mounted
+```
+
+You can also open it without touching code:
+- Add `?glass-debug` to the page's URL.
+- Run `localStorage.setItem('oneglass-debug', '1')` in the console, then reload.
+- Use `window.__oneglass`, which every engine registers on: `__oneglass.debug()` opens the panel on a page that's already running, `__oneglass.report()` returns the report and `__oneglass.debug(false)` closes it.
+
+From the engine, use `createGlassEngine({ debug: true })`, `engine.debug(on)` and `engine.debugReport()`.
+
+The panel sits at the bottom left, outside what the glass reads, and nothing is recorded until it opens. **Latest repaints** is the place to start on a page that feels slow:
+- Whole-page repaints, such as a layout change or fonts loading, are in orange.
+- Region repaints name the change behind them: a mutation, an image loading, an animation or a scrolling panel.
+
 ## React API
 
 `oneglass/react` wraps the engine. Nothing touches `window` or `document` at import or during render, so it is safe in server components, static rendering and streaming.
@@ -367,10 +415,13 @@ An element with glass behind its content. It renders exactly the element you ask
 | `scroller` | `RefObject<HTMLElement>` | Follow this scroll container instead of the nearest `GlassScroller` or the page. |
 | `lensRef` | ref or `(lens) => void` | Receives the [`Lens`](#lens) while attached, and `null` after. |
 | `drag` | `boolean` or options | Let a pointer, a finger or the arrow keys move it ([guide](#moving-glass)). |
+| `tone` | `boolean` or `{ threshold }` | Follow the [backdrop's tone](#backdrop-tone): the element gets `data-glass-tone="light"` or `"dark"`. |
+| `onToneChange` | `({ tone, luminance }) => void` | Called when the backdrop's tone changes (and once when first measured). Turns on `tone`. |
+| `debug` | `boolean` | Open the engine's [debug panel](#debugging) while this element is mounted. |
 | `ref` | ref | The rendered element. |
 | …rest | | Passed to the element: `className`, `style`, event handlers, `aria-*`, children. |
 
-Changing `fixed`, `overflow`, `scroller` or `interactive` reattaches the lens; everything else updates in place.
+Changing `fixed`, `overflow`, `scroller`, `interactive` or `tone` (turning it on or off, or a new threshold) reattaches the lens; everything else, `onToneChange` included, updates in place.
 
 ### `<GlassProvider>`
 
@@ -419,7 +470,7 @@ The switch is a `role="switch"` button with a 44 px tall hit area. The slider is
 
 | Hook | |
 | --- | --- |
-| `useLens(ref, config?, lensRef?)` | Glass on an element you render yourself. Takes `Glass`'s `preset`, `variant`, `tint`, `interactive`, `material`, `fixed`, `overflow` and `scroller`; returns a ref to the lens. |
+| `useLens(ref, config?, lensRef?)` | Glass on an element you render yourself. Takes `Glass`'s `preset`, `variant`, `tint`, `interactive`, `material`, `fixed`, `overflow`, `scroller`, `tone` and `onToneChange`; returns a ref to the lens. |
 | `useGlassDrag(ref, drag)` | `Glass`'s `drag` for an element you render yourself ([guide](#moving-glass)). |
 | `useGlassSource(ref, scroller?)` | Register a canvas or video ([guide](#canvas-and-video)). Returns a function to call after drawing a canvas. |
 | `useGlassEngine()` | The engine once glass on the page has started it (`null` before, and on the server): `stats()`, `tune()`, `measureFrames()`. It reads the engine without starting or holding it. |
@@ -437,7 +488,7 @@ function Card({ children }: { children: React.ReactNode }) {
 
 ### `createGlassEngine(options?)`
 
-Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `dispose`.
+Returns an engine with `createScene`, `stats`, `tune`, `measureFrames`, `debug`, `debugReport` and `dispose`.
 
 #### Engine options
 
@@ -447,7 +498,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 | `maxOutputScale` | `3` | Highest canvas pixels per CSS pixel for fixed lenses. `2` draws 44% of the pixels on a 3× phone, which suits frosted glass. |
 | `textureBudget` | 48 MB | Byte ceiling for each fixed lens's resident tiles. |
 | `reducedTransparency` | `true` | Honor `prefers-reduced-transparency`. |
-| `promote` | `true` | Draw content moved by a long-running transform animation (a marquee, a carousel) as its own layer under fixed glass, as the browser's compositor does, instead of repainting the glass's backdrop every frame. |
+| `promote` | `true` | Draw content moved or faded by a long-running transform or opacity animation (a marquee, a carousel, a spinner, a pulsing glow) as its own layer under fixed glass, as the browser's compositor does, instead of repainting the glass's backdrop every frame. |
 | `fallback` | `true` | Add the fallback styles to the page: frosted CSS glass at the material's blur until each lens draws (or without WebGL 2), fading out as the glass fades in. |
 | `scrollPrediction` | `true` | Extrapolate the sampled scroll offset for fixed lenses. |
 | `scrollLatency` | `0` | Milliseconds of predicted lead. Raise only after checking on the target device. |
@@ -457,10 +508,12 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 | `touchAssist` | `true` | Move fixed glass with the finger between stale scroll reads while dragging. |
 | `momentumAssist` | `true` | Carry fixed glass on at the latest speed when a read is stale after release. |
 | `transitionScale` | `false` | A lower output scale for fixed lenses while an iOS toolbar transition moves the viewport. |
+| `debug` | `false` | Open the [debug panel](#debugging). `?glass-debug` in the URL, or `localStorage` `oneglass-debug` set to `1`, opens it too. |
 
 - `engine.stats()`: renderer (`worker`, `main` or `unavailable`), frames presented, scene reads, tiles painted, `uploads` and `uploadBytes`, `flowingMs` (main-thread time of flowing lenses), and `attached`, a list of every lens with its kind (`fixed` or `flowing`), state and `startup` (when it attached, its renderer was ready, its first tile was painted and it went live, in milliseconds since navigation).
 - `engine.tune({ scrollLatency, scrollPrediction, maxOutputScale, transitionScale })`: adjust at run time.
 - `engine.measureFrames(true)`: per-fixed-lens frame counts in `stats().lenses`.
+- `engine.debug(on?)` opens or closes the [debug panel](#debugging); `engine.debugReport()` returns its report as text, or `undefined` while it's closed.
 
 ### Scenes
 
@@ -468,7 +521,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 
 | Method | |
 | --- | --- |
-| `attachLens(element, material?, options?)` | Make an element glass; with no material, Apple's `regular`. Options: `fixed`, `overflow`, `interactive` (answer a press; see [`bindPress`](#apples-glass-variant-tint-interactive)), `onScheme(dark)` (called when the element's color scheme changes). Returns a [`Lens`](#lens). |
+| `attachLens(element, material?, options?)` | Make an element glass; with no material, Apple's `regular`. Options: `fixed`, `overflow`, `interactive` (answer a press; see [`bindPress`](#apples-glass-variant-tint-interactive)), `onScheme(dark)` (called when the element's color scheme changes), `tone` and `onTone({ tone, luminance })` (follow the [backdrop's tone](#backdrop-tone)). Returns a [`Lens`](#lens). |
 | `registerSource(canvasOrVideo)` | Returns `{ invalidate, dispose }`. |
 | `invalidate()` | Re-read the scene after a change no observer can see. |
 | `dispose()` | Detach every lens and source. |
@@ -481,6 +534,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 | `set(material, options?)` | Replace the material; fields it leaves out go back to the preset's or the defaults. Springs as `update` does. |
 | `invalidate()` | Re-measure after the element moves in a way observers can't see. (Transitions and animations are followed already.) |
 | `scheme()` | `'light'` or `'dark'`, as the lens last read its element. |
+| `tone()` | `{ tone, luminance }` as last measured, when the lens follows the [backdrop's tone](#backdrop-tone); otherwise `undefined`. |
 | `dispose()` | Detach. |
 
 ### Also exported
@@ -595,7 +649,7 @@ The engine repaints the page from the DOM. It reads:
 - box shadows, outer and inset, blurred and spread;
 - `::before` and `::after` that are absolutely positioned (underlines, overlays, badges, rules);
 - 2D transforms (`transform`, `translate`, `rotate`, `scale`): rotated, scaled and skewed content, nested or not;
-- opacity and `filter`: blur, drop shadow and the color functions (a filtered `<img>` is filtered once and cached, so a wall of blurred photos stays cheap);
+- opacity and `filter`: blur, drop shadow and the color functions (blurs are worked out at the resolution they need, and a filtered image, or in Safari any filtered element, is filtered once and kept, so a wall of blurred photos or a large blurred glow stays cheap);
 - gradient (or image) text, with `background-clip: text`;
 - inline SVG: paths and basic shapes, filled and stroked, with their transforms (icon sets such as Lucide work);
 - transitions and CSS or Web animations, followed frame by frame while they run on or near the screen;
@@ -622,6 +676,7 @@ Turn on `inspection` to see exactly what a lens sampled.
 - Text is measured lazily, as tiles that contain it are first painted, so very long pages read only what comes near a lens.
 - Lower `maxOutputScale` to 2 for frosted glass on 3× phones, and `textureBudget` on memory-constrained devices.
 - A lens that moves (dragged, animated, or under a scroll panel beside it) is drawn on the page thread in the frame that moved it, then returns to the worker once it rests. On an iPhone 17 Pro Max, a 200 px magnifier moved every frame had its glass on time on 100% of frames at 120 Hz, for about 0.6 ms of main thread per frame.
+- Pages need no restructuring. A marquee, a carousel, a spinner or a pulsing glow under fixed glass is drawn as its own layer that the worker moves, as the browser's compositor does. Content painted over it keeps it on the repaint path, at up to 60 repaints a second under the glass. Images that load later, fonts, and the bursts of changes a page makes while it loads repaint only what they touch. An animation library writing styles every frame (Motion, GSAP) costs a repaint of the glass over the area the element moves through, not of the page.
 
 ## Browser support
 

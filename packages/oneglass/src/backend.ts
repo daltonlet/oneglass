@@ -1,7 +1,12 @@
 import { makeOptics } from './optics';
 import type { RenderJob } from './types';
 
-type Reply = { kind: 'ready' } | { kind: 'frame'; frame: ImageBitmap } | { kind: 'failed' };
+type Reply =
+  | { kind: 'ready' }
+  | { kind: 'frame'; frame: ImageBitmap }
+  | { kind: 'failed' }
+  | { kind: 'tone'; id: number; luminance?: number };
+type ToneHandler = (luminance: number | undefined) => void;
 
 /** The engine serializes submissions; one graphics context serves every scene. */
 export class Backend {
@@ -11,6 +16,8 @@ export class Backend {
   private canvas?: HTMLCanvasElement;
   private uploaded = new Map<number, number>();
   private pending?: (reply: Reply) => void;
+  /** Lenses waiting for a backdrop measurement, which the worker sends after the frame. */
+  private tones = new Map<number, ToneHandler>();
   private disposed = false;
   private ready: Promise<void>;
   constructor(
@@ -24,7 +31,11 @@ export class Backend {
       try {
         this.worker = new Worker(new URL('./render.worker.ts', import.meta.url), { type: 'module' });
         this.worker.onmessage = ({ data }: MessageEvent<Reply>) => {
-          if (this.pending) this.pending(data);
+          if (data.kind === 'tone') {
+            const handler = this.tones.get(data.id);
+            this.tones.delete(data.id);
+            handler?.(data.luminance);
+          } else if (this.pending) this.pending(data);
           else if (data.kind === 'frame') data.frame.close();
           else if (data.kind === 'failed') this.fallback();
         };
@@ -60,6 +71,7 @@ export class Backend {
     this.worker?.terminate();
     this.worker = undefined;
     this.uploaded.clear();
+    this.tones.clear();
     if (this.disposed || this.main) return;
     try {
       this.canvas = document.createElement('canvas');
@@ -82,7 +94,12 @@ export class Backend {
     }
     this.reset();
   }
-  async render(job: RenderJob, sheet: HTMLCanvasElement): Promise<CanvasImageSource | undefined> {
+  /** `onTone` receives the backdrop's luminance when `job.tone` asks for it. */
+  async render(
+    job: RenderJob,
+    sheet: HTMLCanvasElement,
+    onTone?: ToneHandler,
+  ): Promise<CanvasImageSource | undefined> {
     await this.ready;
     if (this.disposed || this.mode === 'unavailable') return;
     const changed = this.uploaded.get(job.id) !== job.revision;
@@ -100,6 +117,7 @@ export class Backend {
         );
         if (reply.kind === 'frame') {
           this.uploaded.set(job.id, job.revision);
+          if (job.tone && onTone) this.tones.set(job.id, onTone);
           return reply.frame;
         }
       } catch {
@@ -112,10 +130,17 @@ export class Backend {
     if (this.disposed || !this.main || this.mode !== 'main') return;
     this.main.draw(job, changed || !this.uploaded.has(job.id) ? sheet : undefined);
     this.uploaded.set(job.id, job.revision);
+    if (job.tone && onTone)
+      try {
+        this.main.tone(job, onTone);
+      } catch {
+        /* The frame stands; the tone waits for the next measurement. */
+      }
     return this.canvas;
   }
   drop(id: number) {
     this.uploaded.delete(id);
+    this.tones.delete(id);
     this.main?.drop(id);
     this.worker?.postMessage({ kind: 'drop', id });
   }

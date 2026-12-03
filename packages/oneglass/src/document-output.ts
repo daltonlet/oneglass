@@ -22,6 +22,8 @@ export interface OutputEvents {
   unavailable(): void;
   /** Draw and refresh counts while measuring. */
   frames?(report: FrameReport): void;
+  /** The backdrop's luminance under the lens, answering `tone()`. */
+  tone?(luminance: number | undefined): void;
 }
 
 /**
@@ -101,6 +103,9 @@ export class DocumentOutput {
             this.events.ready(data.maxTextureSize);
           } else if (data.kind === 'frames') {
             this.events.frames?.(data.report);
+            return;
+          } else if (data.kind === 'tone') {
+            this.events.tone?.(data.luminance);
             return;
           } else if (data.kind === 'tile') {
             this.inflight = Math.max(0, this.inflight - 1);
@@ -263,6 +268,19 @@ export class DocumentOutput {
       if (redraw?.drawn) this.events.drawn(redraw);
     } finally {
       releasePixels(image);
+    }
+  }
+  /** Measure the backdrop under the lens as last drawn; the answer comes to `events.tone`. */
+  tone() {
+    if (!this.live) return;
+    if (this.worker) {
+      this.worker.postMessage({ kind: 'tone' } satisfies DirectMessage);
+      return;
+    }
+    try {
+      this.main!.tone((luminance) => this.events.tone?.(luminance));
+    } catch {
+      /* A lost context measures nothing. */
     }
   }
   move(view: DocumentView) {

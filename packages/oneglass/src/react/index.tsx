@@ -28,8 +28,10 @@ import {
   resolveMaterial,
   thumbRest,
   type DragOptions,
+  type BackdropTone,
   type MaterialTransition,
   type PressOptions,
+  type ToneOptions,
   type GlassEngine,
   type GlassEngineOptions,
   type GlassMaterial,
@@ -46,7 +48,16 @@ import { defaultRuntime, GlassRuntime } from './runtime';
 // there the engine's own copy (added when it starts) is the fallback.
 const hoistsStyles = Number(version.split('.')[0]) >= 19;
 
-export type { GlassEngine, GlassEngineOptions, GlassMaterial, Lens, LensState, PresetName } from 'oneglass';
+export type {
+  BackdropTone,
+  GlassEngine,
+  GlassEngineOptions,
+  GlassMaterial,
+  Lens,
+  LensState,
+  PresetName,
+  ToneOptions,
+} from 'oneglass';
 export { GlassRuntime } from './runtime';
 
 // Layout effects attach lenses before the browser paints; on the server neither kind runs.
@@ -225,6 +236,22 @@ export interface LensConfig {
    * @default true
    */
   transition?: MaterialTransition;
+  /**
+   * Follow the tone of what's behind the glass, so its content can stay legible as iOS 26's does:
+   * the element is marked `data-glass-tone="light"` or `"dark"` (style it in CSS:
+   * `[data-glass-tone='dark'] { color: white }`). The glass measures the backdrop it already
+   * samples, on the GPU, at most every 150 ms while it redraws. `{ threshold }` sets the relative
+   * luminance from which the backdrop counts as light (default 0.18, where black text starts to
+   * contrast better than white). Changing it reattaches the lens.
+   * @example tone
+   */
+  tone?: boolean | ToneOptions;
+  /**
+   * Called when the backdrop's tone changes, and once when it's first measured, with `tone`
+   * (`'light'` or `'dark'`) and its `luminance` (0–1). Turns on `tone`; it needn't be memoized.
+   * @example onToneChange={({ tone }) => setInverted(tone === 'dark')}
+   */
+  onToneChange?: (tone: BackdropTone) => void;
 }
 
 // The material as written; the engine resolves the preset, scheme and radius. `material` overrides
@@ -240,6 +267,17 @@ const materialOf = ({ preset, variant, tint, material }: LensConfig): GlassMater
 const pressKey = (interactive: LensConfig['interactive']) =>
   interactive ? JSON.stringify(interactive === true ? {} : interactive) : '';
 const pressOf = (key: string) => (key ? (JSON.parse(key) as Omit<PressOptions, 'lens'>) : undefined);
+// `tone` as a key too, and the handler through a ref, so neither an inline object nor an inline
+// function reattaches the lens.
+const toneKey = ({ tone, onToneChange }: LensConfig) =>
+  tone || onToneChange ? JSON.stringify(typeof tone === 'object' ? tone : {}) : '';
+const toneOf = (key: string, handler: RefObject<LensConfig['onToneChange']>) =>
+  key ? { tone: JSON.parse(key) as ToneOptions, onTone: (tone: BackdropTone) => handler.current?.(tone) } : {};
+const useLatest = <T,>(value: T) => {
+  const ref = useRef(value);
+  ref.current = value;
+  return ref;
+};
 
 /**
  * Attach glass to an element you render. Returns a ref to the lens, set while it is attached.
@@ -257,12 +295,19 @@ export function useLens(
   const latest = useMaterial(lens, config);
   const { fixed, overflow } = config;
   const press = pressKey(config.interactive);
+  const tone = toneKey(config);
+  const onTone = useLatest(config.onToneChange);
   useSceneEffect(
     config.scroller,
     (scene) => {
       const element = host.current;
       if (!element) return () => {};
-      const attached = scene.attachLens(element, latest.current, { fixed, overflow, interactive: pressOf(press) });
+      const attached = scene.attachLens(element, latest.current, {
+        fixed,
+        overflow,
+        interactive: pressOf(press),
+        ...toneOf(tone, onTone),
+      });
       lens.current = attached;
       const target = exposed.current;
       setLensRef(target, attached);
@@ -272,7 +317,7 @@ export function useLens(
         attached.dispose();
       };
     },
-    [host, fixed, overflow, press],
+    [host, fixed, overflow, press, tone],
   );
   return lens;
 }
@@ -385,6 +430,13 @@ type GlassOwnProps<T extends ElementType> = LensConfig & {
    * @example drag={{ bounds: stageRef, onMove: (x, y) => … }}
    */
   drag?: boolean | GlassDragOptions;
+  /**
+   * Open the engine's debug panel while this element is mounted: how long the glass took to
+   * appear, frame rates, main-thread time and what made it repaint, with a Copy button for a
+   * report. The panel covers every lens on the engine. `?glass-debug` in the page's URL opens it
+   * without any code; see the engine option `debug`.
+   */
+  debug?: boolean;
 };
 export type GlassProps<T extends ElementType = 'div'> = GlassOwnProps<T> &
   Omit<ComponentPropsWithoutRef<T>, keyof GlassOwnProps<T>>;
@@ -414,6 +466,9 @@ export const Glass = forwardRef(function Glass(
     transition,
     lensRef,
     drag,
+    debug,
+    tone: toneOption,
+    onToneChange,
     ...rest
   }: GlassProps<ElementType>,
   ref: ForwardedRef<HTMLElement>,
@@ -425,8 +480,11 @@ export const Glass = forwardRef(function Glass(
   exposed.current = lensRef;
   const latest = useMaterial(lens, { preset, variant, tint, material, transition });
   const press = pressKey(interactive);
+  const tone = toneKey({ tone: toneOption, onToneChange });
+  const onTone = useLatest(onToneChange);
   useGlassDrag(host, drag);
   const runtime = useRuntime();
+  useClientLayoutEffect(() => (debug ? runtime.holdDebug() : undefined), [debug, runtime]);
   const scoped = useContext(ScrollerContext);
   // The lens attaches as the element mounts, from its ref callback, not from an effect.
   //
@@ -442,7 +500,7 @@ export const Glass = forwardRef(function Glass(
   } | null>(null);
   const setHost = useCallback(
     (element: HTMLElement | null) => {
-      const settings = [runtime, scoped, scroller, fixed, overflow, press];
+      const settings = [runtime, scoped, scroller, fixed, overflow, press, tone];
       const leave = () => {
         const held = binding.current;
         if (!held || held.leaving) return;
@@ -470,7 +528,12 @@ export const Glass = forwardRef(function Glass(
           held.detach();
         }
         const stop = bindScene(runtime, scoped, scroller, (scene) => {
-          const handle = scene.attachLens(element, latest.current, { fixed, overflow, interactive: pressOf(press) });
+          const handle = scene.attachLens(element, latest.current, {
+            fixed,
+            overflow,
+            interactive: pressOf(press),
+            ...toneOf(tone, onTone),
+          });
           lens.current = handle;
           const target = exposed.current;
           setLensRef(target, handle);
@@ -488,9 +551,9 @@ export const Glass = forwardRef(function Glass(
         leave();
       };
     },
-    // `latest` and `exposed` are refs, read when the scene arrives.
+    // `latest`, `exposed` and `onTone` are refs, read when the scene arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [runtime, scoped, scroller, fixed, overflow, press, ref],
+    [runtime, scoped, scroller, fixed, overflow, press, tone, ref],
   );
   // The frost the CSS fallback shows until the glass draws: the material's blur, in light.
   const blur = resolveMaterial(materialOf({ preset, variant, tint, material }), { dark: false }).blur;

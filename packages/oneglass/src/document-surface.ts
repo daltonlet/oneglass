@@ -130,14 +130,17 @@ export type DirectMessage =
   | { kind: 'drop'; layer: number; keys?: string[] }
   | { kind: 'glyphs'; image: ImageBitmap }
   | { kind: 'view'; view: DocumentView }
-  | { kind: 'measure'; on: boolean };
+  | { kind: 'measure'; on: boolean }
+  /** Measure the backdrop under the lens as last drawn (`LensOptions.tone`). */
+  | { kind: 'tone' };
 export type DirectReply =
   | { kind: 'ready'; maxTextureSize: number }
   | { kind: 'failed' }
   /** `ack` marks the reply to a view message; tile completions redraw without one. */
   | { kind: 'drawn'; result: DrawResult; ack: boolean }
   | { kind: 'tile'; generation: number; index: number; stored: boolean }
-  | { kind: 'frames'; report: FrameReport };
+  | { kind: 'frames'; report: FrameReport }
+  | { kind: 'tone'; luminance?: number };
 
 export function sourceWindow(view: Pick<DocumentView, 'lens' | 'lead' | 'padding'>): Rect {
   return expand({ ...view.lens, y: view.lens.y + view.lead }, view.padding);
@@ -168,6 +171,8 @@ export function documentSurface(
   // Promoted layers' chunks held, by layer; the composed backdrop is texture 1.
   const held = new Map<number, Set<string>>();
   const COMPOSED = 1;
+  // What the last frame sampled, for `tone`.
+  let drawn: { id: number; sheet: Rect; lens: Rect; clip: Rect } | undefined;
 
   function draw(view: DocumentView): DrawResult {
     last.view = view;
@@ -229,6 +234,7 @@ export function documentSurface(
       material: view.material,
       layers: view.layers,
     });
+    drawn = { id, sheet, lens, clip };
     meter.drew(view.clock, lens.y, view.outputScale);
     shownY = lens.y;
     last = { sequence: view.sequence, view, drawn: true, dirty: false };
@@ -260,6 +266,8 @@ export function documentSurface(
       return { stored: true, redraw: draw(view) };
     },
     draw,
+    /** The luminance of the backdrop under the lens as last drawn, with what it holds now. */
+    tone: (done: (luminance: number | undefined) => void) => (drawn ? optics.tone(drawn, done) : done(undefined)),
     /** Store a promoted layer's chunk; redraws the last view if it was waiting for one. */
     chunk(layer: number, key: string, image: TexImageSource): DrawResult | undefined {
       optics.chunk(`${layer}:${key}`, image);

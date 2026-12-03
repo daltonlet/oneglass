@@ -289,6 +289,28 @@ void main() {
   vec4 c = texture(chunk, uv);
   color = vec4(c.rgb * c.a, c.a) * alpha;
 }`;
+/**
+ * The backdrop's tone (see `tone`): one pixel per cell of a grid over the area, holding the mean
+ * relative luminance (linear light, Rec. 709 weights) of 4 × 4 samples in the cell as its square
+ * root (finer steps in the darks), and in green how much of the cell was painted at all.
+ */
+const toneSource = `#version 300 es
+precision highp float;
+uniform sampler2D backdrop;
+uniform vec2 sheetSize, origin, areaSize, grid;
+out vec4 color;
+void main() {
+  vec2 cell = areaSize / grid;
+  vec2 corner = (gl_FragCoord.xy - 0.5) * cell;
+  float sum = 0.0, cover = 0.0;
+  for (int j = 0; j < 4; j++)
+    for (int i = 0; i < 4; i++) {
+      vec4 c = texture(backdrop, (origin + corner + (vec2(float(i), float(j)) + 0.5) * 0.25 * cell) / sheetSize);
+      sum += dot(pow(c.rgb, vec3(2.2)), vec3(0.2126, 0.7152, 0.0722)) * c.a;
+      cover += c.a;
+    }
+  color = vec4(sqrt(cover > 0.0 ? sum / cover : 0.0), cover / 16.0, 0.0, 1.0);
+}`;
 const MAX_TAPS = 32;
 
 /**
@@ -372,6 +394,14 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     compositePass = link(composite),
     copyPass = link(backdropCopy),
     chunkPass = link(chunkFragment, chunkVertex);
+  // Linked on first use: most lenses never ask for their tone.
+  let tonePass: ReturnType<typeof link> | undefined;
+  const toneTarget = { texture: null as WebGLTexture | null, buffer: null as WebGLFramebuffer | null, width: 0, height: 0 };
+  // Pixel buffers the grid is read into, one per measurement in flight; read once a fence says
+  // the GPU is done, so measuring never waits for it.
+  const tonePacks: WebGLBuffer[] = [];
+  const toneSyncs = new Set<WebGLSync>();
+  let disposed = false;
   // Texture units: 0 holds the backdrop, 1 a frost buffer or the bar layer, 2 the glyphs.
   gl.useProgram(lensPass.program);
   gl.uniform1i(lensPass.at('backdrop'), 0);
@@ -610,6 +640,96 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       return true;
     },
+    /**
+     * Measure the mean relative luminance of the backdrop under the lens (inside its clip), from
+     * texture `job.id`; `done` receives it a frame or two later, or undefined when nothing there is
+     * painted. A small grid (about 64 cells of 16 samples) is drawn and copied into a pixel buffer
+     * behind a fence, and read when the fence has passed: a synchronous `readPixels` waited for the
+     * GPU to finish the frame, 1.5 ms on average and up to 6 ms on the page thread in Safari.
+     */
+    tone(job: Pick<RenderJob, 'id' | 'sheet' | 'lens' | 'clip'>, done: (luminance: number | undefined) => void) {
+      const texture = textures.get(job.id);
+      if (!texture || gl.isContextLost()) return done(undefined);
+      const { lens, clip, sheet } = job;
+      const x0 = Math.max(lens.x, clip.x),
+        y0 = Math.max(lens.y, clip.y),
+        x1 = Math.min(lens.x + lens.width, clip.x + clip.width),
+        y1 = Math.min(lens.y + lens.height, clip.y + clip.height);
+      if (x1 <= x0 || y1 <= y0) return done(undefined);
+      const aspect = Math.sqrt((x1 - x0) / (y1 - y0));
+      const columns = Math.max(1, Math.min(32, Math.round(8 * aspect))),
+        rows = Math.max(1, Math.min(32, Math.round(8 / aspect)));
+      tonePass ??= link(toneSource);
+      if (!toneTarget.buffer || toneTarget.width !== columns || toneTarget.height !== rows) {
+        if (toneTarget.texture) gl.deleteTexture(toneTarget.texture);
+        toneTarget.texture = gl.createTexture()!;
+        toneTarget.buffer ??= gl.createFramebuffer()!;
+        gl.activeTexture(gl.TEXTURE0);
+        configure(toneTarget.texture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, columns, rows, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, toneTarget.buffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, toneTarget.texture, 0);
+        toneTarget.width = columns;
+        toneTarget.height = rows;
+      }
+      gl.bindFramebuffer(gl.FRAMEBUFFER, toneTarget.buffer);
+      gl.viewport(0, 0, columns, rows);
+      gl.useProgram(tonePass.program);
+      gl.uniform1i(tonePass.at('backdrop'), 0);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.uniform2f(tonePass.at('sheetSize'), sheet.width, sheet.height);
+      gl.uniform2f(tonePass.at('origin'), x0 - sheet.x, y0 - sheet.y);
+      gl.uniform2f(tonePass.at('areaSize'), x1 - x0, y1 - y0);
+      gl.uniform2f(tonePass.at('grid'), columns, rows);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      const cells = new Uint8Array(columns * rows * 4);
+      const pack = tonePacks.pop() ?? gl.createBuffer()!;
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+      // The grid is at most 32 x 32: every buffer is made that size once.
+      if (gl.getBufferParameter(gl.PIXEL_PACK_BUFFER, gl.BUFFER_SIZE) !== 4096)
+        gl.bufferData(gl.PIXEL_PACK_BUFFER, 4096, gl.STREAM_READ);
+      gl.readPixels(0, 0, columns, rows, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      if (!sync) {
+        tonePacks.push(pack);
+        return done(undefined);
+      }
+      toneSyncs.add(sync);
+      let waited = 0;
+      // A fence's state changes only between tasks, so it is polled from timers. Nothing here may
+      // throw: in a worker, an uncaught error would take the renderer down with it.
+      const check = () => {
+        if (disposed || gl.isContextLost()) return done(undefined);
+        try {
+          if (gl.clientWaitSync(sync, 0, 0) === gl.TIMEOUT_EXPIRED && waited++ < 50) {
+            setTimeout(check, 4);
+            return;
+          }
+          toneSyncs.delete(sync);
+          gl.deleteSync(sync);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
+          gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, cells);
+          gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+          tonePacks.push(pack);
+        } catch {
+          return done(undefined);
+        }
+        let sum = 0,
+          cover = 0;
+        for (let i = 0; i < cells.length; i += 4) {
+          const root = cells[i] / 255,
+            weight = cells[i + 1] / 255;
+          sum += root * root * weight;
+          cover += weight;
+        }
+        done(cover > 0 ? sum / cover : undefined);
+      };
+      setTimeout(check, 0);
+    },
     /** Replace the glyph texture used by layered surfaces. */
     glyphs(source: TexImageSource) {
       gl.activeTexture(gl.TEXTURE2);
@@ -735,8 +855,13 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       for (const texture of chunks.values()) gl.deleteTexture(texture);
       chunks.clear();
       gl.deleteFramebuffer(composed.buffer);
-      for (const pass of [lensPass, sourcePass, blurPass, compositePass, copyPass, chunkPass])
-        gl.deleteProgram(pass.program);
+      gl.deleteFramebuffer(toneTarget.buffer);
+      gl.deleteTexture(toneTarget.texture);
+      disposed = true;
+      for (const sync of toneSyncs) gl.deleteSync(sync);
+      for (const pack of tonePacks) gl.deleteBuffer(pack);
+      for (const pass of [lensPass, sourcePass, blurPass, compositePass, copyPass, chunkPass, tonePass])
+        if (pass) gl.deleteProgram(pass.program);
       gl.getExtension('WEBGL_lose_context')?.loseContext();
     },
   };

@@ -10,9 +10,10 @@ import {
   type LayerView,
   type Strip,
 } from './document-surface';
-import type { PromotedLayer, SceneLayers } from './promoted';
+import { mapRect, type PromotedLayer, type SceneLayers } from './promoted';
 import { glassCarriers, readScene, raster, type DisplayList } from './scene-reader';
 import { scrollSampler } from './scroll-sampler';
+import { toneWatch, type BackdropTone, type ToneOptions } from './tone';
 import { scrollAssist } from './scroll-assist';
 import { chromeElastic } from './scroll-elastic';
 import { elementScroll, pageScroll, type ScrollSource } from './scroll-source';
@@ -52,6 +53,7 @@ interface Counters {
   tilesFirst: number;
   tilesAgain: number;
   tileTrace: string[];
+  slowTiles: { ms: number; y: number; height: number; at: number }[];
   prefetchFlips: number;
   ringSlots: number;
   ringScale: number;
@@ -90,6 +92,8 @@ const TILE = 128;
 const CHUNK = 512;
 // Chunks a fixed lens keeps per promoted layer before dropping those farthest from use.
 const MAX_CHUNKS = 48;
+// Room around a layer joining or leaving the tiles for where it may have moved since they were painted.
+const LAYER_SLACK = 32;
 const MAX_LEAD = 120;
 const STALE = -1;
 // Stale tiles away from the lens wait this long after the last damage before repainting.
@@ -204,16 +208,23 @@ export function fixedDocumentLens(
   onDispose: () => void,
   /** Extend the canvas this far beyond the host, for layered content that rises above it. */
   overflow = 0,
-  /** A display list shared with the scene's other fixed lenses. */
-  provideList?: (area: Rect) => { list: DisplayList; read: boolean },
+  /**
+   * A display list shared with the scene's other fixed lenses; with `tile`, a fresh read of one
+   * tile's area that skips what the scene knows paints elsewhere.
+   */
+  provideList?: (area: Rect, tile?: boolean) => { list: DisplayList; read: boolean },
   /** Whether reduced transparency applies now. */
   reduce: () => boolean = () => false,
   /** Called when the host's color scheme changes. */
   onScheme?: (dark: boolean) => void,
   /** The scene's promoted layers: left out of the tiles, drawn over them (see `promotedLayers`). */
   promoted?: SceneLayers,
+  /** Follow the backdrop's tone (`LensOptions.tone`, `onTone`). */
+  toneOptions?: { tone?: boolean | ToneOptions; onTone?: (tone: BackdropTone) => void },
 ) {
   const events = new AbortController();
+  // Measured by the renderer from what it last drew; asked for after a frame, at most every 150 ms.
+  const tone = toneWatch(host, toneOptions?.tone, toneOptions?.onTone, () => output.tone(), () => restyle());
   const startup: LensStartup = { attached: performance.now() };
   // The page, or the element whose content scrolls behind this lens.
   const source: ScrollSource = isPageRoot(root)
@@ -308,6 +319,14 @@ export function fixedDocumentLens(
     // When content last changed in a region (`damage`) or a live source changed away from the lens,
     // for deferring off-screen stale tiles.
     damagedAt = -Infinity,
+    // When the current run of damage began (it ends after DAMAGE_SETTLE_MS without any), and when
+    // a tile under the lens last repainted for it, with how long that took.
+    damageSince = -Infinity,
+    // When the whole page last changed (`invalidate`): resident tiles away from the lens wait until
+    // it settles, as stale ones do for damage.
+    invalidatedAt = -Infinity,
+    lensRepaintAt = -Infinity,
+    lensRepaintMs = 0,
     listAt = -Infinity;
   let owners: (number | undefined)[] = [];
   // Tiles painted under the current strip, to tell first paints from repaints in `stats()`.
@@ -371,6 +390,7 @@ export function fixedDocumentLens(
       frames(report) {
         frameCounts = report;
       },
+      tone: (luminance) => alive && tone?.feed(luminance),
     },
     overflow,
   );
@@ -402,6 +422,7 @@ export function fixedDocumentLens(
       discontinuity = false;
       setShown(true);
       stats.presented++;
+      if (tone?.due()) output.tone();
     } else if (result.missing) stats.starved++;
     // During continuous motion a shortfall keeps the previous frame; hiding would flash the
     // fallback. After a jump the previous frame shows the wrong place, so it is withdrawn.
@@ -659,7 +680,9 @@ export function fixedDocumentLens(
       sourceWindow({ lens: lensNow, lead: shownLead, padding: padding() }),
       now + (options.prediction ? options.latency : 0),
     );
-    const shownKey = shownLayers ? shownLayers.map((l) => `${l.id}:${l.matrix.map((n) => n.toFixed(3))}`).join('|') : '';
+    const shownKey = shownLayers
+      ? shownLayers.map((l) => `${l.id}:${l.matrix.map((n) => n.toFixed(3))}:${l.alpha.toFixed(3)}`).join('|')
+      : '';
     const layersMoving = heldOrder.some((h) => h.shown && now - h.layer.samples[h.layer.samples.length - 1].t < 100);
     if (view && !moved && x === scrollX && shownLead === view.lead && !layersChanged && shownKey === promotedKey)
       return settling || layersMoving;
@@ -783,6 +806,10 @@ export function fixedDocumentLens(
   }
   /** A display list for one tile's area, for a tile that changed since the document was read. */
   function readTile(area: Rect) {
+    if (provideList) {
+      stats.sceneReads++;
+      return provideList(area, true).list;
+    }
     const started = performance.now();
     const tile = readScene(root, area, sources, { skipFixed: true, promoted: promoted?.skip });
     stats.readMs += performance.now() - started;
@@ -802,7 +829,12 @@ export function fixedDocumentLens(
     if (output.mode === 'main') image = pixels;
     else if (pixels instanceof OffscreenCanvas) image = pixels.transferToImageBitmap();
     // The handoff counts too: Chromium defers the drawing itself until it.
-    stats.rasterMs += performance.now() - started;
+    const ms = performance.now() - started;
+    stats.rasterMs += ms;
+    if (ms > 12) {
+      stats.slowTiles.push({ ms: Math.round(ms), y: index * s.tile, height: s.tile, at: performance.now() });
+      if (stats.slowTiles.length > 12) stats.slowTiles.shift();
+    }
     return image;
   }
   function pump() {
@@ -825,7 +857,20 @@ export function fixedDocumentLens(
     // the same stale tiles ahead of and behind the lens on every frame. Those wait until it settles;
     // a stale tile under the lens repaints at once.
     const settling = started - damagedAt < DAMAGE_SETTLE_MS;
-    let deferred = false;
+    // Likewise whole-page changes, which come in bursts while a page loads (fonts, a layout shift,
+    // the scrollbar): each repainted the whole ring ahead of and behind the lens.
+    const reflowing = started - invalidatedAt < DAMAGE_SETTLE_MS;
+    // Damage that has kept coming for a while is an animation the glass can't move by itself (one
+    // the page paints over, or a script's). The tiles under the lens follow it at 60 fps, or 30 if
+    // each repaint costs over 2 ms, rather than on every frame: through frosted, refracting glass a
+    // pulse or a spinner at half rate reads the same, and scrolling moves the tiles at full rate
+    // regardless. A new change (damage after a quiet spell) still repaints at once.
+    const continuous = settling && started - damageSince > DAMAGE_SETTLE_MS;
+    const lensInterval = lensRepaintMs > 2 ? 1000 / 30 : 1000 / 60;
+    const lensWait = continuous ? lensRepaintAt + lensInterval - started : 0;
+    let deferred = false,
+      lensRepaints = 0,
+      lensStarted = 0;
     for (const index of order) {
       const visible = index >= first && index <= last;
       // `order` lists the tiles under the lens first. Past them: until the lens's first frame is
@@ -839,10 +884,21 @@ export function fixedDocumentLens(
       const slot = mod(index, s.slots);
       if (owners[slot] === index && current.get(index) === revision) continue;
       if (output.inflight >= 6) return; // Resumed by the next stored acknowledgement.
-      if (settling && !visible && owners[slot] === index && current.get(index) === STALE) {
+      if (
+        !visible &&
+        owners[slot] === index &&
+        current.has(index) &&
+        (current.get(index) === STALE ? settling : reflowing)
+      ) {
         deferred = true;
         continue;
       }
+      const restale = visible && owners[slot] === index && current.get(index) === STALE;
+      if (restale && lensWait > 0) {
+        schedulePump(lensWait);
+        continue;
+      }
+      if (restale && !lensRepaints++) lensStarted = performance.now();
       const spent = performance.now() - started;
       // The first frame's tiles are painted together: the glass can't show until it has them all.
       if (spent > 6 && !(visible && startup.live === undefined)) return schedulePump();
@@ -902,6 +958,10 @@ export function fixedDocumentLens(
         );
       }
     }
+    if (lensRepaints) {
+      lensRepaintAt = started;
+      lensRepaintMs = performance.now() - lensStarted;
+    }
     if (!chunked && startup.live !== undefined && supplyChunks(s, v, started, false)) return;
     if (deferred) schedulePump(DAMAGE_SETTLE_MS);
   }
@@ -925,7 +985,7 @@ export function fixedDocumentLens(
     id: h.id,
     matrix: matrixAt(h.layer, t, horizon),
     clip: h.layer.clip,
-    alpha: h.layer.alpha,
+    alpha: h.layer.alpha * h.layer.samples[h.layer.samples.length - 1].o,
     extent: h.layer.extent,
     size: CHUNK,
   });
@@ -941,14 +1001,15 @@ export function fixedDocumentLens(
   function relayer() {
     if (!promoted || !alive) return;
     const now = new Set<Element>();
-    let skipChanged = false;
+    // Where the tiles change: where each layer joining or leaving them shows now.
+    const changes: Rect[] = [];
     for (const layer of promoted.layers()) {
       now.add(layer.element);
       const h = held.get(layer.element);
       if (!h || h.until !== undefined) {
         if (h) output.drop(h.id);
         held.set(layer.element, { layer, id: layer.id, since: revision + 1, sent: new Set(), shown: false });
-        skipChanged = true;
+        changes.push(layerArea(layer));
       } else if (h.id !== layer.id) {
         // Read again (layout or content changed): new chunks, same place in the tiles.
         output.drop(h.id);
@@ -958,15 +1019,49 @@ export function fixedDocumentLens(
     for (const [el, h] of held)
       if (!now.has(el) && h.until === undefined) {
         h.until = revision + 1;
-        skipChanged = true;
+        changes.push(layerArea(h.layer));
       }
     heldOrder = [...held.values()].sort((a, b) =>
       a.layer.element.compareDocumentPosition(b.layer.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
     );
-    // The tiles must be painted again with the new set left out.
-    if (skipChanged) invalidate();
+    if (changes.length) relayerTiles(changes);
     else schedulePump();
     sampler.wake();
+  }
+  /** Where a layer shows now (inside its clip), with room for it to have moved since. */
+  function layerArea(layer: PromotedLayer): Rect {
+    const m = layer.samples[layer.samples.length - 1].m;
+    const r = mapRect(m, layer.extent),
+      c = layer.clip;
+    const x = Math.max(r.x, c.x) - LAYER_SLACK,
+      y = Math.max(r.y, c.y) - LAYER_SLACK;
+    const right = Math.min(r.x + r.width, c.x + c.width) + LAYER_SLACK,
+      bottom = Math.min(r.y + r.height, c.y + c.height) + LAYER_SLACK;
+    return { x, y, width: Math.max(0, right - x), height: Math.max(0, bottom - y) };
+  }
+  /**
+   * The set of layers the tiles leave out changed, inside `changes` only. A new revision starts (the
+   * layers join and leave the views by it), but only tiles touching a change repaint, each from a
+   * read of its own area; the rest hold the same pixels under the new revision. Before, each
+   * promotion or demotion read the whole page and repainted every tile: on a page whose pulsing
+   * glow is covered by the content painted over it, the bar's whole ring every few seconds.
+   */
+  function relayerTiles(changes: Rect[]) {
+    // A read of the whole page is due anyway: it reads with the new set.
+    if (!list || listRevision !== revision || listDamaged) return invalidate();
+    const before = revision++;
+    listRevision = revision;
+    for (const rect of changes) if (rect.width > 0 && rect.height > 0) patches.push(rect);
+    if (patches.length > 64) listDamaged = true;
+    if (strip)
+      for (const [k, state] of current) {
+        if (owners[mod(k, strip.slots)] !== k) continue;
+        const area = { x: strip.x, y: k * strip.tile, width: strip.width, height: strip.tile };
+        if (changes.some((rect) => intersects(rect, area))) continue;
+        if (state === before) current.set(k, revision);
+        if (paintedAt.get(k) === before) paintedAt.set(k, revision);
+      }
+    schedulePump();
   }
   /** The layers a view over `window` shows at time `t`, in paint order. */
   function layerViews(window: Rect, t: number): LayerView[] | undefined {
@@ -1056,17 +1151,37 @@ export function fixedDocumentLens(
    * outside it, so only tiles touching it repaint, each from a fresh read of its own area,
    * instead of reading the whole document again.
    */
-  function damage(rect: Rect) {
-    damagedAt = performance.now();
+  function damage(rect: Rect, reason?: string) {
+    const now = performance.now();
+    // A running animation will keep coming: its tiles under the lens are held to the animation
+    // rate (see `pump`) from its first frame, not after a quarter second at the page's full rate.
+    if (now - damagedAt > DAMAGE_SETTLE_MS) damageSince = reason === 'animation' ? -Infinity : now;
+    damagedAt = now;
     // A nested scroller damages the same box on every frame it scrolls: one patch covers them all.
-    const covered = patches.some(
+    // An animation damages a slightly different box each frame (a spinner's rotated bounds): it
+    // grows the patch it overlaps to their union instead of adding one a frame, which re-read the
+    // whole page after 64 frames.
+    const covered = patches.findIndex(
       (p) =>
         p.x <= rect.x &&
         p.y <= rect.y &&
         p.x + p.width >= rect.x + rect.width &&
         p.y + p.height >= rect.y + rect.height,
     );
-    if (!covered) patches.push(rect);
+    if (covered < 0) {
+      const overlap = patches.findIndex((p) => intersects(p, rect));
+      if (overlap >= 0) {
+        const p = patches[overlap],
+          x = Math.min(p.x, rect.x),
+          y = Math.min(p.y, rect.y);
+        patches[overlap] = {
+          x,
+          y,
+          width: Math.max(p.x + p.width, rect.x + rect.width) - x,
+          height: Math.max(p.y + p.height, rect.y + rect.height) - y,
+        };
+      } else patches.push(rect);
+    }
     if (patches.length > 64) listDamaged = true; // Many scattered changes: read it all again.
     // A container's attribute (a theme) can change the host's color scheme; a page has a fixed
     // lens or two, so re-reading their style on any damage costs little.
@@ -1079,6 +1194,7 @@ export function fixedDocumentLens(
   }
   function invalidate() {
     revision++;
+    invalidatedAt = performance.now();
     geometryDirty = true;
     styleDirty = true;
     sample();
@@ -1183,6 +1299,7 @@ export function fixedDocumentLens(
       },
       invalidate: restyle,
       scheme: (): 'light' | 'dark' => (look.dark ? 'dark' : 'light'),
+      tone: () => tone?.current(),
       /** Draw a pill, glyphs, and a refracting lens over the glass. Canvas-local CSS pixels. */
       layers(next: Omit<LayerState, 'inset'> | null) {
         layers = next ?? undefined;
@@ -1206,6 +1323,7 @@ export function fixedDocumentLens(
         alive = false;
         events.abort();
         look.dispose();
+        tone?.dispose();
         if (host.style.isolation === 'isolate') host.style.isolation = isolation;
         resize.disconnect();
         position.disconnect();

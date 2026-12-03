@@ -67,6 +67,11 @@ export interface ReadOptions {
    * space as it is now. Its text is measured during the read, since the element moves afterwards.
    */
   only?: Element;
+  /**
+   * With `only`: false reads the element as if it were fully opaque, for a promoted layer that
+   * applies the element's opacity itself as it composites (it may be animating).
+   */
+  ownOpacity?: boolean;
 }
 
 /**
@@ -824,8 +829,8 @@ function drawMedia(
  * layer each time. A photo wall with a blurred copy of every photo (a glow) behind it repainted 82
  * blur layers per raster; with the rows animating under glass, that was every frame (about 12 fps
  * in desktop WebKit, where each blur is done on read-back pixels). Keyed by source, filter,
- * size, fit, corners and resolution; a blur of 2 px or more is cached at 1 CSS px per pixel, which
- * it hides. The least recently used of 256 entries goes first.
+ * size, fit, corners and resolution, which a blur lowers (`filterResolution`). The least recently
+ * used of 256 entries goes first.
  */
 const filteredImages = new Map<string, HTMLCanvasElement | OffscreenCanvas>();
 const newCanvas = (width: number, height: number) =>
@@ -844,8 +849,7 @@ function filteredImage(
   if (!img.complete || !img.naturalWidth) return;
   const m = ctx.getTransform(),
     scale = Math.hypot(m.a, m.b) || 1;
-  const blur = Math.max(0, ...[...filter.matchAll(/blur\((-?[\d.]+)px\)/g)].map((x) => Math.abs(+x[1])));
-  const res = blur >= 2 ? Math.min(scale, 1) : scale;
+  const res = filterResolution(filter, scale);
   const reach = filterReach(filter);
   // Keyed by what decides the pixels, not by the element: a carousel repeats each photo, and every
   // copy shares one filtered bitmap.
@@ -1430,7 +1434,8 @@ export function readScene(
     const known = options.extents?.get(el);
     if (known === false || (known && !intersects(known, area))) return known;
     const s = getComputedStyle(el);
-    if (s.display === 'none' || s.visibility === 'hidden' || s.opacity === '0') return false;
+    const bare = el === options.only && options.ownOpacity === false;
+    if (s.display === 'none' || s.visibility === 'hidden' || (s.opacity === '0' && !bare)) return false;
     // An element scroller may itself be fixed (a full-screen app shell); only its fixed
     // descendants stay put while its content scrolls.
     if (options.skipFixed && el !== element && (s.position === 'fixed' || glassCarriers.has(el))) return false;
@@ -1504,7 +1509,7 @@ export function readScene(
     } else own = null;
     let extent: Extent = moves ? null : false;
     const r = cornerRadii(s, box),
-      alpha = Number(s.opacity),
+      alpha = bare ? 1 : Number(s.opacity),
       shadows = parseShadows(s.boxShadow),
       filter = s.filter && s.filter !== 'none' && !/url\(/.test(s.filter) ? s.filter : '';
     if (alpha !== 1)
@@ -1696,6 +1701,8 @@ export function raster(
   scale: number,
   list: DisplayList,
   pixelSize?: { width: number; height: number },
+  /** Layer canvases already in use by an enclosing raster (see `filteredLayer`). */
+  depth = 0,
 ) {
   const width = pixelSize?.width ?? Math.max(1, Math.round(area.width * scale)),
     height = pixelSize?.height ?? Math.max(1, Math.round(area.height * scale));
@@ -1723,7 +1730,8 @@ export function raster(
     left = area.x,
     right = area.x + area.width;
   const run = (items: Op[]) => {
-    for (const op of items) {
+    for (let i = 0; i < items.length; i++) {
+      const op = items[i];
       if (skipping) {
         if (op.kind === 'layer') skipping++;
         else if (op.kind === 'unlayer') skipping--;
@@ -1748,8 +1756,17 @@ export function raster(
           skipping = 1;
           continue;
         }
+        if (op.filter && !op.mask && !canvasFilters()) {
+          const done = filteredLayer(op, items, i, m, list, depth + layers.length);
+          if (done) {
+            // Drawn on `ctx` under the parent's clips and opacity, as a composited layer is.
+            ctx.drawImage(done.canvas, 0, 0, done.canvas.width, done.canvas.height, op.rect.x, op.rect.y, op.rect.width, op.rect.height);
+            i = done.end;
+            continue;
+          }
+        }
         const region = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 };
-        const canvas = layerCanvas(width, height, layers.length);
+        const canvas = layerCanvas(width, height, depth + layers.length);
         const layer = canvas.getContext('2d') as PaintContext;
         layer.setTransform(1, 0, 0, 1, 0, 0);
         layer.clearRect(region.x, region.y, region.width, region.height);
@@ -1802,6 +1819,64 @@ function filterReach(filter: string) {
   }
   return reach;
 }
+/**
+ * The resolution (pixels per CSS px) a filter's result is worked out at, from the drawing `scale`.
+ * A blur hides detail finer than a fraction of its radius, so a wide one is done on a small image
+ * and scaled up: about 4 pixels per standard deviation, between 1/16 and 1 per CSS px. A 500 px
+ * glow blurred 180 px is then a 100 px square instead of most of a tile; where the blur runs on
+ * read-back pixels (WebKit), that was 20–60 ms per tile in desktop Safari.
+ */
+function filterResolution(filter: string, scale: number) {
+  let blur = 0;
+  for (const [, px] of filter.matchAll(/blur\((-?[\d.]+)px\)/g)) blur += Math.abs(+px);
+  return blur < 2 ? scale : Math.min(scale, 1, Math.max(1 / 16, 4 / blur));
+}
+
+type LayerOp = Extract<Op, { kind: 'layer' }>;
+type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
+/**
+ * Filtered layers, worked out once and kept, where the canvas has no `filter` (WebKit). Composited
+ * per tile, each tile and sheet meeting a filtered element read its pixels back and blurred them
+ * on the CPU: a decorative glow spread over a dozen tiles of a navbar's ring cost 20–60 ms a tile
+ * in desktop Safari, enough to drop frames while scrolling. Kept per op (a display list's ops last
+ * as long as its content version) and resolution. A layer over a live source, or larger than
+ * `KEPT_LAYER_PIXELS` at its resolution, is still filtered per tile.
+ */
+const filteredLayers = new WeakMap<LayerOp, { end: number; kept: Map<number, AnyCanvas> } | null>();
+const KEPT_LAYER_PIXELS = 2e6;
+function filteredLayer(op: LayerOp, items: Op[], start: number, m: DOMMatrix, list: DisplayList, depth: number) {
+  let known = filteredLayers.get(op);
+  if (known === null) return;
+  const res = filterResolution(op.filter, Math.hypot(m.a, m.b) || 1),
+    { rect } = op;
+  const width = Math.max(1, Math.ceil(rect.width * res)),
+    height = Math.max(1, Math.ceil(rect.height * res));
+  if (!known) {
+    let end = start + 1;
+    for (let open = 1; end < items.length; end++) {
+      const kind = items[end].kind;
+      if (kind === 'layer') open++;
+      else if (kind === 'unlayer' && !--open) break;
+    }
+    if (end >= items.length || [...list.liveBoxes.values()].some((box) => intersects(box, rect))) {
+      filteredLayers.set(op, null);
+      return;
+    }
+    filteredLayers.set(op, (known = { end, kept: new Map() }));
+  }
+  let canvas = known.kept.get(res);
+  if (!canvas) {
+    if (width * height > KEPT_LAYER_PIXELS) return;
+    // The element and everything in it, alone, at the layer's resolution, then filtered as one image.
+    const plain = layerCanvas(width, height, depth);
+    raster(plain, rect, res, { ...list, ops: items.slice(start + 1, known.end) }, { width, height }, depth + 1);
+    canvas = newCanvas(width, height);
+    (canvas.getContext('2d') as PaintContext).drawImage(applyFilter(plain, op.filter, width / rect.width, { x: 0, y: 0, width, height }), 0, 0);
+    known.kept.set(res, canvas);
+  }
+  return { canvas, end: known.end };
+}
+
 /** Canvases for filter layers, one per nesting depth, reused across rasters. */
 const layerPool: (HTMLCanvasElement | OffscreenCanvas)[] = [];
 function layerCanvas(width: number, height: number, depth: number) {
@@ -1855,7 +1930,11 @@ function composite(
   else if (canvasFilters()) {
     ctx.filter = filter.replace(/(-?[\d.]+)px/g, (_, n) => `${+n * scale}px`);
     ctx.drawImage(layer, r.x, r.y, r.width, r.height, r.x, r.y, r.width, r.height);
-  } else ctx.drawImage(applyFilter(layer, filter, scale, r), 0, 0, r.width, r.height, r.x, r.y, r.width, r.height);
+  } else {
+    // A wide blur is worked out on a smaller copy of the region and scaled back up.
+    const work = applyFilter(layer, filter, scale, r, filterResolution(filter, scale) / scale);
+    ctx.drawImage(work, 0, 0, work.width, work.height, r.x, r.y, r.width, r.height);
+  }
   ctx.restore();
 }
 
@@ -2018,15 +2097,22 @@ function gaussian(image: ImageData, sigma: number) {
     data[i + 2] = px[i + 2] * inverse;
   }
 }
-/** A region of the layer, with its CSS `filter` functions applied in order, for canvases without `filter`. Returned at the work canvas's origin. */
-function applyFilter(layer: HTMLCanvasElement | OffscreenCanvas, filter: string, scale: number, r: Rect) {
+/**
+ * A region of the layer, with its CSS `filter` functions applied in order, for canvases without
+ * `filter`. Returned as the whole work canvas: the region at `shrink` times its size (a wide blur
+ * needs fewer pixels), for the caller to draw back over the region.
+ */
+function applyFilter(layer: AnyCanvas, filter: string, scale: number, r: Rect, shrink = 1) {
   // Only the element's region: reading pixels back is costly (from a GPU canvas especially).
-  const { width, height } = r;
+  const width = Math.max(1, Math.ceil(r.width * shrink)),
+    height = Math.max(1, Math.ceil(r.height * shrink));
   const work = layerCanvas(width, height, 32);
   const wctx = work.getContext('2d') as PaintContext;
   wctx.setTransform(1, 0, 0, 1, 0, 0);
   wctx.clearRect(0, 0, width, height);
-  wctx.drawImage(layer, r.x, r.y, width, height, 0, 0, width, height);
+  wctx.imageSmoothingQuality = shrink < 1 ? 'high' : 'low';
+  wctx.drawImage(layer, r.x, r.y, r.width, r.height, 0, 0, width, height);
+  scale *= width / r.width;
   let image = wctx.getImageData(0, 0, width, height);
   let pending: Matrix | undefined;
   const flush = () => {

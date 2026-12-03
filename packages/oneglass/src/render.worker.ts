@@ -23,6 +23,15 @@ self.onmessage = ({ data }: MessageEvent<Message>) => {
       }
       const frame = surface.transferToImageBitmap();
       self.postMessage({ kind: 'frame', frame }, { transfer: [frame] });
+      if (data.job.tone) {
+        const id = data.job.id;
+        const send = (luminance: number | undefined) => self.postMessage({ kind: 'tone', id, luminance });
+        try {
+          optics.tone(data.job, send);
+        } catch {
+          send(undefined);
+        }
+      }
     }
   } catch {
     self.postMessage({ kind: 'failed' });

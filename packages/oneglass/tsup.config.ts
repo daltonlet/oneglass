@@ -2,6 +2,7 @@ import { copyFile, writeFile } from 'node:fs/promises';
 import { defineConfig, type Options } from 'tsup';
 import type { Plugin } from 'esbuild';
 import { fallbackCss } from './src/fallback-css';
+import pkg from './package.json' with { type: 'json' };
 
 /**
  * The source spawns its workers as `new Worker(new URL('./render.worker.ts', import.meta.url))`,
@@ -39,6 +40,8 @@ const common: Options = {
   sourcemap: true,
   treeshake: true,
   splitting: false,
+  // The debug panel and its report name the version.
+  define: { __ONEGLASS_VERSION__: JSON.stringify(pkg.version) },
 };
 
 export default defineConfig([
