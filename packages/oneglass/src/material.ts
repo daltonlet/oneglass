@@ -11,14 +11,24 @@ export interface GlassMaterial {
   // ---- Starting point ----
 
   /**
-   * A named starting material from `presets`; every other field here overrides its values.
+   * A named starting material from `presets`; every other field here overrides its values. A
+   * material with no fields at all is `regular`.
    *
-   * `liquid` (iOS glass; turns into `liquidDark` where the page's `color-scheme` is dark) ·
-   * `liquidDark` · `clear` · `magnifier` · `aaveSwitch` · `aaveDome` · `studio` · `frosted` ·
-   * `smoked` · `bubble` · `crystal`.
-   * @example { preset: 'liquid', blur: 6 }
+   * Apple's glasses: `regular` (frosted, for anything with content on it) · `clear` (for glass
+   * over pictures and video) · `field` (the glass of buttons and text fields). Each turns dark
+   * with the page's `color-scheme`.
+   *
+   * OneGlass's own: `liquid` (refraction you can see, light frost) · `magnifier` · `aaveSwitch` ·
+   * `aaveDome` · `studio` · `frosted` · `smoked` · `bubble` · `crystal`.
+   * @example { preset: 'regular', tint: '#0a84ff' }
    */
   preset?: PresetName;
+  /**
+   * Apple's name for the two system glasses, as SwiftUI's `glassEffect(.regular)`: the same as
+   * `preset: 'regular'` or `preset: 'clear'`. `preset` wins when both are set.
+   * @example { variant: 'clear' }
+   */
+  variant?: 'regular' | 'clear';
   /**
    * Which variant of a preset with light and dark versions to use. `auto` follows the element's
    * CSS `color-scheme` (and the system setting where the page allows both), so `liquid` becomes
@@ -129,10 +139,14 @@ export interface GlassMaterial {
   saturation?: number;
   /**
    * How far to mix toward `tintColor` after the tone curve. `0` is untinted, `1` is solid color.
+   *
+   * A CSS color instead tints the glass that color at the preset's own strength (as SwiftUI's
+   * `.tint(_:)`): 0.86 for `regular`, 0.7 for `clear`, 0.5 otherwise.
    * @default 0.08
    * @range 0–1
+   * @example { variant: 'regular', tint: 'rgb(0 136 255)' }
    */
-  tint?: number;
+  tint?: number | string;
   /**
    * Color to tint toward. Any CSS color.
    * @default '#ffffff'
@@ -166,6 +180,14 @@ export interface GlassMaterial {
    */
   specularPower?: number;
   /**
+   * How far the gleam wraps round from the rim facing the light onto the sides beside it. `0` lights
+   * the rim by how squarely it faces the light; `1` lights both sides beside a corner the light
+   * faces fully, fading only past them (iOS's rim, lit from the upper left).
+   * @default 0
+   * @range 0–1
+   */
+  lightWrap?: number;
+  /**
    * Gleam on the rim opposite the light, as a share of `specular`.
    * @default 0.5
    * @range 0–1.5
@@ -196,9 +218,10 @@ export interface GlassMaterial {
    */
   glowSpread?: number;
   /**
-   * Opacity of a thin white line just inside the edge.
+   * Opacity of a thin line just inside the edge: white when positive, black when negative (a
+   * hairline that keeps light glass from melting into a light page).
    * @default 0
-   * @range 0–1
+   * @range -1–1
    */
   rimLine?: number;
   /**
@@ -225,6 +248,15 @@ export interface GlassMaterial {
    * @range 0–1
    */
   adaptive?: number;
+
+  // ---- State ----
+
+  /**
+   * Show the preset's pressed state (`regular` and `clear` brighten their veil, as iOS glass does
+   * under a finger). `interactive` lenses set it while held; changes spring like any other.
+   * @default false
+   */
+  pressed?: boolean;
 
   // ---- Debugging ----
 
@@ -279,19 +311,23 @@ export const parameters: ParameterSpec[] = [
   spec('specular', 'Specular', 'Light', 0.35, [0, 2, 0.005], [0, 8]),
   spec('specularWidth', 'Spec. width', 'Light', 1.2, [0.2, 12, 0.1], [0.05, 64], 'px'),
   spec('specularPower', 'Spec. power', 'Light', 3, [0.5, 12, 0.1], [0.1, 32]),
+  spec('lightWrap', 'Light wrap', 'Light', 0, [0, 1, 0.01], [0, 1]),
   spec('glint', 'Glint', 'Light', 0.5, [0, 1.5, 0.01], [0, 4]),
   spec('sheen', 'Sheen', 'Light', 0.06, [0, 0.6, 0.005], [0, 1]),
   spec('sheenDepth', 'Sheen depth', 'Light', 6, [0.5, 40, 0.5], [0.1, 256], 'px'),
   spec('glow', 'Glow', 'Light', 0, [0, 1, 0.01], [0, 4]),
   spec('glowSpread', 'Glow spread', 'Light', 0.5, [0.05, 1, 0.01], [0.01, 1]),
-  spec('rimLine', 'Rim line', 'Light', 0, [0, 1, 0.01], [0, 1]),
+  spec('rimLine', 'Rim line', 'Light', 0, [-1, 1, 0.01], [-1, 1]),
   spec('rimLineWidth', 'Rim width', 'Light', 1, [0.25, 6, 0.05], [0.05, 32], 'px'),
   spec('innerShadow', 'Inner shadow', 'Light', 0, [0, 1, 0.01], [0, 1]),
   spec('innerShadowWidth', 'Shadow width', 'Light', 8, [1, 48, 0.5], [0.5, 256], 'px'),
   spec('adaptive', 'Adaptive', 'Light', 0, [0, 1, 0.01], [0, 1]),
 ];
 
-type Numeric = Exclude<keyof GlassMaterial, 'inspection' | 'tintColor' | 'preset' | 'scheme'>;
+type Numeric = Exclude<
+  keyof GlassMaterial,
+  'inspection' | 'tintColor' | 'preset' | 'scheme' | 'variant' | 'pressed'
+>;
 export type ResolvedMaterial = { [K in Numeric]: number } & {
   inspection: boolean;
   tintColor: string;
@@ -336,12 +372,13 @@ const hex = (rgb: [number, number, number]) =>
   '#' + rgb.map((c) => Math.round(Math.max(0, Math.min(1, c)) * 255).toString(16).padStart(2, '0')).join('');
 /**
  * Interpolate two materials: numbers linearly, the tint color in RGB, `inspection` from the
- * nearer end. A control can morph from its resting material to its held one as it lifts.
+ * nearer end. A control can morph from its resting material to its held one as it lifts. Presets
+ * expand to their light values, with the rims of `regular` and `clear` at their 40 px sizes (the
+ * element's size isn't known here).
  */
 export function mixMaterial(from: GlassMaterial, to: GlassMaterial, t: number): GlassMaterial {
-  // Presets expand to their values (light variants); unset radius stays unset at both ends.
-  from = { ...presetFor(from, false)?.material, ...from, preset: undefined };
-  to = { ...presetFor(to, false)?.material, ...to, preset: undefined };
+  from = expanded(from);
+  to = expanded(to);
   const out: GlassMaterial = {};
   for (const p of parameters) {
     if (p.key === 'radius' && from.radius === undefined && to.radius === undefined) continue;
@@ -416,17 +453,34 @@ export interface GlassPreset {
   /** What the preset looks like and where it comes from. */
   description: string;
   /** Parameters that differ from the defaults. Presets leave `radius` to the element. */
-  material: Omit<GlassMaterial, 'radius' | 'preset' | 'scheme'>;
+  material: PresetMaterial;
   /** The preset to use instead where the color scheme is dark (`scheme: 'auto'` or `'dark'`). */
   dark?: PresetName;
   /** The preset to use instead when `scheme: 'light'` pins a light look. */
   light?: PresetName;
+  /**
+   * A rim sized to the glass, as Apple's: the bevel is `bevel` of the glass's shorter side (at most
+   * `maxBevel` px), and refraction and color fringe are multiples of it. Fills only what the
+   * material leaves unset; `material` holds the values for glass 40 px tall.
+   */
+  scale?: { bevel: number; maxBevel: number; refraction: number; dispersion: number };
+  /** How strongly a color given as `tint` tints this glass. @default 0.5 */
+  tintStrength?: number;
+  /** What changes while `pressed` is set. */
+  pressed?: PresetMaterial;
 }
+type PresetMaterial = Omit<GlassMaterial, 'radius' | 'preset' | 'scheme' | 'variant' | 'pressed'>;
+
 /** The name of a preset in `presets`. */
 export type PresetName =
+  | 'regular'
+  | 'regularDark'
+  | 'clear'
+  | 'clearDark'
+  | 'field'
+  | 'fieldDark'
   | 'liquid'
   | 'liquidDark'
-  | 'clear'
   | 'magnifier'
   | 'aaveSwitch'
   | 'aaveDome'
@@ -435,16 +489,45 @@ export type PresetName =
   | 'smoked'
   | 'bubble'
   | 'crystal';
+
+/*
+ * Apple's glasses, after Kelvin Zhang's Glisse, which measured iOS 26.1's: a rim bent through a
+ * bezel 0.3 of the glass's shorter side wide (at most 36 px) and reaching twice that far in, red
+ * bending 12% further than blue; a 1.22 px gleam lit from the upper left and, as its reflection,
+ * the lower right, over a 0.5 px hairline; then a veil of white (or dark gray) over the frost.
+ */
+const appleScale = { bevel: 0.3, maxBevel: 36, refraction: -2, dispersion: 0.12 };
+// prettier-ignore
+const appleRim = {
+  bevel: 12, refraction: -24, curvature: 3, dispersion: 1.4,
+  lightAngle: -45, specular: 0.3, specularWidth: 1.22, specularPower: 1.5, lightWrap: 1, glint: 1,
+  sheen: 0, rimLine: -0.08, rimLineWidth: 0.5,
+};
+const appleRimDark = { ...appleRim, specular: 0.13, rimLine: 0.08 };
+/*
+ * The glass of Apple's controls (buttons, fields, steppers, segmented tracks), as Glisse measured
+ * macOS's: lit along its top and bottom only, a 1.22 px line with a soft glow inside it, its sides
+ * shaded from outside instead (a CSS shadow, in `oneglass/controls.css`).
+ */
+// prettier-ignore
+const fieldRim = {
+  bevel: 12, refraction: -24, curvature: 3, dispersion: 1.4,
+  lightAngle: 0, specular: 0.5, specularWidth: 1.22, specularPower: 3, lightWrap: 0, glint: 1,
+  sheen: 0.155, sheenDepth: 7, rimLine: 0,
+};
+
 /**
  * Named glass types. Pass a name as a lens's `preset`, or spread one into a material and override
- * freely: `attachLens(el, { ...presets.liquid.material, radius: 999 })`. Displacements are tuned
- * for controls 40–70 CSS px tall; scale `refraction` and `bevel` up for larger glass.
+ * freely: `attachLens(el, { ...presets.liquid.material, radius: 999 })`. OneGlass's own presets
+ * are tuned for controls 40–70 CSS px tall; scale `refraction` and `bevel` up for larger glass.
+ * Apple's (`regular`, `clear`) size their rim to the glass by themselves.
  *
  * | Name | Look |
  * | --- | --- |
- * | `liquid` | iOS regular glass: rolled rim, heavy frost, milky. Turns dark with the page's color scheme. |
- * | `liquidDark` | iOS regular glass, dark. |
- * | `clear` | Untinted, unfrosted, light inward rim. |
+ * | `regular` | Apple's regular glass: heavy frost under a white veil, a bent rim, a fine gleam. Turns dark with the page. |
+ * | `clear` | Apple's clear glass, for over pictures and video: barely frosted, a faint veil, the same rim. Turns dark with the page. |
+ * | `field` | The glass of Apple's controls (buttons, fields): a lighter veil, lit along its top and bottom. Turns dark with the page. |
+ * | `liquid` | Refraction you can see: rolled rim, light frost, milky tone. Turns dark with the page. |
  * | `magnifier` | 1.107× magnification, wide rim that hugs the edge. |
  * | `aaveSwitch` | A strong fold in a thin rim, corner glow. |
  * | `aaveDome` | A gentle dome with a bright border. |
@@ -455,6 +538,87 @@ export type PresetName =
  * | `crystal` | Thick cut crystal: deep fold, wide dispersion, corner glow. |
  */
 export const presets = {
+  /** Regular: Apple's regular glass, measured from iOS 26.1 by Glisse: σ16 frost, saturation 1.5, a 60% white veil, and a rim sized to the glass. Becomes `regularDark` where the color scheme is dark. */
+  regular: {
+    label: 'Regular',
+    dark: 'regularDark',
+    description:
+      "Apple's regular glass, measured from iOS 26.1 by Glisse: σ16 frost, saturation 1.5, a 60% white veil, a rim sized to the glass and a fine gleam from the upper left. For anything with content on it. Becomes Regular · dark where the page's color-scheme is dark.",
+    scale: appleScale,
+    tintStrength: 0.86,
+    // prettier-ignore
+    material: {
+      ...appleRim, blur: 16, lift: 0, gain: 1, curve: 0, saturation: 1.5, tint: 0.6, tintColor: '#ffffff',
+    },
+    pressed: { tint: 0.85, tintColor: 'rgb(236 236 240)' },
+  },
+  /** Regular · dark: Apple's regular glass on a dark page: a 62% dark gray veil, a dimmer gleam over a light hairline. */
+  regularDark: {
+    label: 'Regular · dark',
+    light: 'regular',
+    description: "Apple's regular glass on a dark page: a 62% dark gray veil, a dimmer gleam over a light hairline.",
+    scale: appleScale,
+    tintStrength: 0.86,
+    // prettier-ignore
+    material: {
+      ...appleRimDark, blur: 16, lift: 0, gain: 1, curve: 0, saturation: 1.5, tint: 0.62, tintColor: '#282828',
+    },
+    pressed: { tint: 0.62, tintColor: 'rgb(70 70 70)' },
+  },
+  /** Clear: Apple's clear glass, for over pictures and video: σ0.5 frost, saturation 1.5, a 14% white veil, the regular rim. Becomes `clearDark` where the color scheme is dark. */
+  clear: {
+    label: 'Clear',
+    dark: 'clearDark',
+    description:
+      "Apple's clear glass, for over pictures and video: barely frosted (σ0.5), saturation 1.5, a 14% white veil and the regular glass's rim. Put bold content on it. Becomes Clear · dark where the page's color-scheme is dark.",
+    scale: appleScale,
+    tintStrength: 0.7,
+    // prettier-ignore
+    material: {
+      ...appleRim, blur: 0.5, lift: 0, gain: 1, curve: 0, saturation: 1.5, tint: 0.14, tintColor: '#ffffff',
+    },
+    pressed: { tint: 0.28 },
+  },
+  /** Clear · dark: Apple's clear glass on a dark page: a 12% veil, a dimmer gleam. */
+  clearDark: {
+    label: 'Clear · dark',
+    light: 'clear',
+    description: "Apple's clear glass on a dark page: a 12% veil, a dimmer gleam over a light hairline.",
+    scale: appleScale,
+    tintStrength: 0.7,
+    // prettier-ignore
+    material: {
+      ...appleRimDark, blur: 0.5, lift: 0, gain: 1, curve: 0, saturation: 1.5, tint: 0.12, tintColor: '#ffffff',
+    },
+    pressed: { tint: 0.24 },
+  },
+  /** Field: the glass of Apple's controls (buttons, text fields, steppers): a lighter 50% veil, saturation 1.95, σ3 frost, lit along its top and bottom. Becomes `fieldDark` where the color scheme is dark. */
+  field: {
+    label: 'Field',
+    dark: 'fieldDark',
+    description:
+      "The glass of Apple's controls, as Glisse measured it: buttons, text fields, steppers and segmented tracks. A 50% white veil, saturation 1.95, light σ3 frost and a rim lit along its top and bottom. Becomes Field · dark where the page's color-scheme is dark.",
+    scale: appleScale,
+    tintStrength: 0.86,
+    // prettier-ignore
+    material: {
+      ...fieldRim, blur: 3, lift: 0, gain: 1, curve: 0, saturation: 1.95, tint: 0.5, tintColor: 'rgb(252 252 252)',
+    },
+    pressed: { tint: 0.8, tintColor: 'rgb(236 236 240)' },
+  },
+  /** Field · dark: Apple's control glass on a dark page: a 35% gray veil, saturation 1.7, gain 1.1. */
+  fieldDark: {
+    label: 'Field · dark',
+    light: 'field',
+    description: "Apple's control glass on a dark page: a 35% gray veil, saturation 1.7, brightened 1.1×, a dimmer rim.",
+    scale: appleScale,
+    tintStrength: 0.86,
+    // prettier-ignore
+    material: {
+      ...fieldRim, specular: 0.27, sheen: 0.085, blur: 3, lift: 0, gain: 1.1, curve: 0, saturation: 1.7, tint: 0.35, tintColor: 'rgb(110 110 110)',
+    },
+    pressed: { tint: 0.4, tintColor: 'rgb(150 150 150)' },
+  },
   /** Liquid: Rida's fit of iOS regular glass (inward rolled rim, milky tone: black → 151, white → 253) with a stronger rim and color fringe and light frost (σ1.5 to his σ10), so the refraction beneath reads. Becomes `liquidDark` where the color scheme is dark. */
   liquid: {
     label: 'Liquid',
@@ -478,16 +642,6 @@ export const presets = {
       lift: 0.157, gain: 0.85, curve: 0.34, saturation: 1.2, tint: 0,
       lightAngle: 0, specular: 0.17, specularWidth: 1.2, specularPower: 3, glint: 1,
       sheen: 0.055, sheenDepth: 5.5, innerShadow: 0.02, innerShadowWidth: 10,
-    },
-  },
-  /** Clear: Rida's clear scroll-track glass: untinted and unfrosted, with a light inward rim and 0.22 aberration. */
-  clear: {
-    label: 'Clear',
-    description: "Rida's clear scroll-track glass: untinted and unfrosted, with a light inward rim and 0.22 aberration.",
-    material: {
-      refraction: -9, bevel: 15, curvature: 2.5, dispersion: 2, blur: 0,
-      lift: 0, gain: 1, curve: 0, saturation: 1, tint: 0,
-      lightAngle: 0, specular: 0.125, specularWidth: 1.2, specularPower: 3, glint: 1, sheen: 0.075, sheenDepth: 6,
     },
   },
   /** Magnifier: Rida's lifted tab lens: 1.107× magnification, a 36 px bevel that hugs the rim (falloff 8), 2.6 px fringe. */
@@ -586,31 +740,87 @@ export const presetNames = Object.keys(presets) as PresetName[];
 export const isPresetName = (name: string | null | undefined): name is PresetName =>
   name != null && Object.prototype.hasOwnProperty.call(presets, name);
 
+/**
+ * Presets in two families, for menus and docs: Apple's system glasses first, then OneGlass's own.
+ * Dark variants are left out (the light ones turn dark with the page).
+ */
+export const presetGroups: { name: 'apple' | 'oneglass'; label: string; presets: PresetName[] }[] = [
+  { name: 'apple', label: 'Apple', presets: ['regular', 'clear', 'field'] },
+  {
+    name: 'oneglass',
+    label: 'OneGlass',
+    presets: ['liquid', 'magnifier', 'aaveSwitch', 'aaveDome', 'studio', 'frosted', 'smoked', 'bubble', 'crystal'],
+  },
+];
+
 /** What a lens reads from its element to finish its material. */
 export interface MaterialContext {
   /** Whether the element's used color scheme is dark. */
   dark: boolean;
   /** The element's CSS border-radius in CSS px, for a material that leaves `radius` unset. */
   radius?: number;
+  /** The element's size in CSS px, for presets whose rim is sized to the glass (`regular`, `clear`). */
+  size?: { width: number; height: number };
   /** The user asked for reduced transparency: make the glass nearly opaque. */
   reduceTransparency?: boolean;
 }
+
+// A material with nothing set but perhaps its scheme: the default glass, `regular`.
+const bare = (material: GlassMaterial) =>
+  Object.entries(material).every(([key, value]) => value === undefined || key === 'scheme');
+
 /** The preset a material starts from, after its light or dark variant is chosen. */
 export function presetFor(material: GlassMaterial, dark: boolean): GlassPreset | undefined {
-  const name = material.preset;
+  const name = material.preset ?? material.variant ?? (bare(material) ? 'regular' : undefined);
   if (!isPresetName(name)) return undefined;
   const preset: GlassPreset = presets[name];
   const scheme = material.scheme ?? 'auto';
   const variant = scheme === 'light' ? preset.light : scheme === 'dark' || dark ? preset.dark : undefined;
   return variant ? presets[variant] : preset;
 }
+
+/** A material's own fields, with a color given as `tint` turned into a tint at the preset's strength. */
+function ownFields(material: GlassMaterial, preset: GlassPreset | undefined): GlassMaterial {
+  const { preset: _preset, scheme: _scheme, variant: _variant, pressed: _pressed, ...own } = material;
+  if (typeof own.tint === 'string') {
+    own.tintColor = own.tint;
+    own.tint = preset?.tintStrength ?? 0.5;
+  }
+  return own;
+}
+
+/** A preset's rim at an element's size, for the fields its material leaves unset. */
+function scaledRim(preset: GlassPreset | undefined, size: MaterialContext['size']): GlassMaterial {
+  const scale = preset?.scale;
+  const short = size ? Math.min(size.width, size.height) : 0;
+  if (!scale || !(short > 0)) return {};
+  const bevel = Math.min(scale.maxBevel, scale.bevel * short);
+  return { bevel, refraction: scale.refraction * bevel, dispersion: scale.dispersion * bevel };
+}
+
+/** A material with its preset (light variant, pressed state included) expanded under its own fields. */
+function expanded(material: GlassMaterial): GlassMaterial {
+  const preset = presetFor(material, false);
+  return {
+    ...preset?.material,
+    ...(material.pressed ? preset?.pressed : undefined),
+    ...ownFields(material, preset),
+  };
+}
+
 /**
- * Finish a material for an element: its preset (light or dark variant) under its own fields, the
- * element's border-radius when `radius` is unset, and reduced transparency when asked for.
+ * Finish a material for an element: its preset (light or dark variant, its rim sized to the
+ * element, its pressed state when `pressed`) under its own fields, the element's border-radius
+ * when `radius` is unset, and reduced transparency when asked for.
  */
 export function resolveMaterial(material: GlassMaterial, context: MaterialContext): ResolvedMaterial {
-  const { preset: _preset, scheme: _scheme, ...own } = material;
-  const merged: GlassMaterial = { ...presetFor(material, context.dark)?.material, ...own };
+  const preset = presetFor(material, context.dark);
+  const merged: GlassMaterial = {
+    ...preset?.material,
+    ...scaledRim(preset, context.size),
+    ...(material.pressed ? preset?.pressed : undefined),
+    ...ownFields(material, preset),
+  };
   if (merged.radius === undefined && context.radius !== undefined) merged.radius = context.radius;
   const out = normalize(merged);
   if (context.reduceTransparency && !out.inspection) {

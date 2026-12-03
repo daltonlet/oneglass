@@ -749,6 +749,24 @@ html:has(.sc[data-theme='dark']) {
 }
 
 /* ---- Presets ---- */
+.preset-groups {
+  display: grid;
+  gap: 28px;
+}
+.preset-group-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  margin: 0 4px 12px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.preset-group-title span {
+  color: var(--ink-3);
+  font-size: 14px;
+  font-weight: 400;
+}
 .preset-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
@@ -1014,6 +1032,31 @@ html:has(.sc[data-theme='dark']) {
 }
 .part .code pre {
   font-size: 12.5px;
+}
+.part-row {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.part-column {
+  position: relative;
+  display: grid;
+  gap: 14px;
+}
+.part-caption {
+  color: var(--ink-3);
+  font-size: 14px;
+}
+.press-card {
+  display: grid;
+  place-items: center;
+  width: 128px;
+  height: 84px;
+  border-radius: 24px;
+  font-weight: 600;
+  cursor: pointer;
 }
 .part-demo {
   position: relative;

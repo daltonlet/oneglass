@@ -25,6 +25,7 @@ export {
   parameters,
   presets,
   presetNames,
+  presetGroups,
   isPresetName,
   resolveMaterial,
   defaults as materialDefaults,
@@ -37,16 +38,37 @@ export { fallbackCss } from './fallback-css';
 export { createTabBar, tabIcons, type TabBarOptions, type TabBarUpdate, type TabItem } from './tab-bar';
 export {
   bindDrag,
+  bindPress,
   bindSlider,
   bindSwitch,
+  glassThumb,
   thumbHeld,
   thumbRest,
+  sliderThumbHeld,
   type DragOptions,
   type GlassDrag,
+  type GlassPress,
+  type MaterialTarget,
+  type PressOptions,
   type SwitchOptions,
   type ThumbOptions,
 } from './controls';
 export { bindMenu, type MenuOptions } from './menu';
+export {
+  bindSegmented,
+  segmentLift,
+  segmentThumbHeld,
+  type GlassSegmented,
+  type SegmentedOptions,
+} from './segmented';
+export {
+  bindInput,
+  bindStepper,
+  type GlassInput,
+  type GlassStepper,
+  type InputOptions,
+  type StepperOptions,
+} from './fields';
 export {
   anchorPopover,
   popoverOpen,
@@ -75,6 +97,7 @@ export {
   bounces,
   softLimit,
   switchLift,
+  controlLift,
   tabLift,
   scrollKeepalive,
   springEasing,
@@ -88,6 +111,7 @@ export {
 import { opticalReach, resolveMaterial } from './material';
 import { fallbackCss, installFallback, settleWhenLive } from './fallback-css';
 import { scrollKeepalive as holdScrollKeepalive, touchDisplayBoost as holdDisplayBoost } from './motion';
+import { bindPress, type PressOptions } from './controls';
 
 interface Stats {
   sceneReads: number;
@@ -191,6 +215,24 @@ export interface LensOptions {
   fixed?: boolean;
   /** Called when the element's color scheme changes, for content drawn to match it. */
   onScheme?: (dark: boolean) => void;
+  /**
+   * Answer a press as iOS 26 glass does (`bindPress`): grow, stretch toward a drag, light up under
+   * the pointer and show the material's pressed state. Released with the lens.
+   * @example scene.attachLens(button, { variant: 'regular' }, { interactive: true })
+   */
+  interactive?: boolean | Omit<PressOptions, 'lens'>;
+}
+
+/** A lens that answers presses, when its options ask for it; `dispose` lets go of both. */
+function pressable(lens: Lens, host: HTMLElement, options: LensOptions): Lens {
+  if (!options.interactive) return lens;
+  const press = bindPress(host, { ...(options.interactive === true ? {} : options.interactive), lens });
+  const dispose = lens.dispose;
+  lens.dispose = () => {
+    press.dispose();
+    dispose.call(lens);
+  };
+  return lens;
 }
 /**
  * The engine's progress on a lens, in its host's `data-glass` attribute: `pending` until the first
@@ -1192,7 +1234,7 @@ export function createGlassEngine({
           hosts.set(host, { kind: 'fixed', startup: fixed.startup });
           fixedChanged();
           lenses.set(host, fixed);
-          return fixed.handle;
+          return pressable(fixed.handle, host, lensOptions);
         }
         const backend = sharedBackend();
         const id = ++nextId,
@@ -1571,7 +1613,7 @@ export function createGlassEngine({
         frames.add(flow);
         warmMover();
         invalidate('lens');
-        return handle;
+        return pressable(handle, host, lensOptions);
       },
       dispose() {
         if (dead) return;

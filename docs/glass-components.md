@@ -83,7 +83,9 @@ The Aave port's slider thumb is a lens:
 
 ## Status in this library
 
-**Done**
+**Since the `apple-glass` branch** the switch and slider take their sizes, colors, lift and thumb looks from Kelvin Zhang's [Glisse](https://glisse.kelvinzhang.com) (iOS 26 measurements): a 62.1 × 26 switch with a 36.8 × 23.2 thumb growing ×1.386, `controlLift` (ζ0.89 r0.14), an overdamped thumb and color spring, a flip at half the travel; a 40 px slider with a 36 × 24 thumb growing ×1.667. Rida's numbers above stay as the reference they were. The segmented control, buttons, stepper, fields, checkbox, radio, progress and spinner are new, and `bindPress` gives any glass Apple's press. Their specs are in CLAUDE.md ("Control specs").
+
+**Done** (Rida's generation)
 - **[motion.ts](../packages/oneglass/src/motion.ts):**
   - `Spring`: Rida's model, integrated in closed form, with an optional clamp.
   - `liftMachine` with the `tabLift` and `switchLift` specs (peak wait and dwell).

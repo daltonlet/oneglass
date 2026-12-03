@@ -64,7 +64,12 @@ export function lensMaterial(
     return moving;
   });
   function resolve(): ResolvedMaterial {
-    return resolveMaterial(spec, { dark: style.dark, radius: style.radius, reduceTransparency: reduce() });
+    return resolveMaterial(spec, {
+      dark: style.dark,
+      radius: style.radius,
+      size: style.size,
+      reduceTransparency: reduce(),
+    });
   }
   /** Re-resolve; true when what is drawn changed. */
   function refresh(transition: MaterialTransition) {

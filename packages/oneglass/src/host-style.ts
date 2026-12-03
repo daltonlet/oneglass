@@ -58,8 +58,12 @@ export function onMediaChange(listener: () => void, signal: AbortSignal) {
 export interface HostStyle {
   radius: number;
   dark: boolean;
+  /** The element's layout size, for presets whose rim is sized to the glass. */
+  size: { width: number; height: number };
 }
 export function readHostStyle(host: HTMLElement): HostStyle {
-  const style = getComputedStyle(host);
-  return { radius: cssRadius(style, host.offsetWidth, host.offsetHeight), dark: usesDarkScheme(style) };
+  const style = getComputedStyle(host),
+    width = host.offsetWidth,
+    height = host.offsetHeight;
+  return { radius: cssRadius(style, width, height), dark: usesDarkScheme(style), size: { width, height } };
 }
