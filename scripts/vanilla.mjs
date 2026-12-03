@@ -17,14 +17,14 @@ http
           : route === '/lab.css'
             ? 'playground/lab.css'
             : route.slice(1);
-      if (!/^(playground|packages\/oneglass\/src)\/[\w./-]+$/.test(file) || file.includes('..')) {
+      if (!/^(playground|packages\/oneglass\/(src|dist))\/[\w./-]+$/.test(file) || file.includes('..')) {
         res.writeHead(404).end();
         return;
       }
       if (!path.extname(file)) file += '.ts';
       const source = await readFile(path.join(root, file), 'utf8'),
         ext = path.extname(file);
-      if (!['.ts', '.mjs', '.html', '.css'].includes(ext)) {
+      if (!['.ts', '.mjs', '.js', '.html', '.css'].includes(ext)) {
         res.writeHead(404).end();
         return;
       }
@@ -39,7 +39,7 @@ http
       res
         .writeHead(200, {
           'Content-Type':
-            ext === '.ts' || ext === '.mjs' ? 'text/javascript' : ext === '.css' ? 'text/css' : 'text/html',
+            ext === '.ts' || ext === '.mjs' || ext === '.js' ? 'text/javascript' : ext === '.css' ? 'text/css' : 'text/html',
           'Cache-Control': 'no-store',
         })
         .end(body);

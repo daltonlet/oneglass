@@ -1,5 +1,5 @@
 import { frameMeter, type FrameClock, type FrameReport } from './frame-meter';
-import { makeOptics } from './optics';
+import { makeOptics, type ComposeLayer } from './optics';
 import { expand, type LayerState, type ResolvedMaterial, type Rect } from './types';
 
 /**
@@ -20,6 +20,76 @@ export interface Strip {
   pixelWidth: number;
   tilePixels: number;
 }
+/**
+ * A promoted layer as one view shows it (see `promotedLayers`): content that moves by itself, read
+ * once and cut into chunks, drawn over the tiles at its transform for this view.
+ */
+export interface LayerView {
+  /** Changes when the content is read again. */
+  id: number;
+  /** Maps scene coordinates when the content was read to scene coordinates now: a, b, c, d, e, f. */
+  matrix: [number, number, number, number, number, number];
+  /** Where the layer may show, in scene coordinates (its ancestors' overflow clip). */
+  clip: Rect;
+  alpha: number;
+  /** The chunk grid: where the content paints when read, and the chunks' size, in CSS pixels. */
+  extent: Rect;
+  size: number;
+}
+/**
+ * The chunks of `layer` that `window` (scene coordinates now) shows, as `[key, rect]` with `rect`
+ * in scene coordinates when the content was read.
+ */
+export function chunksFor(layer: Omit<LayerView, 'id' | 'alpha'>, window: Rect): [string, Rect][] {
+  const { clip, extent, size } = layer;
+  const x0 = Math.max(window.x, clip.x),
+    y0 = Math.max(window.y, clip.y),
+    x1 = Math.min(window.x + window.width, clip.x + clip.width),
+    y1 = Math.min(window.y + window.height, clip.y + clip.height);
+  if (x1 <= x0 || y1 <= y0) return [];
+  const [a, b, c, d, e, f] = layer.matrix;
+  const det = a * d - b * c;
+  if (!(Math.abs(det) > 1e-9)) return [];
+  // Back through the matrix, to where the content was read.
+  const xs: number[] = [],
+    ys: number[] = [];
+  for (const [x, y] of [
+    [x0, y0],
+    [x1, y0],
+    [x0, y1],
+    [x1, y1],
+  ]) {
+    const u = x - e,
+      v = y - f;
+    xs.push((d * u - c * v) / det);
+    ys.push((a * v - b * u) / det);
+  }
+  const left = Math.max(extent.x, Math.min(...xs)),
+    top = Math.max(extent.y, Math.min(...ys)),
+    right = Math.min(extent.x + extent.width, Math.max(...xs)),
+    bottom = Math.min(extent.y + extent.height, Math.max(...ys));
+  if (right <= left || bottom <= top) return [];
+  const out: [string, Rect][] = [];
+  const i0 = Math.floor((left - extent.x) / size),
+    i1 = Math.floor((right - extent.x - 0.001) / size),
+    j0 = Math.floor((top - extent.y) / size),
+    j1 = Math.floor((bottom - extent.y - 0.001) / size);
+  for (let j = j0; j <= j1; j++)
+    for (let i = i0; i <= i1; i++) {
+      const x = extent.x + i * size,
+        y = extent.y + j * size;
+      out.push([
+        `${i},${j}`,
+        {
+          x,
+          y,
+          width: Math.min(size, extent.x + extent.width - x),
+          height: Math.min(size, extent.y + extent.height - y),
+        },
+      ]);
+    }
+  return out;
+}
 export interface DocumentView {
   sequence: number;
   generation: number;
@@ -36,12 +106,16 @@ export interface DocumentView {
   layers?: LayerState;
   /** The page's display clock, sent while measuring frames. */
   clock?: FrameClock;
+  /** Promoted layers to draw over the tiles, in paint order. */
+  promoted?: LayerView[];
 }
 export interface DrawResult {
   sequence: number;
   drawn: boolean;
   /** Tile indices the view needed but the surface did not hold. */
   missing?: [number, number];
+  /** A promoted layer's chunk the view needed but the surface did not hold. */
+  missingChunk?: boolean;
   /** The y coordinate of the lens that was last presented. */
   shownY?: number;
   /** Worker milliseconds spent issuing the draw (CPU side; the GPU finishes later). */
@@ -51,6 +125,9 @@ export type DirectMessage =
   | { kind: 'open'; canvas: OffscreenCanvas }
   | { kind: 'strip'; strip: Strip }
   | { kind: 'tile'; generation: number; index: number; image: ImageBitmap }
+  | { kind: 'chunk'; layer: number; key: string; image: ImageBitmap }
+  /** Drop a promoted layer's chunks: the listed ones, or all of them. */
+  | { kind: 'drop'; layer: number; keys?: string[] }
   | { kind: 'glyphs'; image: ImageBitmap }
   | { kind: 'view'; view: DocumentView }
   | { kind: 'measure'; on: boolean };
@@ -88,6 +165,9 @@ export function documentSurface(
   };
   let shownY: number | undefined,
     tileRevision = 0;
+  // Promoted layers' chunks held, by layer; the composed backdrop is texture 1.
+  const held = new Map<number, Set<string>>();
+  const COMPOSED = 1;
 
   function draw(view: DocumentView): DrawResult {
     last.view = view;
@@ -104,11 +184,44 @@ export function documentSurface(
     const lens = { ...view.lens, y: view.lens.y + view.lead };
     const clip = { ...view.clip, y: view.clip.y + view.lead };
     const started = performance.now();
-    optics.draw({
-      id: 0,
+    const ring = { x: strip.x, y: 0, width: strip.width, height: strip.slots * strip.tile };
+    let sheet = ring,
+      id = 0,
       // Changes whenever a tile lands, so a cached bar layer is redrawn.
-      revision: tileRevision,
-      sheet: { x: strip.x, y: 0, width: strip.width, height: strip.slots * strip.tile },
+      revision = tileRevision;
+    // Promoted layers over the region the glass samples: compose the backdrop with them, aligned to
+    // the sheet's pixels so the copy is exact. A chunk not yet held keeps the last frame.
+    if (view.promoted?.length) {
+      const sx = strip.scale;
+      const left = strip.x + Math.floor((need.x - strip.x) * sx) / sx,
+        top = Math.floor(need.y * sx) / sx,
+        right = Math.min(strip.x + strip.width, strip.x + Math.ceil((need.x + need.width - strip.x) * sx) / sx),
+        bottom = Math.ceil((need.y + need.height) * sx) / sx;
+      const region = { x: Math.max(strip.x, left), y: top, width: right - Math.max(strip.x, left), height: bottom - top };
+      const layers: ComposeLayer[] = [];
+      for (const layer of view.promoted) {
+        const keys = chunksFor(layer, region);
+        if (!keys.length || layer.alpha <= 0) continue;
+        const have = held.get(layer.id);
+        for (const [key] of keys)
+          if (!have?.has(key)) return { sequence: view.sequence, drawn: false, missingChunk: true };
+        layers.push({
+          matrix: layer.matrix,
+          clip: layer.clip,
+          alpha: layer.alpha,
+          chunks: keys.map(([key, rect]) => ({ key: `${layer.id}:${key}`, rect })),
+        });
+      }
+      if (layers.length && optics.compose(COMPOSED, region, sx, { id: 0, sheet: ring }, layers)) {
+        sheet = region;
+        id = COMPOSED;
+        revision = -view.sequence;
+      }
+    }
+    optics.draw({
+      id,
+      revision,
+      sheet,
       lens,
       clip,
       scale: strip.scale,
@@ -147,6 +260,26 @@ export function documentSurface(
       return { stored: true, redraw: draw(view) };
     },
     draw,
+    /** Store a promoted layer's chunk; redraws the last view if it was waiting for one. */
+    chunk(layer: number, key: string, image: TexImageSource): DrawResult | undefined {
+      optics.chunk(`${layer}:${key}`, image);
+      let keys = held.get(layer);
+      if (!keys) held.set(layer, (keys = new Set()));
+      keys.add(key);
+      if (!last.view || last.drawn) return;
+      last.dirty = true;
+      return draw(last.view);
+    },
+    /** Drop a promoted layer's chunks: the listed ones, or all of them. */
+    drop(layer: number, keys?: string[]) {
+      const have = held.get(layer);
+      if (!have) return;
+      for (const key of keys ?? [...have]) {
+        optics.dropChunk(`${layer}:${key}`);
+        have.delete(key);
+      }
+      if (!have.size) held.delete(layer);
+    },
     /** Replace the glyph texture and redraw the last view with it. */
     glyphs(image: TexImageSource): DrawResult | undefined {
       optics.glyphs(image);

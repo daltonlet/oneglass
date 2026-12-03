@@ -1,14 +1,17 @@
 import { settleWhenLive } from './fallback-css';
 import { DocumentOutput, releasePixels, type TilePixels } from './document-output';
 import {
+  chunksFor,
   mod,
   sourceWindow,
   tileSpan,
   type DocumentView,
   type DrawResult,
+  type LayerView,
   type Strip,
 } from './document-surface';
-import { readScene, raster, type DisplayList } from './scene-reader';
+import type { PromotedLayer, SceneLayers } from './promoted';
+import { glassCarriers, readScene, raster, type DisplayList } from './scene-reader';
 import { scrollSampler } from './scroll-sampler';
 import { scrollAssist } from './scroll-assist';
 import { chromeElastic } from './scroll-elastic';
@@ -17,7 +20,14 @@ import { isPageRoot } from './scene-reader';
 import type { FrameReport } from './frame-meter';
 import { lensMaterial, type MaterialChangeOptions } from './lens-material';
 import { opticalReach, type GlassMaterial } from './material';
-import { intersects, type LayerState, type Rect, type SceneRoot, type SourceElement } from './types';
+import {
+  intersects,
+  type LayerState,
+  type LensStartup,
+  type Rect,
+  type SceneRoot,
+  type SourceElement,
+} from './types';
 
 interface Counters {
   sceneReads: number;
@@ -46,6 +56,9 @@ interface Counters {
   ringSlots: number;
   ringScale: number;
   maxTextureSize: number;
+  /** Promoted layers' chunks painted and sent to the renderer, and the main-thread time it took. */
+  layerChunks: number;
+  layerMs: number;
 }
 export interface FixedDocumentOptions {
   worker: boolean;
@@ -73,16 +86,47 @@ export interface FixedDocumentOptions {
 }
 
 const TILE = 128;
+// Promoted layers are painted in chunks this many CSS pixels square.
+const CHUNK = 512;
+// Chunks a fixed lens keeps per promoted layer before dropping those farthest from use.
+const MAX_CHUNKS = 48;
 const MAX_LEAD = 120;
 const STALE = -1;
 // Stale tiles away from the lens wait this long after the last damage before repainting.
 const DAMAGE_SETTLE_MS = 250;
 
 // A transformed or contained ancestor can make a fixed descendant move with the page.
-export function isViewportFixed(host: HTMLElement) {
-  if (getComputedStyle(host).position !== 'fixed') return false;
-  for (let parent = host.parentElement; parent; parent = parent.parentElement) {
-    const s = getComputedStyle(parent);
+/**
+ * What pins a lens host to the viewport: the host itself, or its nearest ancestor, when it is
+ * `position: fixed`, or `sticky` against the page (no scroll container between it and the
+ * document), with nothing above it that would make fixed positioning relative to an element (a
+ * transform, filter, perspective or containment). Undefined when the host moves with the page,
+ * and for glass nested inside other glass.
+ *
+ * Glass inside a fixed or sticky header (a glass pill in a navbar, as HeroUI's sticky Navbar
+ * renders it) stays put while the page scrolls, which is what fixed glass is for. Taken as
+ * flowing glass, it moved through the scene on every scroll frame, so its sheet was repainted
+ * (every photo beneath it included) and its glass redrawn on the main thread each frame: about
+ * 12 fps in desktop WebKit on a photo-heavy page.
+ */
+export function viewportCarrier(host: HTMLElement): HTMLElement | undefined {
+  let carrier: HTMLElement | undefined,
+    sticky = false;
+  for (let el: HTMLElement | null = host; el; el = el.parentElement) {
+    const s = getComputedStyle(el);
+    const root = el === document.body || el === document.documentElement;
+    if (!carrier) {
+      // Glass nested in other glass (a button in a glass navbar) stays flowing: each fixed lens
+      // runs its own scroll sampler, and a bar of small buttons would start one each.
+      if (el !== host && el.hasAttribute('data-glass-lens')) return undefined;
+      if (s.position === 'fixed' || s.position === 'sticky') {
+        carrier = el;
+        sticky = s.position === 'sticky';
+      }
+      // A scroll container below the carrier: the host scrolls inside it.
+      else if (el !== host && !root && /auto|scroll/.test(s.overflowX + s.overflowY)) return undefined;
+      continue;
+    }
     if (
       [s.transform, s.translate, s.rotate, s.scale, s.perspective, s.filter, s.backdropFilter].some(
         (value) => value && value !== 'none',
@@ -91,10 +135,14 @@ export function isViewportFixed(host: HTMLElement) {
       s.contentVisibility === 'auto' ||
       /transform|translate|rotate|scale|filter|perspective|contain/.test(s.willChange)
     )
-      return false;
+      return undefined;
+    // Sticky against an element instead of the page.
+    if (sticky && !root && !/visible|clip/.test(s.overflowY))
+      return undefined;
   }
-  return true;
+  return carrier;
 }
+export const isViewportFixed = (host: HTMLElement) => !!viewportCarrier(host);
 
 /**
  * Where a slow scroll is now, between whole-pixel reads. Each change of a rounded `scrollY`
@@ -162,8 +210,11 @@ export function fixedDocumentLens(
   reduce: () => boolean = () => false,
   /** Called when the host's color scheme changes. */
   onScheme?: (dark: boolean) => void,
+  /** The scene's promoted layers: left out of the tiles, drawn over them (see `promotedLayers`). */
+  promoted?: SceneLayers,
 ) {
   const events = new AbortController();
+  const startup: LensStartup = { attached: performance.now() };
   // The page, or the element whose content scrolls behind this lens.
   const source: ScrollSource = isPageRoot(root)
     ? pageScroll()
@@ -190,6 +241,13 @@ export function fixedDocumentLens(
   // the glass painted behind the frame's background, drawn but unseen.
   const isolation = host.style.isolation;
   host.style.isolation = 'isolate';
+  // A sticky header carrying the glass moves with it, not with the page: fixed glass leaves it out
+  // of the document it reads (as it does fixed elements), and re-measures the host while it can
+  // still move on screen (before it sticks).
+  const carrier = root instanceof Document || isPageRoot(root) ? viewportCarrier(host) : undefined;
+  const sticky = !!carrier && getComputedStyle(carrier).position === 'sticky';
+  if (carrier && carrier !== host) glassCarriers.add(carrier);
+  let hostAt = '';
   // A material transition steps here, and the lens redraws with each step.
   const look = lensMaterial(host, initial, reduce, onScheme, () => {
     if (!alive) return;
@@ -257,6 +315,25 @@ export function fixedDocumentLens(
   const current = new Map<number, number>();
   let pumpQueued = false,
     pumpTimer = 0;
+  // Promoted layers. Each holds the revision from which tiles leave it out (`since`) or, once it is
+  // demoted, put it back (`until`), the chunks sent to the renderer, and whether a view has shown
+  // it. A layer joins the views only once the tiles it covers leave it out and its chunks are there,
+  // and leaves once they hold it again, so the glass never shows it twice or not at all.
+  interface Held {
+    layer: PromotedLayer;
+    id: number;
+    since: number;
+    until?: number;
+    sent: Set<string>;
+    shown: boolean;
+  }
+  const held = new Map<Element, Held>();
+  let heldOrder: Held[] = [],
+    promotedKey = '';
+  // The revision each resident tile was painted at.
+  const paintedAt = new Map<number, number>();
+  const chunkPixels =
+    typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
   // Presentation
   let shown = false,
     shownY = NaN;
@@ -271,6 +348,7 @@ export function fixedDocumentLens(
     host,
     {
       ready(max) {
+        startup.ready ??= performance.now();
         maxTextureSize = max;
         strip = undefined; // A new renderer holds no tiles.
         geometryDirty = true;
@@ -307,7 +385,14 @@ export function fixedDocumentLens(
     shown = next;
     output.canvas.style.visibility = next ? 'visible' : 'hidden';
     host.setAttribute('data-glass', next ? 'live' : 'pending');
-    if (next) settleWhenLive(host);
+    if (next) {
+      if (startup.live === undefined) {
+        startup.live = performance.now();
+        // The supply held everything but the first frame's tiles and chunks back until now.
+        schedulePump();
+      }
+      settleWhenLive(host);
+    }
   }
   function presented(result: DrawResult) {
     if (!alive) return;
@@ -411,10 +496,17 @@ export function fixedDocumentLens(
     stats.ringScale = next.scale;
     stats.maxTextureSize = maxTextureSize;
     paintedTiles.clear();
+    paintedAt.clear();
     plannedScale = preferredScale();
     owners = new Array(next.slots);
     current.clear();
     output.configure(next);
+    // Chunks are painted at the strip's scale; a new renderer holds none.
+    for (const h of held.values()) {
+      output.drop(h.id);
+      h.sent.clear();
+      h.shown = false;
+    }
   }
 
   // The viewport as last measured. iOS resizes it as its toolbars show and hide, which moves a
@@ -423,6 +515,14 @@ export function fixedDocumentLens(
     growInsets = true;
   function sample() {
     if (!alive || document.hidden) return false;
+    if (sticky) {
+      const h = host.getBoundingClientRect(),
+        at = `${h.left},${h.top},${h.width},${h.height}`;
+      if (at !== hostAt) {
+        hostAt = at;
+        geometryDirty = true;
+      }
+    }
     const vv = window.visualViewport;
     const key = `${innerWidth},${innerHeight},${vv?.width},${vv?.height},${vv?.offsetLeft},${vv?.offsetTop},${vv?.scale}`;
     if (key !== viewportKey) {
@@ -554,8 +654,17 @@ export function fixedDocumentLens(
     const shownLead = Math.round((y + ahead + stretch) / unit) * unit - y;
     stats.lead = shownLead;
     const settling = lead !== previousLead || subpixel !== previousSubpixel || stretch !== previousStretch;
-    if (view && !moved && x === scrollX && shownLead === view.lead && !layersChanged) return settling;
+    const lensNow = { ...bounds, x: bounds.x + x, y: bounds.y + y };
+    const shownLayers = layerViews(
+      sourceWindow({ lens: lensNow, lead: shownLead, padding: padding() }),
+      now + (options.prediction ? options.latency : 0),
+    );
+    const shownKey = shownLayers ? shownLayers.map((l) => `${l.id}:${l.matrix.map((n) => n.toFixed(3))}`).join('|') : '';
+    const layersMoving = heldOrder.some((h) => h.shown && now - h.layer.samples[h.layer.samples.length - 1].t < 100);
+    if (view && !moved && x === scrollX && shownLead === view.lead && !layersChanged && shownKey === promotedKey)
+      return settling || layersMoving;
     layersChanged = false;
+    promotedKey = shownKey;
     scrollX = x;
     scrollY = y;
     const lens = { ...bounds, x: bounds.x + x, y: bounds.y + y };
@@ -570,6 +679,7 @@ export function fixedDocumentLens(
       outputScale: outputScale(),
       layers: layers || overflow ? { ...layers, inset: insets } : undefined,
       clock: options.measureFrames ? sampler.clock() : undefined,
+      promoted: shownLayers,
     };
     if (!lens.width || !lens.height) {
       setShown(false);
@@ -661,7 +771,7 @@ export function fixedDocumentLens(
       if (provided.read) stats.sceneReads++;
     } else {
       const started = performance.now();
-      list = readScene(root, area, sources, { skipFixed: true });
+      list = readScene(root, area, sources, { skipFixed: true, promoted: promoted?.skip });
       stats.readMs += performance.now() - started;
       stats.sceneReads++;
     }
@@ -674,7 +784,7 @@ export function fixedDocumentLens(
   /** A display list for one tile's area, for a tile that changed since the document was read. */
   function readTile(area: Rect) {
     const started = performance.now();
-    const tile = readScene(root, area, sources, { skipFixed: true });
+    const tile = readScene(root, area, sources, { skipFixed: true, promoted: promoted?.skip });
     stats.readMs += performance.now() - started;
     stats.sceneReads++;
     return tile;
@@ -687,16 +797,23 @@ export function fixedDocumentLens(
       height: s.tilePixels,
     });
     stats.textMeasurements += scene.measurements - before;
-    stats.rasterMs += performance.now() - started;
     stats.rasterizations++;
-    if (output.mode === 'main') return pixels;
-    if (pixels instanceof OffscreenCanvas) return pixels.transferToImageBitmap();
+    let image: TilePixels | undefined;
+    if (output.mode === 'main') image = pixels;
+    else if (pixels instanceof OffscreenCanvas) image = pixels.transferToImageBitmap();
+    // The handoff counts too: Chromium defers the drawing itself until it.
+    stats.rasterMs += performance.now() - started;
+    return image;
   }
   function pump() {
     const s = strip,
       v = view;
     if (!alive || document.hidden || !s || !v || !output.live || v.generation !== s.generation) return;
     const started = performance.now();
+    // Chunks of promoted layers under the lens come first: a tile there painted without a layer
+    // needs the layer's chunks to show it. The rest of the chunks wait for the tiles under the lens.
+    if (held.size) supplyChunks(s, v, started, true);
+    let chunked = !held.size;
     // While the page scrolls, prefetch gets a short slice and yields a frame between slices,
     // so a burst after a reversal or a viewport resize never competes with page frames.
     // Tiles under the lens always get the full slice.
@@ -710,16 +827,25 @@ export function fixedDocumentLens(
     const settling = started - damagedAt < DAMAGE_SETTLE_MS;
     let deferred = false;
     for (const index of order) {
+      const visible = index >= first && index <= last;
+      // `order` lists the tiles under the lens first. Past them: until the lens's first frame is
+      // presented, nothing else (prefetch and the chunks ahead are resumed by it); then the rest
+      // of the chunks, before the prefetch.
+      if (!visible && !chunked) {
+        if (startup.live === undefined) return;
+        if (supplyChunks(s, v, started, false)) return;
+        chunked = true;
+      }
       const slot = mod(index, s.slots);
       if (owners[slot] === index && current.get(index) === revision) continue;
       if (output.inflight >= 6) return; // Resumed by the next stored acknowledgement.
-      const visible = index >= first && index <= last;
       if (settling && !visible && owners[slot] === index && current.get(index) === STALE) {
         deferred = true;
         continue;
       }
       const spent = performance.now() - started;
-      if (spent > 6) return schedulePump();
+      // The first frame's tiles are painted together: the glass can't show until it has them all.
+      if (spent > 6 && !(visible && startup.live === undefined)) return schedulePump();
       if (moving && !visible && spent > 2) return schedulePump(8);
       const full = documentList(s);
       if (!full) return;
@@ -750,8 +876,10 @@ export function fixedDocumentLens(
       if (evicted !== undefined && evicted !== index) current.delete(evicted);
       owners[slot] = index;
       current.set(index, revision);
+      paintedAt.set(index, revision);
       const gen = s.generation;
       const image = rasterTile(s, index, scene);
+      startup.firstTile ??= performance.now();
       if (image) {
         stats.uploads++;
         stats.uploadBytes += s.pixelWidth * s.tilePixels * 4;
@@ -774,10 +902,155 @@ export function fixedDocumentLens(
         );
       }
     }
+    if (!chunked && startup.live !== undefined && supplyChunks(s, v, started, false)) return;
     if (deferred) schedulePump(DAMAGE_SETTLE_MS);
   }
 
-  /** Content changed inside `rect` (scene space) and nowhere else. */
+  // ----- Promoted layers -----
+  /** The layer's matrix at time `t`: its latest, moved on at its recent speed for up to `horizon` ms. */
+  function matrixAt(layer: PromotedLayer, t: number, horizon = 40): LayerView['matrix'] {
+    const samples = layer.samples,
+      last = samples[samples.length - 1],
+      prev = samples[samples.length - 2];
+    let { e, f } = last.m;
+    const ahead = t - last.t,
+      dt = prev ? last.t - prev.t : 0;
+    if (prev && ahead > 0 && ahead <= horizon && dt > 1 && dt < 50) {
+      e += ((last.m.e - prev.m.e) / dt) * ahead;
+      f += ((last.m.f - prev.m.f) / dt) * ahead;
+    }
+    return [last.m.a, last.m.b, last.m.c, last.m.d, e, f];
+  }
+  const layerView = (h: Held, t: number, horizon?: number): LayerView => ({
+    id: h.id,
+    matrix: matrixAt(h.layer, t, horizon),
+    clip: h.layer.clip,
+    alpha: h.layer.alpha,
+    extent: h.layer.extent,
+    size: CHUNK,
+  });
+  /** Whether every resident tile across `window` was painted at `from` or later. */
+  function tilesFrom(from: number, window: Rect) {
+    if (!strip) return false;
+    const [a, b] = tileSpan(strip, window.y, window.y + window.height);
+    for (let k = a; k <= b; k++)
+      if (owners[mod(k, strip.slots)] !== k || (paintedAt.get(k) ?? -Infinity) < from) return false;
+    return true;
+  }
+  /** The scene's layers changed: start following new ones, retire removed ones, repaint the tiles. */
+  function relayer() {
+    if (!promoted || !alive) return;
+    const now = new Set<Element>();
+    let skipChanged = false;
+    for (const layer of promoted.layers()) {
+      now.add(layer.element);
+      const h = held.get(layer.element);
+      if (!h || h.until !== undefined) {
+        if (h) output.drop(h.id);
+        held.set(layer.element, { layer, id: layer.id, since: revision + 1, sent: new Set(), shown: false });
+        skipChanged = true;
+      } else if (h.id !== layer.id) {
+        // Read again (layout or content changed): new chunks, same place in the tiles.
+        output.drop(h.id);
+        Object.assign(h, { layer, id: layer.id, sent: new Set() });
+      }
+    }
+    for (const [el, h] of held)
+      if (!now.has(el) && h.until === undefined) {
+        h.until = revision + 1;
+        skipChanged = true;
+      }
+    heldOrder = [...held.values()].sort((a, b) =>
+      a.layer.element.compareDocumentPosition(b.layer.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
+    );
+    // The tiles must be painted again with the new set left out.
+    if (skipChanged) invalidate();
+    else schedulePump();
+    sampler.wake();
+  }
+  /** The layers a view over `window` shows at time `t`, in paint order. */
+  function layerViews(window: Rect, t: number): LayerView[] | undefined {
+    if (!held.size || !strip) return;
+    const out: LayerView[] = [];
+    for (const h of [...heldOrder]) {
+      const v = layerView(h, t);
+      const keys = chunksFor(v, window);
+      if (h.until !== undefined) {
+        // Retiring: shown until the tiles hold it again.
+        if (tilesFrom(h.until, window) || !h.shown) {
+          output.drop(h.id);
+          held.delete(h.layer.element);
+          heldOrder = heldOrder.filter((other) => other !== h);
+          continue;
+        }
+      } else if (!h.shown) {
+        if (!tilesFrom(h.since, window) || keys.some(([key]) => !h.sent.has(key))) continue;
+        h.shown = true;
+      }
+      if (keys.length) out.push(v);
+    }
+    return out.length ? out : undefined;
+  }
+  /**
+   * Paint the chunks the lens needs now, then those it will need over the next 600 ms and within half
+   * a screen up or down (scrolling). Returns true when it ran out of time and rescheduled the pump.
+   */
+  /**
+   * Paint the chunks of held layers that the glass needs: with `urgentOnly`, those under the lens
+   * now (painted whatever the time); otherwise also those it will soon need, within the slice.
+   * True when it ran out of time and scheduled the rest.
+   */
+  function supplyChunks(s: Strip, v: DocumentView, started: number, urgentOnly: boolean) {
+    const window = sourceWindow(v),
+      now = performance.now();
+    const wide = { ...window, y: window.y - clip.height / 2, height: window.height + clip.height };
+    for (const h of heldOrder) {
+      if (h.until !== undefined) continue;
+      const current = layerView(h, now);
+      const urgent = chunksFor(current, window);
+      const wanted = urgentOnly
+        ? urgent
+        : [...urgent, ...chunksFor(layerView(h, now + 600, 600), window), ...chunksFor(current, wide)];
+      for (const [key, rect] of wanted) {
+        if (h.sent.has(key)) continue;
+        // Chunks the glass is waiting for are painted whatever the time; the rest wait their turn.
+        const waiting = urgent.some(([k]) => k === key);
+        if (!waiting && performance.now() - started > 6) {
+          schedulePump();
+          return true;
+        }
+        paintChunk(s, h, key, rect);
+      }
+      // Too many held: drop those farthest from use.
+      if (!urgentOnly && h.sent.size > MAX_CHUNKS) {
+        const keep = new Set(wanted.map(([k]) => k));
+        const drop = [...h.sent].filter((k) => !keep.has(k)).slice(0, h.sent.size - MAX_CHUNKS);
+        for (const k of drop) h.sent.delete(k);
+        if (drop.length) output.drop(h.id, drop);
+      }
+    }
+    return false;
+  }
+  function paintChunk(s: Strip, h: Held, key: string, rect: Rect) {
+    const started = performance.now();
+    const width = Math.max(1, Math.round(rect.width * s.scale)),
+      height = Math.max(1, Math.round(rect.height * s.scale));
+    raster(chunkPixels, rect, s.scale, h.layer.list, { width, height });
+    h.sent.add(key);
+    const id = h.id;
+    if (output.mode === 'main') output.chunk(id, key, chunkPixels);
+    else if (chunkPixels instanceof OffscreenCanvas) output.chunk(id, key, chunkPixels.transferToImageBitmap());
+    else
+      createImageBitmap(chunkPixels).then(
+        (bitmap) => (alive && held.get(h.layer.element)?.id === id ? output.chunk(id, key, bitmap) : bitmap.close()),
+        () => h.sent.delete(key),
+      );
+    stats.layerChunks++;
+    stats.uploads++;
+    stats.uploadBytes += width * height * 4;
+    stats.layerMs += performance.now() - started;
+  }
+
   /**
    * Content changed inside `rect` (scene space) and nowhere else. The document list stays valid
    * outside it, so only tiles touching it repaint, each from a fresh read of its own area,
@@ -877,6 +1150,8 @@ export function fixedDocumentLens(
   output.start(options.worker);
   return {
     mode: () => output.mode,
+    /** When this lens attached, its renderer was ready, its first tile painted and it went live. */
+    startup,
     /** Start or stop counting this lens's display frames. */
     measure(on: boolean) {
       if (!on) frameCounts = undefined;
@@ -890,6 +1165,9 @@ export function fixedDocumentLens(
       },
     invalidate,
     damage,
+    relayer,
+    /** A promoted layer moved: sample, so a view carries it. */
+    layersMoved: () => sampler.wake(),
     handle: {
       update(next: GlassMaterial, options?: MaterialChangeOptions) {
         if (!look.update(next, options)) return;
@@ -942,6 +1220,7 @@ export function fixedDocumentLens(
         host.removeAttribute('data-glass-lens');
         host.removeAttribute('data-glass');
         host.removeAttribute('data-glass-settled');
+        if (carrier && carrier !== host) glassCarriers.delete(carrier);
         onDispose();
       },
     },

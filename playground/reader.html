@@ -204,6 +204,16 @@
         background-clip: text;
         color: transparent;
       }
+      #image-filter img {
+        position: absolute;
+        left: 40px;
+        top: 62px;
+        width: 180px;
+        height: 90px;
+        object-fit: cover;
+        border-radius: 16px;
+        filter: blur(3px) saturate(1.6);
+      }
       /* Paused part-way, so the animated transform is a fixed one to compare against. */
       @keyframes reader-spin {
         to {
@@ -255,6 +265,7 @@
         <span class="lens"></span>
       </div>
       <div class="tile" id="gradient-text"><b>background-clip: text</b><span class="words">Gradient text</span><span class="lens"></span></div>
+      <div class="tile" id="image-filter"><b>img with filter</b><img alt="" /><span class="lens"></span></div>
       <div class="tile" id="spin"><b>animation (paused)</b><span class="card">Spinning</span><span class="lens"></span></div>
     </div>
     <script type="module" src="/playground/reader.ts"></script>

@@ -1,6 +1,7 @@
 import { Backend } from './backend';
 import { makeOptics } from './optics';
 import { fixedDocumentLens, isViewportFixed } from './fixed-document';
+import { promotedLayers, type PromotedLayers } from './promoted';
 import { geometry, isPageRoot, onImageLoad, raster, readScene, type DisplayList, type Extent } from './scene-reader';
 import { onMediaChange, prefersReducedTransparency } from './host-style';
 import { lensMaterial, type MaterialChangeOptions } from './lens-material';
@@ -12,11 +13,12 @@ import {
   intersects,
   type GlassMaterial,
   type LayerState,
+  type LensStartup,
   type Rect,
   type SceneRoot,
   type SourceElement,
 } from './types';
-export type { GlassMaterial, LayerState, SceneRoot, SourceElement } from './types';
+export type { GlassMaterial, LayerState, LensStartup, SceneRoot, SourceElement } from './types';
 export type { FrameReport } from './frame-meter';
 export {
   mixMaterial,
@@ -148,6 +150,17 @@ interface Stats {
   ringSlots: number;
   ringScale: number;
   maxTextureSize: number;
+  /**
+   * Promoted layers (engine option `promote`): content moved by a long-running transform animation,
+   * drawn apart under fixed glass. `layers` is how many there are now; `promotions` and `demotions`
+   * (by cause) count changes; `layerChunks` and `layerMs` count their chunks painted and the
+   * main-thread time it took.
+   */
+  layers: number;
+  promotions: number;
+  demotions: Record<string, number>;
+  layerChunks: number;
+  layerMs: number;
 }
 export interface Lens {
   /**
@@ -388,6 +401,14 @@ export interface GlassEngineOptions {
    * @default true
    */
   fallback?: boolean;
+  /**
+   * Draw content that a long-running transform animation moves (an endless marquee, a carousel)
+   * as a layer of its own under fixed glass, as a browser's compositor does: painted once, then
+   * moved by its transform on each frame the glass draws. Without it, the glass repaints and
+   * uploads the tiles under it on every frame of the animation. See `promotedLayers`.
+   * @default true
+   */
+  promote?: boolean;
 }
 export function createGlassEngine({
   worker = true,
@@ -403,6 +424,7 @@ export function createGlassEngine({
   momentumAssist = true,
   reducedTransparency = true,
   fallback = true,
+  promote = true,
 }: GlassEngineOptions = {}) {
   if (fallback) installFallback();
   let nextId = 0,
@@ -448,9 +470,15 @@ export function createGlassEngine({
     ringSlots: 0,
     ringScale: 0,
     maxTextureSize: 0,
+    layers: 0,
+    promotions: 0,
+    demotions: {},
+    layerChunks: 0,
+    layerMs: 0,
   };
+  const sceneLayers = new Set<PromotedLayers>();
   // Every attached lens, for `stats().attached`.
-  const hosts = new Map<HTMLElement, 'fixed' | 'flowing'>();
+  const hosts = new Map<HTMLElement, { kind: 'fixed' | 'flowing'; startup: LensStartup }>();
   const lensName = (host: HTMLElement) =>
     host.id || host.getAttribute('aria-label') || host.className.split(' ')[0] || host.tagName.toLowerCase();
   function wake() {
@@ -669,6 +697,14 @@ export function createGlassEngine({
     >();
     let version = 0,
       dead = false;
+    // This scene's fixed lenses, and its promoted layers (see `promotedLayers`).
+    const sceneFixed = new Set<ReturnType<typeof fixedDocumentLens>>();
+    let layersVersion = 0;
+    const layers = promotedLayers(root, sources, counters, () => {
+      layersVersion++;
+      for (const fixed of sceneFixed) fixed.relayer();
+    });
+    sceneLayers.add(layers);
     let geometryAt = -1,
       geometryValue: ReturnType<typeof geometry> | undefined;
     /** The scene's scroll and port, read once per phase of a flowing frame. */
@@ -701,11 +737,11 @@ export function createGlassEngine({
         for (const [el, extent] of map) if (extent && intersects(extent, rect)) map.delete(el);
     };
     // Fixed lenses share one document display list per content version.
-    let documentCache: { version: number; area: Rect; list: DisplayList } | undefined;
+    let documentCache: { version: number; layers: number; area: Rect; list: DisplayList } | undefined;
     function documentList(area: Rect) {
-      if (documentCache && documentCache.version === version && contains(documentCache.area, area))
-        return { list: documentCache.list, read: false };
-      const prior = documentCache?.version === version ? documentCache.area : undefined;
+      const fresh = documentCache?.version === version && documentCache.layers === layersVersion;
+      if (fresh && contains(documentCache!.area, area)) return { list: documentCache!.list, read: false };
+      const prior = fresh ? documentCache!.area : undefined;
       const union = prior
         ? (() => {
             const x = Math.min(prior.x, area.x),
@@ -719,9 +755,15 @@ export function createGlassEngine({
           })()
         : area;
       const started = performance.now();
-      const list = readScene(root, union, sources, { skipFixed: true, boxes, extents: extents(documentExtents) });
+      const list = readScene(root, union, sources, {
+        skipFixed: true,
+        boxes,
+        extents: extents(documentExtents),
+        promoted: layers.skip,
+      });
       counters.readMs += performance.now() - started;
-      documentCache = { version, area: union, list };
+      documentCache = { version, layers: layersVersion, area: union, list };
+      layers.fromRead(list);
       return { list, read: true };
     }
     /**
@@ -785,6 +827,8 @@ export function createGlassEngine({
       fullAt = version;
       boxes.clear();
       for (const lens of lenses.values()) lens.invalidate?.();
+      // Layout or content may have moved: promoted layers are read again.
+      if (layers.size()) layers.refresh();
       wake();
     }
     function damage(rect: Rect) {
@@ -794,6 +838,18 @@ export function createGlassEngine({
       damages.push({ version, rect });
       if (damages.length > 128) loggedFrom = damages.shift()!.version;
       for (const lens of lenses.values()) (lens.damage ?? lens.invalidate)?.call(lens, rect);
+      wake();
+    }
+    /** Damage for flowing lenses only: a promoted layer moved, which fixed glass draws by itself. */
+    function damageFlowing(rect: Rect) {
+      if (lenses.size === sceneFixed.size) return;
+      counters.damages++;
+      version++;
+      forgetExtents(rect);
+      damages.push({ version, rect });
+      if (damages.length > 128) loggedFrom = damages.shift()!.version;
+      for (const lens of lenses.values())
+        if (!sceneFixed.has(lens as never)) (lens.damage ?? lens.invalidate)?.call(lens, rect);
       wake();
     }
     const unite = (a: Rect | undefined, b: Rect): Rect => {
@@ -886,6 +942,8 @@ export function createGlassEngine({
             [...record.addedNodes, ...record.removedNodes].some((n) => !ignored(n))),
       );
       if (!relevant.length) return wake();
+      // A change inside a promoted layer demotes it; one above it reads its clip again.
+      layers.touched(relevant.map((record) => record.target));
       const region = damageRegion(relevant);
       if (region) damage(region);
       else invalidate('mutation');
@@ -904,8 +962,8 @@ export function createGlassEngine({
      * part-way, a spinner frozen). Each running one on or near the screen is followed frame by
      * frame: where its element was and where it is now are damaged, so glass over it repaints
      * (fixed tiles away from the lens wait, as for a video), and once more when it ends, for its
-     * final state. Found through `transitionrun` and `animationstart`, a scan at start and a poll
-     * each second (for `element.animate()`); scroll-driven animations and content inside glass or
+     * final state. Found through `transitionrun` and `animationstart`, a scan at start, on pointer
+     * moves between elements and four times a second (for `element.animate()` and resumed ones); scroll-driven animations and content inside glass or
      * `data-glass-exclude` are skipped. An endless animation under glass repaints it as a playing
      * video does. `stats().animatedFrames` counts frames that followed one.
      */
@@ -925,15 +983,43 @@ export function createGlassEngine({
         now = performance.now();
       const port = { x: world.clip.x - world.x, y: world.clip.y - world.y, width: world.clip.width, height: world.clip.height };
       const near = expand(port, Math.max(256, port.height));
-      let followed = false;
+      let followed = false,
+        layersMoved = false;
       for (const [target, state] of animated) {
         const running = target.isConnected && target.getAnimations().some(timeBased);
+        // A promoted layer: fixed glass moves it by its transform instead of repainting under it.
+        let promoted = layers.has(target);
+        if (promoted) {
+          if (!target.isConnected || !layers.animated(target)) {
+            animated.delete(target);
+            layers.ended(target);
+            continue;
+          }
+          if (!running) {
+            // Paused: held where it is, and looked at again by the scan when it resumes.
+            layers.measure(target, false);
+            animated.delete(target);
+            layersMoved = true;
+            continue;
+          }
+          promoted = layers.measure(target, true);
+          layersMoved ||= promoted;
+        } else if (running && promote && sceneFixed.size && layers.consider(target)) {
+          promoted = layers.measure(target, true);
+          layersMoved ||= promoted;
+        }
+        // Flowing glass still repaints under it.
+        if (promoted && lenses.size === sceneFixed.size) {
+          state.rect = undefined;
+          continue;
+        }
+        const hurt = promoted ? damageFlowing : damage;
         if (!running) {
           animated.delete(target);
           // Its final state.
           if (state.rect && target.isConnected) {
             const r = target.getBoundingClientRect();
-            damage(unite(state.rect, expand({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height }, 8)));
+            hurt(unite(state.rect, expand({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height }, 8)));
           }
           continue;
         }
@@ -946,25 +1032,45 @@ export function createGlassEngine({
           state.rect = undefined;
           continue;
         }
-        damage(unite(state.rect, rect));
+        hurt(unite(state.rect, rect));
         state.rect = rect;
         followed = true;
       }
       if (followed) counters.animatedFrames++;
+      if (layersMoved) for (const fixed of sceneFixed) fixed.layersMoved();
       if (animated.size) animationFrame = requestAnimationFrame(followAnimations);
     }
     const scanAnimations = () => {
       if (document.hidden || typeof document.getAnimations !== 'function') return;
       for (const animation of document.getAnimations())
         if (timeBased(animation) && animation.effect instanceof KeyframeEffect) follow(animation.effect.target);
+      // A paused layer whose animation was then canceled.
+      for (const el of layers.elements()) if (!animated.has(el) && !layers.animated(el)) layers.ended(el);
     };
     for (const type of ['transitionrun', 'animationstart'])
       element.addEventListener(type, (event) => follow(event.target), { capture: true, signal });
+    // Resuming a paused animation fires no event (a marquee paused on hover, as with Tailwind's
+    // `group-hover:[animation-play-state:paused]`), so the pointer moving between elements, and a
+    // poll four times a second, look again.
+    let pointerScan = 0;
+    for (const type of ['pointerover', 'pointerout'])
+      element.addEventListener(
+        type,
+        () => {
+          if (!pointerScan)
+            pointerScan = requestAnimationFrame(() => {
+              pointerScan = 0;
+              scanAnimations();
+            });
+        },
+        { capture: true, passive: true, signal },
+      );
     queueMicrotask(scanAnimations);
-    const animationPoll = window.setInterval(scanAnimations, 1000);
+    const animationPoll = window.setInterval(scanAnimations, 250);
     signal.addEventListener('abort', () => {
       clearInterval(animationPoll);
       cancelAnimationFrame(animationFrame);
+      cancelAnimationFrame(pointerScan);
     });
     function syncScroll(event: Event) {
       if (
@@ -1070,6 +1176,7 @@ export function createGlassEngine({
               hosts.delete(host);
               lenses.delete(host);
               fixedLenses.delete(fixed);
+              sceneFixed.delete(fixed);
               fixedChanged();
               invalidate('lens');
             },
@@ -1077,9 +1184,12 @@ export function createGlassEngine({
             documentList,
             reduce,
             lensOptions.onScheme,
+            layers,
           );
           fixedLenses.add(fixed);
-          hosts.set(host, 'fixed');
+          sceneFixed.add(fixed);
+          fixed.relayer();
+          hosts.set(host, { kind: 'fixed', startup: fixed.startup });
           fixedChanged();
           lenses.set(host, fixed);
           return fixed.handle;
@@ -1093,7 +1203,8 @@ export function createGlassEngine({
         const position = host.style.position,
           needsPosition = getComputedStyle(host).position === 'static';
         host.setAttribute('data-glass-lens', '');
-        hosts.set(host, 'flowing');
+        const startup: LensStartup = { attached: performance.now() };
+        hosts.set(host, { kind: 'flowing', startup });
         const setState = (state: LensState) => {
           if (host.getAttribute('data-glass') !== state) host.setAttribute('data-glass', state);
         };
@@ -1388,6 +1499,7 @@ export function createGlassEngine({
                 );
                 if (canvas.style.visibility !== 'visible') canvas.style.visibility = 'visible';
                 setState('live');
+                startup.live ??= performance.now();
                 settleWhenLive(host);
                 last = key;
                 presentedLens = lens;
@@ -1465,6 +1577,8 @@ export function createGlassEngine({
         if (dead) return;
         dead = true;
         abort.abort();
+        layers.dispose();
+        sceneLayers.delete(layers);
         mutations.disconnect();
         resize.disconnect();
         for (const entry of lenses.values()) entry.handle.dispose();
@@ -1480,6 +1594,8 @@ export function createGlassEngine({
     stats: () => ({
       ...counters,
       invalidations: { ...counters.invalidations },
+      demotions: { ...counters.demotions },
+      layers: [...sceneLayers].reduce((n, l) => n + l.size(), 0),
       tileTrace: [...counters.tileTrace],
       backend: fixedLenses.values().next().value?.mode() ?? shared?.mode ?? 'pending',
       /**
@@ -1488,11 +1604,15 @@ export function createGlassEngine({
        * lenses, which can exceed the display rate several times over.
        */
       lenses: [...fixedLenses].flatMap((lens) => lens.frames() ?? []),
-      /** Every attached lens: its name (id, aria-label or first class), kind and `data-glass` state. */
-      attached: [...hosts].map(([host, kind]) => ({
+      /**
+       * Every attached lens: its name (id, aria-label or first class), kind, `data-glass` state,
+       * and `startup`, when it attached and went live (see `LensStartup`).
+       */
+      attached: [...hosts].map(([host, { kind, startup }]) => ({
         lens: lensName(host),
         kind,
         state: (host.getAttribute('data-glass') ?? 'pending') as LensState,
+        startup: { ...startup },
       })),
     }),
     /**

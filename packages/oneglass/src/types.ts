@@ -6,6 +6,19 @@ export interface Rect {
 }
 
 export type SourceElement = HTMLCanvasElement | HTMLVideoElement;
+/**
+ * How a lens started, on the page's clock (`performance.now()`: milliseconds since navigation
+ * began). `attached` when `attachLens` ran; `ready` when its renderer could draw (fixed lenses:
+ * the worker loaded and WebGL compiled); `firstTile` when the first tile of the page under it was
+ * painted (fixed lenses); `live` when its first frame was presented. A mark not reached yet is
+ * left out.
+ */
+export interface LensStartup {
+  attached: number;
+  ready?: number;
+  firstTile?: number;
+  live?: number;
+}
 export type SceneRoot = Document | HTMLElement;
 export { defaults, normalize, parameters, type GlassMaterial, type ResolvedMaterial } from './material';
 import type { ResolvedMaterial } from './material';

@@ -111,7 +111,7 @@ The engine picks one of two kinds of lens for each element:
 | | Fixed | Flowing |
 | --- | --- | --- |
 | **What** | Glass that stays put while content scrolls beneath it: navbars, tab bars, toolbars. | Everything else: cards, buttons, control thumbs. |
-| **Chosen when** | The element is `position: fixed` (with no transformed or filtered ancestor), or you pass `fixed`. | Otherwise. |
+| **Chosen when** | The element, or the header it sits in, is `position: fixed` or `sticky` to the page (with no transformed or filtered ancestor above it), or you pass `fixed`. A glass pill in a sticky navbar is fixed glass. | Otherwise. |
 | **Draws** | Every display frame while the page moves, from a scroll position sampled twice a frame, out of a ring of resident tiles. | Only when it, or what's under it, changes, and only while on screen. |
 | **Costs** | Its own canvas, worker and tiles. A page usually has one or two. | Shares one renderer with every other flowing lens. |
 
@@ -335,7 +335,7 @@ An element with glass behind its content. It renders exactly the element you ask
 | `preset` | `PresetName` | A [preset](#presets) to start from. |
 | `material` | `GlassMaterial` | [Parameters](#parameters) over the preset. Changes apply in place and the glass springs to them; no need to memoize. |
 | `transition` | `boolean` or spring | How material changes reach the glass. Default: a critically damped spring with a 0.35 s response, so a hover or a held state eases in. `false` jumps; `{ response: 0.6 }` sets the pace. |
-| `fixed` | `boolean` | Force a fixed lens. Detected for `position: fixed`; set it for a lens positioned beside a scroller. |
+| `fixed` | `boolean` | Force a fixed lens. Detected for an element in a fixed or sticky header (or fixed itself); set it for a lens positioned beside a scroller. |
 | `overflow` | `number` | CSS pixels a fixed lens's glass may extend past the element, for effects that rise out of it. |
 | `scroller` | `RefObject<HTMLElement>` | Follow this scroll container instead of the nearest `GlassScroller` or the page. |
 | `lensRef` | ref or `(lens) => void` | Receives the [`Lens`](#lens) while attached, and `null` after. |
@@ -413,6 +413,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 | `maxOutputScale` | `3` | Highest canvas pixels per CSS pixel for fixed lenses. `2` draws 44% of the pixels on a 3× phone, which suits frosted glass. |
 | `textureBudget` | 48 MB | Byte ceiling for each fixed lens's resident tiles. |
 | `reducedTransparency` | `true` | Honor `prefers-reduced-transparency`. |
+| `promote` | `true` | Draw content moved by a long-running transform animation (a marquee, a carousel) as its own layer under fixed glass, as the browser's compositor does, instead of repainting the glass's backdrop every frame. |
 | `fallback` | `true` | Add the fallback styles to the page: frosted CSS glass at the material's blur until each lens draws (or without WebGL 2), fading out as the glass fades in. |
 | `scrollPrediction` | `true` | Extrapolate the sampled scroll offset for fixed lenses. |
 | `scrollLatency` | `0` | Milliseconds of predicted lead. Raise only after checking on the target device. |
@@ -423,7 +424,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames` and `disp
 | `momentumAssist` | `true` | Carry fixed glass on at the latest speed when a read is stale after release. |
 | `transitionScale` | `false` | A lower output scale for fixed lenses while an iOS toolbar transition moves the viewport. |
 
-- `engine.stats()`: renderer (`worker`, `main` or `unavailable`), frames presented, scene reads, tiles painted, `uploads` and `uploadBytes`, `flowingMs` (main-thread time of flowing lenses), and `attached`, a list of every lens with its kind (`fixed` or `flowing`) and state.
+- `engine.stats()`: renderer (`worker`, `main` or `unavailable`), frames presented, scene reads, tiles painted, `uploads` and `uploadBytes`, `flowingMs` (main-thread time of flowing lenses), and `attached`, a list of every lens with its kind (`fixed` or `flowing`), state and `startup` (when it attached, its renderer was ready, its first tile was painted and it went live, in milliseconds since navigation).
 - `engine.tune({ scrollLatency, scrollPrediction, maxOutputScale, transitionScale })`: adjust at run time.
 - `engine.measureFrames(true)`: per-fixed-lens frame counts in `stats().lenses`.
 
@@ -547,7 +548,7 @@ The engine repaints the page from the DOM. It reads:
 - box shadows, outer and inset, blurred and spread;
 - `::before` and `::after` that are absolutely positioned (underlines, overlays, badges, rules);
 - 2D transforms (`transform`, `translate`, `rotate`, `scale`): rotated, scaled and skewed content, nested or not;
-- opacity and `filter`: blur, drop shadow and the color functions;
+- opacity and `filter`: blur, drop shadow and the color functions (a filtered `<img>` is filtered once and cached, so a wall of blurred photos stays cheap);
 - gradient (or image) text, with `background-clip: text`;
 - inline SVG: paths and basic shapes, filled and stroked, with their transforms (icon sets such as Lucide work);
 - transitions and CSS or Web animations, followed frame by frame while they run on or near the screen;
@@ -561,7 +562,7 @@ It leaves out:
 - SVG images, as `<img>` or CSS backgrounds, and inside inline SVG: text, images, `<use>`, gradients, patterns, clip paths, masks and filters;
 - scroll-driven animations;
 - other glass: lenses don't refract each other yet;
-- `position: fixed` elements, in the backdrop of a fixed lens;
+- `position: fixed` elements, and the sticky header carrying the glass, in the backdrop of a fixed lens;
 - anything under `data-glass-exclude`. Use it on content that changes constantly (a clock, a counter) so it doesn't trigger re-reads.
 
 Turn on `inspection` to see exactly what a lens sampled.

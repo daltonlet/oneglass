@@ -25,7 +25,15 @@ self.onmessage = ({ data }: MessageEvent<DirectMessage>) => {
       } finally {
         data.image.close();
       }
-    } else reply({ kind: 'drawn', result: target.draw(data.view), ack: true });
+    } else if (data.kind === 'chunk') {
+      try {
+        const redraw = target.chunk(data.layer, data.key, data.image);
+        if (redraw?.drawn) reply({ kind: 'drawn', result: redraw, ack: false });
+      } finally {
+        data.image.close();
+      }
+    } else if (data.kind === 'drop') target.drop(data.layer, data.keys);
+    else reply({ kind: 'drawn', result: target.draw(data.view), ack: true });
   } catch {
     reply({ kind: 'failed' });
   }

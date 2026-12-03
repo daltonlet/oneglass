@@ -18,8 +18,8 @@ parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
 args = parser.parse_args()
 
-TILES = ['shadow', 'inset', 'conic', 'repeating-conic', 'image', 'cover', 'pseudo', 'filter', 'filters', 'blur', 'text-shadow', 'rotated-shadow', 'spacing', 'rotate', 'scale', 'skew', 'nested', 'tw-translate', 'svg-icons', 'gradient-text', 'spin']
-NEEDS_CANVAS_FILTER = {'filter', 'filters', 'blur'}
+TILES = ['shadow', 'inset', 'conic', 'repeating-conic', 'image', 'cover', 'pseudo', 'filter', 'filters', 'blur', 'text-shadow', 'rotated-shadow', 'spacing', 'rotate', 'scale', 'skew', 'nested', 'tw-translate', 'svg-icons', 'gradient-text', 'image-filter', 'spin']
+NEEDS_CANVAS_FILTER = {'filter', 'filters', 'blur', 'image-filter'}
 
 
 def compare(a: Image.Image, b: Image.Image):
