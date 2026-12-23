@@ -242,9 +242,15 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
     x.snap(slotLeft(selected));
     paint(true);
   }
-  const base = () => items.length * 2 * pitch;
+  /*
+   * Where the scroller rests: two bar widths in, as the browser rounded it (Safari to whole pixels).
+   * Compared with the exact offset instead, the rounding read as a swipe at some widths, which
+   * settled back on the old tab just after a press had chosen a new one.
+   */
+  let base = 0;
   function recenter() {
-    scroller.scrollLeft = base();
+    scroller.scrollLeft = items.length * 2 * pitch;
+    base = scroller.scrollLeft;
     gesture = null;
   }
 
@@ -354,9 +360,11 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
       dt = Math.min(Math.max((now - lastTick) / 1000, 1 / 480), 1 / 30);
     lastTick = now;
     const offset = scroller.scrollLeft;
-    if (!gesture && Math.abs(offset - base()) > 0.5 && pitch > 0)
-      gesture = { origin: selected, from: base(), moved: true, settledAt: now, last: offset };
+    // More than a pixel: snapping can round the same resting place the other way later.
+    if (!gesture && Math.abs(offset - base) > 1 && pitch > 0) {
+      gesture = { origin: selected, from: base, moved: true, settledAt: now, last: offset };
       stretches = bounces(host, 'x');
+    }
     if (gesture) {
       if (offset !== gesture.last) {
         gesture.last = offset;
@@ -448,6 +456,8 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
     'pointerdown',
     (e) => {
       if (e.pointerType === 'touch' || !e.isPrimary || e.button !== 0) return;
+      // A press ends a wheel's scroll, which would otherwise settle on its own tab afterwards.
+      if (gesture) recenter();
       pointer = e.pointerId;
       startX = e.clientX;
       dragging = false;

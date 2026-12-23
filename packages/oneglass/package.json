@@ -1,6 +1,6 @@
 {
   "name": "oneglass",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Liquid glass for the web: WebGL refraction over live DOM, in step with native scrolling.",
   "license": "MIT",
   "author": "Dalton Letorney",
@@ -19,14 +19,16 @@
     "webgl",
     "refraction",
     "react",
-    "ios 26"
+    "ios 26",
+    "ios 27"
   ],
   "type": "module",
   "sideEffects": [
     "*.css"
   ],
   "files": [
-    "dist"
+    "dist",
+    "CHANGELOG.md"
   ],
   "main": "./dist/index.js",
   "module": "./dist/index.js",

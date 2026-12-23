@@ -99,6 +99,10 @@ const MAX_LEAD = 120;
 const STALE = -1;
 // Stale tiles away from the lens wait this long after the last damage before repainting.
 const DAMAGE_SETTLE_MS = 250;
+// After the page's last jump the glass keeps a frame of the place it left for this many looks, this
+// far apart; see `withdraw`.
+const JUMP_LOOKS = 6;
+const JUMP_LOOK_MS = 50;
 
 // A transformed or contained ancestor can make a fixed descendant move with the page.
 /**
@@ -307,8 +311,11 @@ export function fixedDocumentLens(
     heldDirection = 1,
     lastChange = 0,
     sequence = 0,
-    // Set by a jump (navigation, restoration, instant scroll), as opposed to continuous motion.
-    discontinuity = false;
+    // Set by a jump (navigation, restoration, instant scroll), as opposed to continuous motion,
+    // until a frame of the new place is drawn.
+    discontinuity = false,
+    looks = 0,
+    withdrawTimer = 0;
   const history: { t: number; y: number }[] = [];
   // Every change of the read, for the sub-pixel estimate; cleared with `history` on reversals.
   const steps: { t: number; y: number }[] = [];
@@ -437,13 +444,35 @@ export function fixedDocumentLens(
       stats.presented++;
       if (tone.due()) output.tone();
     } else if (result.missing) stats.starved++;
-    // During continuous motion a shortfall keeps the previous frame; hiding would flash the
-    // fallback. After a jump the previous frame shows the wrong place, so it is withdrawn.
-    if (!result.drawn && shown && view && discontinuity) {
-      const off = Math.abs(view.lens.y + view.lead - shownY);
-      if (!(off <= view.lens.height + view.padding * 2)) setShown(false);
+    // A shortfall keeps the previous frame; hiding would flash the fallback.
+    if (!result.drawn) {
+      withdraw();
+      schedulePump();
     }
-    if (!result.drawn) schedulePump();
+  }
+  /** Whether the frame on screen shows a place the page has jumped away from. */
+  function astray() {
+    if (!alive || !shown || !view || !discontinuity) return false;
+    return Math.abs(view.lens.y + view.lead - shownY) > view.lens.height + view.padding * 2;
+  }
+  /**
+   * After a jump the last frame stays for a moment, which the new tiles nearly always beat, and is
+   * hidden only if they don't. Hidden at once, one press of a tab bar flashed the fallback, HTML
+   * labels and all, up to four times: Safari's smooth scroll crosses a long page in steps of
+   * thousands of pixels, and each is a jump.
+   *
+   * The moment is counted in looks, not by the clock: a page landing somewhere new can keep its
+   * thread busy for longer than that, and the timer then ran ahead of the tiles and the worker's
+   * replies waiting behind it.
+   */
+  function withdraw() {
+    if (withdrawTimer || !astray()) return;
+    withdrawTimer = window.setTimeout(() => {
+      withdrawTimer = 0;
+      if (!astray()) return;
+      if (++looks >= JUMP_LOOKS) setShown(false);
+      else withdraw();
+    }, JUMP_LOOK_MS);
   }
 
   function padding() {
@@ -623,7 +652,10 @@ export function fixedDocumentLens(
         const delta = y - scrollY;
         // A reversal or a discontinuity restarts the estimate.
         const jump = Math.abs(delta) > clip.height * 0.5;
-        if (jump) discontinuity = true;
+        if (jump) {
+          discontinuity = true;
+          looks = 0;
+        }
         // Only a known velocity can reverse; clearing from rest would keep the estimate at zero.
         if (jump || (velocity && Math.sign(delta) !== Math.sign(velocity))) history.length = steps.length = 0;
         const sign = Math.sign(delta) || direction;
@@ -724,14 +756,7 @@ export function fixedDocumentLens(
     }
     ensureStrip(view);
     view.generation = strip?.generation ?? 0;
-    // After a jump, never show the previous location while the new tiles are on their way.
-    if (
-      shown &&
-      discontinuity &&
-      Math.abs(lens.y + view.lead - shownY) > lens.height + 2 * view.padding &&
-      !resident(view)
-    )
-      setShown(false);
+    if (discontinuity && !resident(view)) withdraw();
     output.move(view);
     schedulePump();
     return true;
@@ -1353,6 +1378,7 @@ export function fixedDocumentLens(
         sampler.dispose();
         clearTimeout(pumpTimer);
         clearTimeout(restoreTimer);
+        clearTimeout(withdrawTimer);
         channel.port1.close();
         output.dispose();
         pixels.width = 1;

@@ -7,26 +7,54 @@
  * dark` to follow the system). Override any token below on :root or on one control.
  */
 :where(:root) {
-  /* The accent: filled buttons, slider fill, checked boxes, progress. */
-  --lg-accent: light-dark(rgb(0 136 255), rgb(0 145 255));
-  --lg-on: light-dark(rgb(52 199 89), rgb(48 209 88));
-  --lg-destructive: light-dark(rgb(255 56 60), rgb(255 66 69));
-  --lg-ink: light-dark(rgb(0 0 0 / 0.88), rgb(255 255 255));
-  --lg-muted: light-dark(rgb(60 60 67 / 0.6), rgb(235 235 245 / 0.6));
-  --lg-rail: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.1));
-  --lg-separator: light-dark(rgb(60 60 67 / 0.15), rgb(235 235 245 / 0.16));
-  --lg-highlight: light-dark(rgb(60 60 67 / 0.09), rgb(235 235 245 / 0.13));
-  --lg-hover: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.1));
-  /* Field glass (buttons, inputs, steppers, segmented tracks): its drop shadow, and an outline and
-     side shading until the glass is live and draws its own hairline. */
-  --lg-field-outline: light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.2));
-  --lg-field-shade: light-dark(rgb(0 0 0 / 0.07), rgb(0 0 0 / 0.2));
-  --lg-field-drop: light-dark(rgb(0 0 0 / 0.06), transparent);
-  /* What a lifted thumb casts below itself. */
-  --lg-thumb-shadow: light-dark(rgb(0 0 0 / 0.13), rgb(0 0 0 / 0.36));
-  --lg-ring: light-dark(rgb(0 0 0 / 0.4), rgb(255 255 255 / 0.5));
   --lg-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
   --lg-field-shadow: 0 1px 3px var(--lg-field-drop);
+}
+/*
+ * Every light-dark() in this file stays inside an @supports like this one. Turbopack otherwise
+ * compiles the function away for older browsers, and what it writes instead has no color unless a
+ * stylesheet declares `color-scheme`: a page that sets it inline, or not at all, lost its switch's
+ * track (tests/controls_browser.py checks).
+ */
+@supports (color: light-dark(red, red)) {
+  :where(:root) {
+    /* The accent: filled buttons, slider fill, checked boxes, progress. */
+    --lg-accent: light-dark(rgb(0 136 255), rgb(0 145 255));
+    --lg-on: light-dark(rgb(52 199 89), rgb(48 209 88));
+    --lg-destructive: light-dark(rgb(255 56 60), rgb(255 66 69));
+    --lg-ink: light-dark(rgb(0 0 0 / 0.88), rgb(255 255 255));
+    --lg-muted: light-dark(rgb(60 60 67 / 0.6), rgb(235 235 245 / 0.6));
+    --lg-rail: light-dark(rgb(0 0 0 / 0.1), rgb(255 255 255 / 0.1));
+    --lg-separator: light-dark(rgb(60 60 67 / 0.15), rgb(235 235 245 / 0.16));
+    --lg-highlight: light-dark(rgb(60 60 67 / 0.09), rgb(235 235 245 / 0.13));
+    --lg-hover: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.1));
+    /* Field glass (buttons, inputs, steppers, segmented tracks): its drop shadow, and an outline and
+       side shading until the glass is live and draws its own hairline. */
+    --lg-field-outline: light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.2));
+    --lg-field-shade: light-dark(rgb(0 0 0 / 0.07), rgb(0 0 0 / 0.2));
+    --lg-field-drop: light-dark(rgb(0 0 0 / 0.06), transparent);
+    /* What a lifted thumb casts below itself. */
+    --lg-thumb-shadow: light-dark(rgb(0 0 0 / 0.13), rgb(0 0 0 / 0.36));
+    --lg-ring: light-dark(rgb(0 0 0 / 0.4), rgb(255 255 255 / 0.5));
+    /* The rest belong to one part each. */
+    --lg-switch-off: light-dark(rgb(59 59 66 / 0.3), rgb(235 235 245 / 0.3));
+    --lg-segmented-track: light-dark(rgb(118 118 128 / 0.12), transparent);
+    --lg-segment-hover: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.08));
+    --lg-placeholder: light-dark(rgb(0 0 0 / 0.5), rgb(255 255 255 / 0.66));
+    --lg-panel-ink: light-dark(rgb(0 0 0 / 0.96), rgb(255 255 255 / 0.96));
+    --lg-menu-shadow: light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.18));
+    --lg-menu-rule: light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.08));
+    --lg-panel-shadow: light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.3));
+    --lg-action-fill: light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.13));
+    --lg-action-pressed: light-dark(rgb(0 0 0 / 0.2), rgb(255 255 255 / 0.24));
+    --lg-scrim: light-dark(rgb(0 0 0 / 0.2), rgb(0 0 0 / 0.48));
+    --lg-grabber: light-dark(rgb(0 0 0 / 0.3), rgb(255 255 255 / 0.35));
+    --lg-toolbar-ink: light-dark(rgb(0 0 0 / 0.9), rgb(255 255 255 / 0.95));
+    --lg-toolbar-hover: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.08));
+    --lg-toolbar-pressed: light-dark(rgb(0 0 0 / 0.11), rgb(255 255 255 / 0.16));
+    --lg-toolbar-rule: light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.18));
+    --lg-page-ink: light-dark(#000, #fff);
+  }
 }
 
 .lg-foreground {
@@ -44,7 +72,7 @@
   padding: 0;
   border: 0;
   border-radius: 14px;
-  background: var(--lg-switch-off, light-dark(rgb(59 59 66 / 0.3), rgb(235 235 245 / 0.3)));
+  background: var(--lg-switch-off);
   color: inherit;
   font: inherit;
   touch-action: pan-y;
@@ -379,7 +407,7 @@
   inset: 0;
   z-index: 0;
   border-radius: inherit;
-  background: var(--lg-segmented-track, light-dark(rgb(118 118 128 / 0.12), transparent));
+  background: var(--lg-segmented-track);
   pointer-events: none;
 }
 /* A faint pill under a hovering mouse, sliding between segments (its box is set by the control). */
@@ -393,7 +421,7 @@
   height: calc(var(--lg-h) - 4px);
   translate: var(--lg-hover-x, 0) 0;
   border-radius: calc(var(--lg-h) / 2 - 2px);
-  background: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.08));
+  background: var(--lg-segment-hover);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.2s ease;
@@ -747,7 +775,7 @@
   outline: none;
 }
 .lg-input input::placeholder {
-  color: light-dark(rgb(0 0 0 / 0.5), rgb(255 255 255 / 0.66));
+  color: var(--lg-placeholder);
 }
 .lg-input input::-webkit-search-decoration,
 .lg-input input::-webkit-search-cancel-button {
@@ -816,7 +844,7 @@
 .lg-menu {
   position: relative;
   display: inline-block;
-  --lg-ink: light-dark(rgb(0 0 0 / 0.96), rgb(255 255 255 / 0.96));
+  --lg-ink: var(--lg-panel-ink);
 }
 .lg-menu-button {
   position: relative;
@@ -880,7 +908,7 @@
   border-radius: 33px;
   background: transparent;
   color: var(--lg-ink);
-  box-shadow: 0 8px 48px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.18));
+  box-shadow: 0 8px 48px var(--lg-menu-shadow);
 }
 .lg-menu-panel[hidden] {
   display: none;
@@ -924,7 +952,7 @@
 /* One highlight, set by bindMenu: the item under the pointer or the focused one. It moves at once,
    as in iOS, rather than cross-fading between rows. */
 .lg-menu-item[data-active] {
-  background: var(--lg-highlight, light-dark(rgb(0 0 0 / 0.11), rgb(255 255 255 / 0.12)));
+  background: var(--lg-highlight);
 }
 .lg-menu-item:disabled,
 .lg-menu-item[aria-disabled='true'] {
@@ -946,7 +974,7 @@
   height: 1px;
   margin: 10px 14px;
   border: 0;
-  background: light-dark(rgb(0 0 0 / 0.08), rgb(255 255 255 / 0.08));
+  background: var(--lg-menu-rule);
 }
 @media (prefers-reduced-motion: reduce) {
   .lg-menu-button {
@@ -1021,7 +1049,7 @@
 
 /* ---- Panels: dialogs, sheets, action sheets and popovers ---- */
 .lg-panel {
-  --lg-ink: light-dark(rgb(0 0 0 / 0.96), rgb(255 255 255 / 0.96));
+  --lg-ink: var(--lg-panel-ink);
   position: relative;
   box-sizing: border-box;
   margin: 0;
@@ -1032,7 +1060,7 @@
   border-radius: var(--lg-panel-radius, 34px);
   background: transparent;
   color: var(--lg-ink);
-  box-shadow: 0 10px 50px light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.3));
+  box-shadow: 0 10px 50px var(--lg-panel-shadow);
   font:
     400 15px/20px system-ui,
     -apple-system,
@@ -1072,7 +1100,7 @@
   padding: 0 16px;
   border: 0;
   border-radius: 24px;
-  background: light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.13));
+  background: var(--lg-action-fill);
   color: inherit;
   font:
     500 17px/22px system-ui,
@@ -1086,13 +1114,17 @@
     scale 0.35s cubic-bezier(0.3, 1.4, 0.5, 1);
 }
 .lg-action:active {
-  background: light-dark(rgb(0 0 0 / 0.2), rgb(255 255 255 / 0.24));
+  background: var(--lg-action-pressed);
   scale: 1.025;
   transition-duration: 0.05s, 0.2s;
 }
 /* A little lighter than the fill on dark glass, where red over a colorful page is hard to read. */
 :is(.lg-action[data-role='destructive'], .lg-menu-item[data-destructive]) {
-  --lg-destructive-label: light-dark(var(--lg-destructive), color-mix(in srgb, var(--lg-destructive) 76%, white));
+}
+@supports (color: light-dark(red, red)) {
+  :is(.lg-action[data-role='destructive'], .lg-menu-item[data-destructive]) {
+    --lg-destructive-label: light-dark(var(--lg-destructive), color-mix(in srgb, var(--lg-destructive) 76%, white));
+  }
 }
 .lg-action[data-role='destructive'] {
   color: var(--lg-destructive-label);
@@ -1130,7 +1162,7 @@
   position: absolute;
   /* Above the page's top too, where the status bar is and a page pulled down shows its background. */
   inset: -300px 0 0;
-  background: var(--lg-scrim, light-dark(rgb(0 0 0 / 0.2), rgb(0 0 0 / 0.48)));
+  background: var(--lg-scrim);
 }
 .lg-dialog-panel {
   position: fixed;
@@ -1202,7 +1234,7 @@
   height: 4px;
   margin-left: -29px;
   border-radius: 2px;
-  background: light-dark(rgb(0 0 0 / 0.3), rgb(255 255 255 / 0.35));
+  background: var(--lg-grabber);
 }
 .lg-sheet-content {
   position: relative;
@@ -1263,7 +1295,7 @@
   height: 44px;
   padding: 3px;
   border-radius: 22px;
-  color: light-dark(rgb(0 0 0 / 0.9), rgb(255 255 255 / 0.95));
+  color: var(--lg-toolbar-ink);
 }
 .lg-toolbar-button {
   position: relative;
@@ -1299,11 +1331,11 @@
 }
 @media (hover: hover) {
   .lg-toolbar-button:hover {
-    background: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.08));
+    background: var(--lg-toolbar-hover);
   }
 }
 .lg-toolbar-button:active {
-  background: light-dark(rgb(0 0 0 / 0.11), rgb(255 255 255 / 0.16));
+  background: var(--lg-toolbar-pressed);
   scale: 1.06;
   transition-duration: 0.05s, 0.2s;
 }
@@ -1321,7 +1353,7 @@
   width: 1px;
   height: 20px;
   margin: 0 4px;
-  background: light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.18));
+  background: var(--lg-toolbar-rule);
 }
 
 /* ---- Page control (bindPageControl) ---- */
@@ -1333,7 +1365,7 @@
   height: 26px;
   padding: 0 9px;
   border-radius: 13px;
-  color: light-dark(#000, #fff);
+  color: var(--lg-page-ink);
   cursor: pointer;
   touch-action: none;
   -webkit-tap-highlight-color: transparent;
@@ -1382,15 +1414,19 @@
   border: 0;
   background: none;
   color: inherit;
-  font:
-    600 10.5px/1 system-ui,
-    -apple-system,
-    'Helvetica Neue',
-    sans-serif;
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-.lg-tab[aria-selected='true'] {
+/* As the glass draws the labels. Two classes, so a site's `.app button { font: inherit }` doesn't
+   swap the font whenever the HTML shows in place of the glass. */
+.lg-tabs .lg-tab {
+  font-family: inherit;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: normal;
+}
+.lg-tabs .lg-tab[aria-selected='true'] {
   font-weight: 700;
 }
 .lg-tab svg {

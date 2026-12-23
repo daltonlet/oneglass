@@ -267,19 +267,58 @@ def run(name,commands):
         assert smooth['finished'] and smooth['hidden']==0,smooth
         print(name,'native smooth scroll',smooth,flush=True)
         if worker:
-            # Jump to a distant restoration position outside the resident tiles. The previous
-            # location must disappear at once and the new one must be painted.
+            # Safari's smooth scroll crosses a long page in a few steps of thousands of pixels, far
+            # past the resident tiles. The glass stays through it: no flash of the fallback.
+            crossing=evaluate("""async ()=>{
+              const host=document.querySelector('#navbar'),seen=[],start=scrollY,far=document.body.scrollHeight-innerHeight;
+              const watch=new MutationObserver(()=>seen.push(host.dataset.glass));
+              watch.observe(host,{attributes:true,attributeFilter:['data-glass']});
+              const frame=()=>new Promise(requestAnimationFrame);let farthest=0;
+              for(const to of [far,0])for(let i=1;i<=6;i++){
+                const from=scrollY;scrollTo({top:to===far?far*i/6:far*(1-i/6),behavior:'instant'});
+                farthest=Math.max(farthest,Math.abs(scrollY-from));await frame();await frame();
+              }
+              // A page that keeps its thread busy as it lands, longer than the glass waits for tiles.
+              const busy=ms=>{const end=performance.now()+ms;while(performance.now()<end);};
+              for(const to of [far,start]){
+                scrollTo({top:to,behavior:'instant'});await frame();busy(400);
+                await new Promise(r=>setTimeout(r));busy(120);await new Promise(r=>setTimeout(r,350));
+              }
+              watch.disconnect();
+              return {seen,farthest,now:host.dataset.glass};
+            }""")
+            assert crossing['farthest']>500 and crossing['seen']==[] and crossing['now']=='live',crossing
+            print(name,'crossed the page in big steps',crossing,flush=True)
+            # Where the new tiles take too long, the place it left is hidden after all, then replaced.
+            late=evaluate("""async ()=>{
+              const host=document.querySelector('#navbar'),seen=[],start=scrollY,post=Worker.prototype.postMessage,held=[];
+              let holding=true;
+              Worker.prototype.postMessage=function(m,...rest){
+                if(holding && m?.kind==='tile')held.push([this,m,rest]);else post.call(this,m,...rest);
+              };
+              const t0=performance.now(),watch=new MutationObserver(()=>seen.push([host.dataset.glass,Math.round(performance.now()-t0)]));
+              watch.observe(host,{attributes:true,attributeFilter:['data-glass']});
+              scrollTo({top:document.body.scrollHeight,behavior:'instant'});
+              await new Promise(r=>setTimeout(r,700));
+              holding=false;for(const [w,m,rest] of held)post.call(w,m,...rest);
+              await new Promise(r=>setTimeout(r,400));
+              Worker.prototype.postMessage=post;watch.disconnect();
+              scrollTo({top:start,behavior:'instant'});await new Promise(r=>setTimeout(r,400));
+              return seen;
+            }""")
+            assert [s for s,_ in late]==['pending','live'] and 250<=late[0][1]<=600 and late[1][1]>=690,late
+            print(name,'late tiles',late,flush=True)
+            # Jump to a distant restoration position outside the resident tiles: it must be painted.
             result=evaluate("""async ()=>{
               const {engine}=await import('/playground/navbar.ts');
               const before=engine.stats().rasterizations;
               scrollTo({top:document.body.scrollHeight,behavior:'instant'});
               window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
-              const hidden=document.querySelector('#navbar canvas').style.visibility==='hidden';
               await new Promise(r=>setTimeout(r,450));
               const root=document.scrollingElement;
-              return {hidden,refilled:engine.stats().rasterizations>before,atDestination:Math.abs(scrollY-(root.scrollHeight-root.clientHeight))<=1};
+              return {refilled:engine.stats().rasterizations>before,atDestination:Math.abs(scrollY-(root.scrollHeight-root.clientHeight))<=1};
             }""")
-            assert result=={'hidden':True,'refilled':True,'atDestination':True},result
+            assert result=={'refilled':True,'atDestination':True},result
             evaluate(ready)
             compare_body(evaluate,screenshot,region)
             if args.motion:
