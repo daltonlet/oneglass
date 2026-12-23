@@ -22,7 +22,7 @@ OneGlass reads the page beneath a glass element straight from the DOM, rebuilds 
 npm install oneglass
 ```
 
-> **Status:** pre-release (0.1). The API may still change before 1.0.
+> **Status:** pre-release (0.4). The API may still change before 1.0. Upgrading from 0.3? The default glass looks different: see the [changelog](https://github.com/daltonlet/oneglass/blob/main/packages/oneglass/CHANGELOG.md).
 
 ## Contents
 
@@ -486,7 +486,7 @@ An element with glass behind its content. It renders exactly the element you ask
 | `variant` | `'regular'` or `'clear'` | Apple's name for its two glasses, as SwiftUI's `glassEffect`. |
 | `tint` | CSS color or number | A color tints the glass at its own strength; a number mixes toward `material.tintColor`. |
 | `scheme` | `'auto'`, `'backdrop'`, `'light'`, `'dark'` | Follow the element's `color-scheme`, [follow what's behind the glass](#glass-that-adapts-to-its-backdrop), or pin one. Default: `backdrop` for `regular` glass with content in it, otherwise `auto`. |
-| `interactive` | `boolean` or options | Answer a press as iOS glass does ([guide](#apples-glass-variant-tint-interactive)). Options: `grow` (px; default 6 for a mouse, 15 for touch), `flex` (default `true`). |
+| `interactive` | `boolean` or options | Answer a press as iOS glass does ([guide](#apples-glass-variant-tint-interactive)). Options: `grow` (px; default 6 for a mouse, 16 for touch and less on larger glass), `flex` (default `true`). |
 | `material` | `GlassMaterial` | [Parameters](#parameters) over the preset. Changes apply in place and the glass springs to them; no need to memoize. |
 | `transition` | `boolean` or spring | How material changes reach the glass. Default: a critically damped spring with a 0.35 s response, so a hover or a held state eases in. `false` jumps; `{ response: 0.6 }` sets the pace. |
 | `fixed` | `boolean` | Force a fixed lens. Detected for an element in a fixed or sticky header (or fixed itself); set it for a lens positioned beside a scroller. |
@@ -758,7 +758,7 @@ It leaves out:
 - 3D transforms, which draw at their on-screen bounding box;
 - SVG images, as `<img>` or CSS backgrounds, and inside inline SVG: text, images, `<use>`, gradients, patterns, clip paths, masks and filters;
 - scroll-driven animations;
-- other glass: lenses don't refract each other yet;
+- other glass: lenses don't refract each other yet, except that a panel (menu, dialog, sheet, popover) shows the glass it covers, and glass inside a panel or control shows what it sits on;
 - `position: fixed` elements, and the sticky header carrying the glass, in the backdrop of a fixed lens;
 - anything under `data-glass-exclude`. Use it on content that changes constantly (a clock, a counter) so it doesn't trigger re-reads.
 
