@@ -166,6 +166,11 @@ export interface LiftSpec {
   peakAt: number;
   /** Keep the lift for at least this long after a press, in milliseconds. */
   dwell: number;
+  /**
+   * A push at the start of the rise and of the fall, in seconds of the spring's own acceleration,
+   * so the thumb answers in the first frame rather than easing off the mark.
+   */
+  kick?: { rise: number; fall: number };
 }
 /** Rida's tab-bar lift: rise ζ1 r0.25, fall ζ1 r0.2 (clamped). */
 export const tabLift: LiftSpec = {
@@ -183,15 +188,16 @@ export const switchLift: LiftSpec = {
 };
 
 /**
- * The lift of a control's thumb, after Glisse's switch and slider: one spring both ways (ζ0.89,
- * r0.14, its 2000/80 stiffness and damping), quick and barely overshooting, and a 120 ms dwell so
- * a tap still shows the lens.
+ * The lift of a control's thumb, with the numbers UiUi found in iOS's lens view (by way of
+ * Moerat's Liquid Glass): a springy rise with a push at the start, held for at least 220 ms so a
+ * tap still shows the lens, and a slow fall that dips just below rest as it lands.
  */
 export const controlLift: LiftSpec = {
-  rise: { dampingRatio: 0.89, response: 0.14 },
-  fall: { dampingRatio: 0.89, response: 0.14, clamp: true },
-  peakAt: 0.99,
-  dwell: 120,
+  rise: { dampingRatio: 0.625, response: 0.27 },
+  fall: { dampingRatio: 0.7, response: 0.5 },
+  peakAt: 0,
+  dwell: 220,
+  kick: { rise: 0.032, fall: 0.016 },
 };
 
 /** Press-and-hold lift: resting, rising, peaked, waiting for the peak, falling. */
@@ -199,8 +205,12 @@ export function liftMachine(spec: LiftSpec) {
   const spring = new Spring(0, spec.rise);
   let phase: 'resting' | 'rising' | 'peaked' | 'waiting' | 'falling' = 'resting',
     pressedAt = 0;
+  const push = (to: number, { response }: SpringSpec, seconds = 0) => {
+    spring.velocity += (to - spring.target) * ((2 * Math.PI) / response) ** 2 * seconds;
+  };
   const fall = () => {
     phase = 'falling';
+    push(0, spec.fall, spec.kick?.fall);
     spring.to(0, spec.fall);
   };
   return {
@@ -216,6 +226,7 @@ export function liftMachine(spec: LiftSpec) {
     press() {
       pressedAt = performance.now();
       phase = 'rising';
+      push(1, spec.rise, spec.kick?.rise);
       spring.to(1, spec.rise);
     },
     release() {

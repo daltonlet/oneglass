@@ -28,7 +28,7 @@ npm install oneglass
 
 - [Quick start](#quick-start)
 - [How it works](#how-it-works)
-- [Guides](#guides): [shape](#shape), [light and dark](#light-and-dark), [backdrop tone](#backdrop-tone), [fallbacks and accessibility](#fallbacks-and-accessibility), [scroll containers](#scroll-containers), [canvas and video](#canvas-and-video), [moving glass](#moving-glass), [controls](#controls), [tab bar](#tab-bar), [debugging](#debugging)
+- [Guides](#guides): [shape](#shape), [light and dark](#light-and-dark), [adapting to the backdrop](#glass-that-adapts-to-its-backdrop), [backdrop tone](#backdrop-tone), [fallbacks and accessibility](#fallbacks-and-accessibility), [scroll containers](#scroll-containers), [canvas and video](#canvas-and-video), [moving glass](#moving-glass), [controls](#controls), [tab bar](#tab-bar), [debugging](#debugging)
 - [React API](#react-api)
 - [Engine API](#engine-api)
 - [Materials](#materials): [presets](#presets), [parameters](#parameters)
@@ -127,19 +127,45 @@ Apple's glasses (`regular`, `clear`, `field`) size their rim to the glass, as iO
 
 ### Light and dark
 
-`regular`, `clear`, `field` and `liquid` turn into their dark versions wherever the element's `color-scheme` is dark. Set `color-scheme: light dark` on `:root` to follow the system, or set `light` or `dark` on any element to force it. A page that declares no `color-scheme` is light. The switch happens in place, with no remount, including when a theme toggle changes an attribute or class.
+`regular` glass turns light or dark with [what's behind it](#glass-that-adapts-to-its-backdrop). `clear`, `field` and `liquid` turn into their dark versions wherever the element's `color-scheme` is dark, and so does `regular` with `scheme="auto"`. Set `color-scheme: light dark` on `:root` to follow the system, or set `light` or `dark` on any element to force it. A page that declares no `color-scheme` is light. The switch happens in place, with no remount, including when a theme toggle changes an attribute or class.
 
 ```tsx
-<Glass />                                                  // regular, follows color-scheme
-<Glass material={{ scheme: 'light' }} />                   // always light
+<Glass>…</Glass>                                           // regular, follows what's behind it
+<Glass scheme="auto">…</Glass>                             // follows color-scheme
+<Glass scheme="light" />                                   // always light
 <Glass preset="regularDark" />                             // always dark
 ```
 
 Other presets read whatever is behind them, so they work on either. The tab bar and controls follow the scheme too: the tab bar takes its ink from CSS `color` and its selected tab from `accent-color`, and the controls use `light-dark()`.
 
+### Glass that adapts to its backdrop
+
+On iOS, a bar over a dark photo goes dark, and its labels turn white. `regular` glass, the default, does the same with nothing to set:
+
+```tsx
+<Glass as="nav">…</Glass>
+```
+
+The glass turns light or dark with what passes beneath it and crossfades between the two, and its text turns with it. There's nothing to mark up and nothing to listen to. It leans to your page's own scheme and ignores a dark stripe passing by, so it changes only when the backdrop really has.
+
+- **Your text color stays yours** until the glass goes against the page's scheme. Then the element's `color` becomes black or white. Text with a color of its own keeps it.
+- **To choose the ink,** style the side: `.navbar[data-glass-scheme='dark'] { color: #cfe3ff }`.
+- **Everything inside follows,** since the element's `color-scheme` changes too: `light-dark()`, form controls, and other glass.
+- **Small glass side by side changes together,** so a row of buttons never splits between light and dark.
+- **A strong tint decides for itself:** blue glass gets white text whatever is behind it.
+
+The tab bar and `GlassMenu` do it too. To turn it off, set `scheme="auto"`, and the glass follows the element's `color-scheme`. To turn it on for `clear`, `field` or `liquid`, set `scheme="backdrop"`. From the engine, `scheme` is a field of the material: `attachLens(el, { preset: 'liquid', scheme: 'backdrop' })`.
+
+Two kinds of `regular` glass don't adapt unless you ask with `scheme="backdrop"`:
+
+- **Glass with nothing inside it,** such as a layer placed behind a label. It can't turn text it doesn't hold. When you ask, style the label from the layer: `.layer[data-glass-scheme='dark'] ~ .label { color: white }`.
+- **Glass inside other glass,** which takes the outer glass's side.
+
+`clear` glass stays readable in its own way. It keeps to the page's scheme, measures how bright and how busy its backdrop is, and adds only what its text needs: a soft veil where the backdrop comes close to the text's color, and a little frost over fine print. Over a calm photo it stays clear. `scheme="auto"` turns this off too.
+
 ### Backdrop tone
 
-iOS 26 keeps the content on its glass legible by watching what passes beneath it: dark symbols over a light photo, light ones over a dark section. `tone` does the same. The lens measures the backdrop it already samples, on the GPU, and marks its element `data-glass-tone="light"` or `"dark"`, so CSS can follow it:
+To handle the change yourself, `tone` only reports it. The lens measures the backdrop it already samples, on the GPU, and marks its element `data-glass-tone="light"` or `"dark"`, so CSS can follow it:
 
 ```tsx
 <Glass as="nav" fixed preset="liquid" tone className="navbar">…</Glass>
@@ -204,14 +230,14 @@ Glass follows the page by default. For an app shell that scrolls an element inst
 
 On iOS, Safari reports an element's scroll offset on more frames than the document's (about 103 against 77 positions a second on an iPhone 17 Pro Max), so fixed glass over it moves more smoothly. The trade-offs: Safari doesn't draw a full-screen fixed element beneath its floating toolbar, and doesn't minimize its toolbars while an element scrolls. Keep page scrolling unless your app is already an app shell.
 
-For a lens over one scroll panel, pass the panel's ref. The lens is fixed relative to the panel:
+For a lens over one scroll panel, pass the panel's ref, and `fixed`, since it stays put while the panel scrolls beneath it. (Without `fixed` it looks the same, but redraws on the page's own thread as the panel scrolls.)
 
 ```tsx
 const panel = useRef<HTMLDivElement>(null);
 
 <div className="frame">                      {/* position: relative */}
   <div ref={panel} className="panel">…</div>  {/* overflow: auto */}
-  <Glass scroller={panel} preset="clear" className="panel-lens" />
+  <Glass fixed scroller={panel} preset="clear" className="panel-lens" />
 </div>
 ```
 
@@ -407,6 +433,7 @@ An element with glass behind its content. It renders exactly the element you ask
 | `preset` | `PresetName` | A [preset](#presets) to start from. With no preset or material, Apple's `regular`. |
 | `variant` | `'regular'` or `'clear'` | Apple's name for its two glasses, as SwiftUI's `glassEffect`. |
 | `tint` | CSS color or number | A color tints the glass at its own strength; a number mixes toward `material.tintColor`. |
+| `scheme` | `'auto'`, `'backdrop'`, `'light'`, `'dark'` | Follow the element's `color-scheme`, [follow what's behind the glass](#glass-that-adapts-to-its-backdrop), or pin one. Default: `backdrop` for `regular` glass with content in it, otherwise `auto`. |
 | `interactive` | `boolean` or options | Answer a press as iOS glass does ([guide](#apples-glass-variant-tint-interactive)). Options: `grow` (px; default 6 for a mouse, 15 for touch), `flex` (default `true`). |
 | `material` | `GlassMaterial` | [Parameters](#parameters) over the preset. Changes apply in place and the glass springs to them; no need to memoize. |
 | `transition` | `boolean` or spring | How material changes reach the glass. Default: a critically damped spring with a 0.35 s response, so a hover or a held state eases in. `false` jumps; `{ response: 0.6 }` sets the pace. |
@@ -533,7 +560,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames`, `debug`,
 | `update(material, options?)` | Merge parameters into the material. The glass springs from what it shows to the result; `{ transition: false }` jumps (for a material you drive every frame yourself), and `{ transition: { response, dampingRatio } }` sets the spring. |
 | `set(material, options?)` | Replace the material; fields it leaves out go back to the preset's or the defaults. Springs as `update` does. |
 | `invalidate()` | Re-measure after the element moves in a way observers can't see. (Transitions and animations are followed already.) |
-| `scheme()` | `'light'` or `'dark'`, as the lens last read its element. |
+| `scheme()` | `'light'` or `'dark'`: the element's scheme as last read, or the side taken with `scheme: 'backdrop'`. |
 | `tone()` | `{ tone, luminance }` as last measured, when the lens follows the [backdrop's tone](#backdrop-tone); otherwise `undefined`. |
 | `dispose()` | Detach. |
 
@@ -595,7 +622,7 @@ Defaults apply where neither the preset nor your material sets a value. Ranges a
 | **Start** | | | |
 | `preset` | `regular` when nothing else is set | | A preset name; the other fields override it. |
 | `variant` | | `regular`, `clear` | Apple's name for its two glasses; the same as `preset`. |
-| `scheme` | `'auto'` | `auto`, `light`, `dark` | Which variant of a light-and-dark preset to use. |
+| `scheme` | `'backdrop'` for `regular` with content, else `'auto'` | `auto`, `light`, `dark`, `backdrop` | Which variant of a light-and-dark preset to use; `backdrop` [follows what's behind the glass](#glass-that-adapts-to-its-backdrop). |
 | **Shape** | | | |
 | `radius` | CSS `border-radius` | 0 – 200 | Corner radius, when it should differ from the element's. |
 | `bevel` | 0 px | 0 – 120 | Width of the curved rim. Zero follows the corner radius. |
@@ -627,6 +654,7 @@ Defaults apply where neither the preset nor your material sets a value. Ranges a
 | `glow` | 0 | 0 – 1 | Broad highlight on the corners along the light axis. |
 | `glowSpread` | 0.5 | 0.05 – 1 | How wide the glow spreads. |
 | `rimLine` | 0 | −1 – 1 | Thin line just inside the edge: white when positive, a dark hairline when negative. |
+| `ambient` | 0 | 0 – 1.5 | How much the rim picks up bright color from just outside the glass. 1 in `regular` and `clear`. |
 | `rimLineWidth` | 1 px | 0.25 – 6 | Width of the rim line. |
 | `innerShadow` | 0 | 0 – 1 | Darkening of the rim facing away from the light. |
 | `innerShadowWidth` | 8 px | 1 – 48 | Width of the inner shadow. |
@@ -704,6 +732,7 @@ OneGlass grew out of the work of people who showed what glass on the web could b
 - **Aave**, whose [Building glass for the web](https://aave.com/design/building-glass-for-the-web) laid out the lens principles so clearly. The `aaveSwitch` and `aaveDome` presets carry their name.
 - **Sam Asante**, whose [liquid-glass](https://github.com/samasante/liquid-glass) is a fantastic derivation of Aave's lens principles into a lens over the live DOM.
 - **Kelvin Zhang**, whose [Glisse](https://glisse.kelvinzhang.com) measured Apple's Liquid Glass and its controls so carefully: the `regular`, `clear` and `field` presets, the switch, slider, segmented control, buttons, stepper and fields, the press that `interactive` gives any glass, and the SwiftUI-style `variant`, `tint` and `interactive` all follow its numbers and names.
+- **Moerat**, whose [Liquid Glass](https://moerat.dev/liquid-glass) is the most beautiful we've seen on the web. OneGlass's frost follows the way theirs averages light, and `regular` glass turns light and dark the way their glass changes with what's behind it. Thanks too to those Moerat builds on and credits: [Glass HQ](https://github.com/Glass-HQ/liquid-glass), for the renderer it began from, and **ktiays**, for the motion and optics of [UiUi](https://github.com/ktiays/UiUi), [Respring](https://github.com/ktiays/Respring) and [IPR](https://github.com/ktiays/IPR).
 - **Luca Perullo**, whose [simple-liquid-glass](https://github.com/lucaperullo/simple-liquid-glass) benchmark tooling set the bar for measuring glass honestly, and shaped how OneGlass measures itself.
 
 From there, OneGlass brings its own: a scene reader that rebuilds the DOM into texture tiles, a compositor that redraws only what changed, and fixed glass that samples the scroll position twice a frame to keep up with native scrolling, momentum and rubber-banding on every browser.

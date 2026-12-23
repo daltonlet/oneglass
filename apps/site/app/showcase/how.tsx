@@ -1,6 +1,7 @@
 'use client';
 import { useRef, useState } from 'react';
 import { Glass } from 'oneglass/react';
+import { Adapts } from './adapts';
 import { Art } from './art';
 import { Code } from './code';
 import { Section, Subhead } from './section';
@@ -45,6 +46,8 @@ export function HowItWorks() {
         <Fixed />
         <Flowing />
       </div>
+
+      <Adapts />
     </Section>
   );
 }
@@ -64,6 +67,7 @@ function Fixed() {
           ))}
         </div>
         <Glass
+          fixed
           className="scroll-lens"
           scroller={panel}
           preset="clear"
@@ -82,7 +86,7 @@ function Fixed() {
 // .bar { position: fixed; top: 12px; … }
 
 // Over a scroll panel rather than the page:
-<Glass scroller={panelRef} className="lens" />`}</Code>
+<Glass fixed scroller={panelRef} className="lens" />`}</Code>
     </article>
   );
 }

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Glass studies · Canvas cost</title>
+    <style>
+      body {
+        margin: 0;
+        padding: 16px;
+        font:
+          15px/1.45 system-ui,
+          sans-serif;
+        min-height: 6000px;
+        background: linear-gradient(#fff, #dfe7f5 50%, #fff);
+      }
+      #panel {
+        position: fixed;
+        z-index: 2;
+        inset: 12px 12px auto;
+        padding: 14px;
+        border-radius: 16px;
+        background: #fff;
+        box-shadow: 0 4px 24px rgb(0 0 0 / 0.2);
+      }
+      button {
+        font: inherit;
+        padding: 10px 18px;
+        border: 0;
+        border-radius: 20px;
+        background: #0071e3;
+        color: #fff;
+      }
+      pre {
+        margin: 10px 0 0;
+        max-height: 55vh;
+        overflow: auto;
+        font:
+          11px/1.45 ui-monospace,
+          monospace;
+      }
+      canvas {
+        display: block;
+      }
+      #stage {
+        position: fixed;
+        left: 0;
+        bottom: 0;
+      }
+      #stage canvas {
+        position: absolute;
+        bottom: 0;
+        left: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="panel">
+      <button id="run">Run (about 45 s)</button> <button id="copy" hidden>Copy</button>
+      <pre id="out">
+Does a canvas owned by a worker cost anything while it isn't drawing? Tap Run and leave the page alone: it scrolls by itself.</pre>
+    </div>
+    <div id="stage"></div>
+    <script type="module" src="./canvas-cost.ts"></script>
+  </body>
+</html>

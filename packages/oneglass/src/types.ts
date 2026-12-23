@@ -71,10 +71,23 @@ export interface RenderJob {
   clip: Rect;
   /** Texture pixels per CSS pixel. */
   scale: number;
+  /** The part of the scene the texture holds now, when that isn't all of `sheet` (a ring of tiles). */
+  painted?: Rect;
   /** Output pixels per CSS pixel; defaults to `scale`. */
   outputScale?: number;
   material: ResolvedMaterial;
   layers?: LayerState;
-  /** Also measure the backdrop's luminance under the lens (`Optics.tone`). */
+  /** Also measure the backdrop under the lens (`Optics.tone`). */
   tone?: boolean;
+}
+
+/** The backdrop under a lens, as the renderer measures it (`Optics.tone`). Shares and detail are 0–1. */
+export interface BackdropReading {
+  /** Mean relative luminance, in linear light. */
+  luminance: number;
+  /** Fine detail: near 0 over flat color and photos, 0.4 and up over text. */
+  detail: number;
+  /** The share of it that is bright (over 60% gray), and that is dark (under 40%). */
+  bright: number;
+  dark: number;
 }

@@ -1,12 +1,12 @@
 import { makeOptics } from './optics';
-import type { RenderJob } from './types';
+import type { BackdropReading, RenderJob } from './types';
 
 type Reply =
   | { kind: 'ready' }
   | { kind: 'frame'; frame: ImageBitmap }
   | { kind: 'failed' }
-  | { kind: 'tone'; id: number; luminance?: number };
-type ToneHandler = (luminance: number | undefined) => void;
+  | { kind: 'tone'; id: number; reading?: BackdropReading };
+type ToneHandler = (reading: BackdropReading | undefined) => void;
 
 /** The engine serializes submissions; one graphics context serves every scene. */
 export class Backend {
@@ -34,7 +34,7 @@ export class Backend {
           if (data.kind === 'tone') {
             const handler = this.tones.get(data.id);
             this.tones.delete(data.id);
-            handler?.(data.luminance);
+            handler?.(data.reading);
           } else if (this.pending) this.pending(data);
           else if (data.kind === 'frame') data.frame.close();
           else if (data.kind === 'failed') this.fallback();
@@ -94,7 +94,7 @@ export class Backend {
     }
     this.reset();
   }
-  /** `onTone` receives the backdrop's luminance when `job.tone` asks for it. */
+  /** `onTone` receives the backdrop as measured when `job.tone` asks for it. */
   async render(
     job: RenderJob,
     sheet: HTMLCanvasElement,

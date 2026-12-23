@@ -51,7 +51,7 @@ with sync_playwright() as playwright:
             page.wait_for_selector(".sc-stage[data-view='sees']")
             page.get_by_role('radio', name='Glass', exact=True).click()
             # Lenses in the page draw once they are on screen.
-            page.locator('#how .scroll-frame').scroll_into_view_if_needed()
+            page.locator('#how .scroll-frame >> nth=0').scroll_into_view_if_needed()
             page.wait_for_function(LIVE_ALL, arg='.scroll-lens', timeout=10000)
             page.locator('#presets').scroll_into_view_if_needed()
             page.wait_for_function(LIVE_ALL, arg='.preset-lens', timeout=15000)
@@ -67,10 +67,11 @@ with sync_playwright() as playwright:
             page.locator('.lab-row', has_text='Refraction').locator('input').fill('-40')
             page.wait_for_function("document.querySelector('.lab-panel .code code').textContent.includes('refraction: -40')")
             assert before != page.locator('.lab-panel .code code').inner_text()
-            # The theme toggle switches the page and its glass to dark.
-            page.get_by_role('radio', name='Dark theme').click()
+            # The theme toggle switches the page and its glass to dark. (Dispatched: Next's draggable
+            # development badge may be parked over it.)
+            page.get_by_role('radio', name='Dark theme').dispatch_event('click')
             page.wait_for_function("document.querySelector('.sc').dataset.theme==='dark' && getComputedStyle(document.querySelector('.sc')).colorScheme==='dark'")
-            page.get_by_role('radio', name='System theme').click()
+            page.get_by_role('radio', name='System theme').dispatch_event('click')
             # Controls respond: a controlled switch, and a menu whose pick changes its label.
             page.locator('#components').scroll_into_view_if_needed()
             switch = page.get_by_role('switch', name='Notifications')

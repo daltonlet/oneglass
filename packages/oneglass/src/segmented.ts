@@ -1,6 +1,6 @@
 import { glassThumb, thumbRest, type ThumbOptions } from './controls';
 import type { GlassMaterial } from './material';
-import { animator, reducedMotion, Spring, type LiftSpec, type SpringSpec } from './motion';
+import { animator, controlLift, reducedMotion, Spring, type LiftSpec, type SpringSpec } from './motion';
 
 /*
  * A segmented control, after Glisse's (iOS 26): a field-glass track, a white pill under the
@@ -11,13 +11,8 @@ import { animator, reducedMotion, Spring, type LiftSpec, type SpringSpec } from 
 /** The selection's slide at rest and while dragged (Glisse's 1024/58.9 and 2500/94). */
 const SLIDE: SpringSpec = { dampingRatio: 0.92, response: 0.2 };
 const DRAGGED: SpringSpec = { dampingRatio: 0.94, response: 0.13 };
-/** The selection's lift (Glisse's 676/47.8), both ways. */
-export const segmentLift: LiftSpec = {
-  rise: { dampingRatio: 0.92, response: 0.24 },
-  fall: { dampingRatio: 0.92, response: 0.24, clamp: true },
-  peakAt: 0.99,
-  dwell: 120,
-};
+/** The selection's lift: the other controls'. */
+export const segmentLift: LiftSpec = controlLift;
 /** The lifted selection: a light lens that magnifies the labels a little, under a fine rim. */
 // prettier-ignore
 export const segmentThumbHeld: GlassMaterial = {
@@ -128,12 +123,35 @@ export function bindSegmented(
     return best;
   };
   const disabled = () => root.getAttribute('aria-disabled') === 'true';
+  // A faint pill under a hovering mouse, which slides from segment to segment (Moerat's). CSS draws
+  // and eases it, from the box written here.
+  function hover(i: number) {
+    if (i < 0 || i === selected || pointer !== null || disabled()) return void delete root.dataset.hover;
+    const { x, width } = slot(i);
+    root.style.setProperty('--lg-hover-x', `${x}px`);
+    root.style.setProperty('--lg-hover-w', `${width}px`);
+    if (root.dataset.hover !== undefined) return;
+    // It appears where it is, rather than sliding in from where it last was.
+    void getComputedStyle(root, '::before').translate;
+    root.dataset.hover = '';
+  }
+  root.addEventListener(
+    'pointermove',
+    (e) => {
+      if (e.pointerType !== 'mouse') return;
+      const segment = (e.target as Element).closest<HTMLElement>('[role="radio"]');
+      hover(segment ? segments().indexOf(segment) : -1);
+    },
+    on,
+  );
+  root.addEventListener('pointerleave', () => hover(-1), on);
   root.addEventListener(
     'pointerdown',
     (e) => {
       if (!e.isPrimary || e.button !== 0 || disabled()) return;
       const segment = (e.target as Element).closest<HTMLElement>('[role="radio"]');
       pressedOn = segment ? segments().indexOf(segment) : -1;
+      hover(-1);
       pointer = e.pointerId;
       startX = e.clientX;
       dragging = false;
@@ -230,6 +248,9 @@ export function bindSegmented(
     refresh: glass.refresh,
     dispose() {
       events.abort();
+      delete root.dataset.hover;
+      root.style.removeProperty('--lg-hover-x');
+      root.style.removeProperty('--lg-hover-w');
       resize.disconnect();
       drive.dispose();
     },

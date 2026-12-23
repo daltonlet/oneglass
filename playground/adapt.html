@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Glass studies · Adapting</title>
+    <script>
+      // ?dist loads the built package instead of the source.
+      const dist = new URLSearchParams(location.search).has('dist');
+      const map = document.createElement('script');
+      map.type = 'importmap';
+      map.textContent = JSON.stringify({
+        imports: { oneglass: dist ? '/packages/oneglass/dist/index.js' : '/packages/oneglass/src/index.ts' },
+      });
+      document.currentScript.after(map);
+    </script>
+    <style>
+      :root {
+        color-scheme: light;
+        font:
+          15px/1.4 system-ui,
+          sans-serif;
+      }
+      body {
+        margin: 0;
+        background: #fff;
+        color: #111;
+      }
+      section {
+        padding: 20px;
+      }
+      section.dark {
+        color-scheme: dark;
+        background: #111;
+        color: #fff;
+      }
+      h2 {
+        margin: 0 0 12px;
+        font-size: 15px;
+      }
+      .cells {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 40px;
+      }
+      .cell {
+        position: relative;
+        width: 250px;
+        height: 130px;
+        overflow: hidden;
+        border-radius: 16px;
+        color: #111;
+        font-size: 14px;
+        line-height: 17px;
+      }
+      .lens {
+        position: absolute;
+        left: 25px;
+        top: 37px;
+        width: 200px;
+        height: 56px;
+        display: grid;
+        place-items: center;
+        border-radius: 28px;
+        font-weight: 600;
+      }
+      section.dark .lens {
+        color: #fff;
+      }
+      section.light .lens {
+        color: #000;
+      }
+      .white {
+        background: #fff;
+      }
+      .black {
+        background: #000;
+        color: #eee;
+      }
+      .gray {
+        background: #777;
+      }
+      .photo {
+        background: linear-gradient(120deg, #f7b267, #f25c54 55%, #7d2e68);
+      }
+      .night {
+        background: linear-gradient(120deg, #0b132b, #1c2541 60%, #3a506b);
+      }
+      .row {
+        display: flex;
+        position: relative;
+        height: 110px;
+        align-items: center;
+        padding: 0 30px;
+        margin-bottom: 16px;
+        border-radius: 16px;
+      }
+      .split {
+        background: linear-gradient(90deg, #000 30%, #fff 30%);
+      }
+      .pill {
+        display: grid;
+        place-items: center;
+        flex: none;
+        height: 44px;
+        width: 120px;
+        border-radius: 22px;
+      }
+      .swatches {
+        background: #22242a;
+        width: 700px;
+      }
+      .bar {
+        width: 300px;
+        height: 56px;
+        border-radius: 28px;
+      }
+      .swatch {
+        width: 56px;
+        height: 56px;
+        border-radius: 28px;
+        margin: 0 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <script type="module" src="./adapt.ts"></script>
+  </body>
+</html>

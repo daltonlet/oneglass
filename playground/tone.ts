@@ -3,8 +3,11 @@
 // should settle on the band's tone (`data-expect`); a swatch flips between white and black under
 // its lens. Content over the glass switches color in CSS from `data-glass-tone`. Flags:
 // ?worker=off, ?dist, ?tone=off (the same lenses without following the tone, to compare cost).
+// ?scheme=backdrop makes the same lenses Apple's `regular` glass that turns light or dark with its
+// backdrop, ink included, instead of only reporting the tone (`&page=dark` on a dark page).
+// ?scheme=default is the same with no material at all: `regular`, which does so by itself.
 // `window.__tone` has the engine, the lenses and `log`, every `onTone` call.
-import { createGlassEngine, type BackdropTone } from 'oneglass';
+import { createGlassEngine, type BackdropTone, type GlassMaterial } from 'oneglass';
 
 const flags = new URLSearchParams(location.search);
 const engine = createGlassEngine({ worker: flags.get('worker') !== 'off' });
@@ -18,13 +21,18 @@ const follow = (name: string) => (tone: BackdropTone) => {
   if (name === 'bar') document.getElementById('bar-tone')!.textContent = tone.tone;
 };
 
-const options = (name: string) => (off ? {} : { onTone: follow(name) });
-const bar = scene.attachLens(document.getElementById('bar')!, { preset: 'clear' }, options('bar'));
-const sticky = scene.attachLens(document.getElementById('sticky')!, { preset: 'clear' }, options('sticky'));
+const bare = flags.get('scheme') === 'default',
+  backdrop = bare || flags.get('scheme') === 'backdrop';
+if (flags.get('page') === 'dark') document.documentElement.style.colorScheme = 'dark';
+const glass: GlassMaterial = bare ? {} : backdrop ? { preset: 'regular', scheme: 'backdrop' } : { preset: 'clear' };
+const options = (name: string) =>
+  off ? {} : backdrop ? { onScheme: (dark: boolean) => log.push({ name, tone: dark ? 'dark' : 'light', luminance: NaN, at: performance.now() }) } : { onTone: follow(name) };
+const bar = scene.attachLens(document.getElementById('bar')!, glass, options('bar'));
+const sticky = scene.attachLens(document.getElementById('sticky')!, glass, options('sticky'));
 const chips = [...document.querySelectorAll<HTMLElement>('.band .chip')].map((chip, i) =>
-  scene.attachLens(chip, { preset: 'clear' }, options(`chip${i}`)),
+  scene.attachLens(chip, glass, options(`chip${i}`)),
 );
-const swatch = scene.attachLens(document.getElementById('swatch-chip')!, { preset: 'clear' }, options('swatch'));
+const swatch = scene.attachLens(document.getElementById('swatch-chip')!, glass, options('swatch'));
 document.getElementById('flip')!.addEventListener('click', () => {
   const el = document.getElementById('swatch')!;
   el.style.background = el.style.background === 'rgb(16, 18, 22)' ? '#fafafa' : '#101216';

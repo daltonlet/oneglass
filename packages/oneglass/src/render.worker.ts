@@ -1,5 +1,5 @@
 import { makeOptics } from './optics';
-import type { RenderJob } from './types';
+import type { BackdropReading, RenderJob } from './types';
 
 type Message =
   | { kind: 'probe' }
@@ -25,7 +25,7 @@ self.onmessage = ({ data }: MessageEvent<Message>) => {
       self.postMessage({ kind: 'frame', frame }, { transfer: [frame] });
       if (data.job.tone) {
         const id = data.job.id;
-        const send = (luminance: number | undefined) => self.postMessage({ kind: 'tone', id, luminance });
+        const send = (reading: BackdropReading | undefined) => self.postMessage({ kind: 'tone', id, reading });
         try {
           optics.tone(data.job, send);
         } catch {

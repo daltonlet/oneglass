@@ -197,6 +197,13 @@ export interface LensConfig {
    */
   tint?: string | number;
   /**
+   * Light or dark glass. `backdrop` follows what's behind it, as iOS 26 does, and turns its text
+   * with it; `auto` follows the element's CSS `color-scheme`; `light` and `dark` pin one. `regular`
+   * glass with content in it defaults to `backdrop`, everything else to `auto`.
+   * @example scheme="auto"
+   */
+  scheme?: GlassMaterial['scheme'];
+  /**
    * Answer a press as iOS 26 glass does: grow under the pointer, stretch toward a drag, light up
    * where it's touched and brighten its veil. Changing it reattaches the lens.
    * @example interactive
@@ -256,11 +263,12 @@ export interface LensConfig {
 
 // The material as written; the engine resolves the preset, scheme and radius. `material` overrides
 // the shorthands.
-const materialOf = ({ preset, variant, tint, material }: LensConfig): GlassMaterial => {
+const materialOf = ({ preset, variant, tint, scheme, material }: LensConfig): GlassMaterial => {
   const out: GlassMaterial = {};
   if (preset) out.preset = preset;
   if (variant) out.variant = variant;
   if (tint !== undefined) out.tint = tint;
+  if (scheme) out.scheme = scheme;
   return { ...out, ...material };
 };
 // Lens options from the config; `interactive` as a key, so an inline object doesn't reattach.
@@ -458,6 +466,7 @@ export const Glass = forwardRef(function Glass(
     preset,
     variant,
     tint,
+    scheme,
     interactive,
     material,
     fixed,
@@ -478,7 +487,7 @@ export const Glass = forwardRef(function Glass(
   const lens = useRef<Lens | null>(null);
   const exposed = useRef(lensRef);
   exposed.current = lensRef;
-  const latest = useMaterial(lens, { preset, variant, tint, material, transition });
+  const latest = useMaterial(lens, { preset, variant, tint, scheme, material, transition });
   const press = pressKey(interactive);
   const tone = toneKey({ tone: toneOption, onToneChange });
   const onTone = useLatest(onToneChange);
@@ -556,7 +565,7 @@ export const Glass = forwardRef(function Glass(
     [runtime, scoped, scroller, fixed, overflow, press, tone, ref],
   );
   // The frost the CSS fallback shows until the glass draws: the material's blur, in light.
-  const blur = resolveMaterial(materialOf({ preset, variant, tint, material }), { dark: false }).blur;
+  const blur = resolveMaterial(materialOf({ preset, variant, tint, scheme, material }), { dark: false }).blur;
   const style = {
     '--glass-blur': `${Math.round(blur * 100) / 100}px`,
     ...(rest as { style?: CSSProperties }).style,
@@ -904,8 +913,8 @@ export interface GlassMenuProps {
   /** Called when the menu opens or closes. */
   onOpenChange?: (open: boolean) => void;
   /**
-   * Glass for the button and the panel: Apple's `regular` (which follows the page's color
-   * scheme) by default; `liquid` shows more refraction.
+   * Glass for the button and the panel: Apple's `regular` (which turns light or dark with what's
+   * behind it) by default; `liquid` shows more refraction.
    * @default 'regular'
    */
   preset?: PresetName;
@@ -970,14 +979,16 @@ export function GlassMenu({
     if (open !== undefined && control.current && control.current.open !== open) control.current.set(open);
   }, [open]);
   const name = ariaLabel ?? (typeof label === 'string' ? label : undefined);
+  // The glass lies behind its label, so it has to be asked; controls.css turns what lies over it.
+  const scheme = preset === 'regular' ? 'backdrop' : undefined;
   return (
     <div className={className ? `lg-menu ${className}` : 'lg-menu'}>
       <button type="button" className="lg-menu-button" ref={button} aria-label={ariaLabel}>
-        <Glass as="span" className="lg-menu-glass" preset={preset} material={{ radius: 24, ...material }} />
+        <Glass as="span" className="lg-menu-glass" preset={preset} scheme={scheme} material={{ radius: 24, ...material }} />
         <span data-glass-exclude>{label}</span>
       </button>
       <div id={id} className="lg-menu-panel" role="menu" aria-label={name} ref={panel} hidden>
-        <Glass as="span" className="lg-menu-glass" preset={preset} material={{ radius: 32, ...material }} />
+        <Glass as="span" className="lg-menu-glass" preset={preset} scheme={scheme} material={{ radius: 32, ...material }} />
         <div className="lg-menu-content" data-glass-exclude>
           {items.map((item, i) => (
             <Fragment key={`${item.label}-${i}`}>

@@ -19,7 +19,7 @@ Liquid glass for the web: a WebGL engine that rebuilds the DOM under a glass ele
 | [`apps/site`](apps/site) | A Next.js demo site on the built package: the [showcase](apps/site/app/showcase), a one-file [sandbox](apps/site/app/sandbox/page.tsx), and React versions of the engine demos. |
 | [`playground`](playground) | Plain TypeScript demos served straight from the package source: the fixed navbar with its tuner, the tab bar device-test page, studies and scroll probes. |
 | [`tests`](tests) | Playwright suites for both. |
-| [`docs`](docs) | Design notes and measurements: the [fixed navbar and iOS audit](docs/fixed-navbar-audit.md) and the [glass components](docs/glass-components.md). |
+| [`docs`](docs) | Design notes and measurements: [keeping glass cheap](docs/performance.md), the [fixed navbar and iOS audit](docs/fixed-navbar-audit.md) and the [glass components](docs/glass-components.md). |
 | [`reference`](reference) | Rida's and Aave's original bundles, for comparison only. Nothing imports them. |
 
 ## Developing
@@ -64,6 +64,12 @@ uv run -q --with playwright==1.58.0 python tests/tabbar_browser.py --url 'http:/
 
 Run the tab bar suite again with `&scroller` added to the URL. The navbar suite compares glass and page pixels, checks the static optics, and exercises jumps, reloads and native smooth scrolling. In Safari, WebDriver screenshots don't capture a coherent compositor frame, so treat its motion figures as unreliable there ([details](docs/fixed-navbar-audit.md#measurements)).
 
+```bash
+uv run -q --with playwright==1.58.0 python tests/idle_browser.py --url http://127.0.0.1:4183 --react http://127.0.0.1:4174 --browsers webkit chromium
+```
+
+The idle suite checks that glass with nothing to do costs nothing, on a small page and all the way down the showcase. Run it after any change to how the engine reads, repaints or schedules, and read [keeping glass cheap](docs/performance.md) first: it has the rules and the slowdown they come from.
+
 Scroll behavior on iOS can only be judged on a device. Check in the iOS Simulator first, then on a phone with `?debug`.
 
 ## Sources
@@ -72,3 +78,4 @@ Scroll behavior on iOS can only be judged on a device. Check in the iOS Simulato
 - Aave's [Building glass for the web](https://aave.com/design/building-glass-for-the-web), for its lens principles, and the namesake of two presets.
 - Sam Asante's [liquid-glass](https://github.com/samasante/liquid-glass), a derivation of Aave's lens principles into a lens over the live DOM.
 - Luca Perullo's [simple-liquid-glass](https://github.com/lucaperullo/simple-liquid-glass), whose benchmark tooling shaped ours ([review](docs/simple-liquid-glass-review.md)).
+- Moerat's [Liquid Glass](https://github.com/unzoid/liquid-glass), whose blur and backdrop-adaptive glass shaped ours, and the work it credits: Glass HQ and ktiays ([review](docs/moerat-liquid-glass-review.md)).

@@ -18,7 +18,7 @@ import { scrollAssist } from './scroll-assist';
 import { chromeElastic } from './scroll-elastic';
 import { elementScroll, pageScroll, type ScrollSource } from './scroll-source';
 import { isPageRoot } from './scene-reader';
-import type { FrameReport } from './frame-meter';
+import { frameMeter, type FrameReport } from './frame-meter';
 import { lensMaterial, type MaterialChangeOptions } from './lens-material';
 import { opticalReach, type GlassMaterial } from './material';
 import {
@@ -28,6 +28,7 @@ import {
   type Rect,
   type SceneRoot,
   type SourceElement,
+  type BackdropReading,
 } from './types';
 
 interface Counters {
@@ -224,7 +225,8 @@ export function fixedDocumentLens(
 ) {
   const events = new AbortController();
   // Measured by the renderer from what it last drew; asked for after a frame, at most every 150 ms.
-  const tone = toneWatch(host, toneOptions?.tone, toneOptions?.onTone, () => output.tone(), () => restyle());
+  const measureBackdrop = () => output.tone();
+  const tone = toneWatch(host, toneOptions?.tone, toneOptions?.onTone, measureBackdrop, () => restyle(), () => look);
   const startup: LensStartup = { attached: performance.now() };
   // The page, or the element whose content scrolls behind this lens.
   const source: ScrollSource = isPageRoot(root)
@@ -252,6 +254,11 @@ export function fixedDocumentLens(
   // the glass painted behind the frame's background, drawn but unseen.
   const isolation = host.style.isolation;
   host.style.isolation = 'isolate';
+  // And the canvas is placed against the host. One laid out in a row beside a scroller (a pill in a
+  // positioned toolbar) isn't positioned itself, and its glass filled the toolbar instead.
+  const ownPosition = host.style.position,
+    needsPosition = getComputedStyle(host).position === 'static';
+  if (needsPosition) host.style.position = 'relative';
   // A sticky header carrying the glass moves with it, not with the page: fixed glass leaves it out
   // of the document it reads (as it does fixed elements), and re-measures the host while it can
   // still move on screen (before it sticks).
@@ -265,7 +272,7 @@ export function fixedDocumentLens(
     material = look.current;
     geometryDirty = true;
     sample();
-  });
+  }, measureBackdrop, source.element ?? document);
   let material = look.current,
     alive = true,
     // The host's style may have changed: re-read its radius and color scheme at the next sample.
@@ -390,11 +397,14 @@ export function fixedDocumentLens(
       frames(report) {
         frameCounts = report;
       },
-      tone: (luminance) => alive && tone?.feed(luminance),
+      tone: (reading) => alive && tone.feed(reading),
     },
     overflow,
   );
   const sampler = scrollSampler(sample);
+  // The scroll positions this lens was given, counted as its draws are: the most it could show.
+  let readCounts: FrameReport | undefined;
+  const reads = frameMeter((report) => (readCounts = report));
   const assist = scrollAssist(options, stats, events.signal);
   // Chrome on macOS rubber-bands in the compositor, out of the page's sight; rerun its model.
   const elastic = chromeElastic(source, events.signal);
@@ -422,7 +432,7 @@ export function fixedDocumentLens(
       discontinuity = false;
       setShown(true);
       stats.presented++;
-      if (tone?.due()) output.tone();
+      if (tone.due()) output.tone();
     } else if (result.missing) stats.starved++;
     // During continuous motion a shortfall keeps the previous frame; hiding would flash the
     // fallback. After a jump the previous frame shows the wrong place, so it is withdrawn.
@@ -624,6 +634,7 @@ export function fixedDocumentLens(
       if (y % 1) wholePixelReads = false;
       history.push({ t: now, y });
       steps.push({ t: now, y });
+      if (options.measureFrames) reads.drew(sampler.clock(), y, wholePixelReads ? 1 : outputScale());
       while (steps.length > 12 || (steps.length && now - steps[0].t > 200)) steps.shift();
       while (history.length > 8 || (history.length > 2 && now - history[0].t > 80)) history.shift();
       lastChange = now;
@@ -1184,8 +1195,9 @@ export function fixedDocumentLens(
     }
     if (patches.length > 64) listDamaged = true; // Many scattered changes: read it all again.
     // A container's attribute (a theme) can change the host's color scheme; a page has a fixed
-    // lens or two, so re-reading their style on any damage costs little.
-    styleDirty = true;
+    // lens or two, so re-reading their style on any change to the page costs little. An animation
+    // changes neither, and comes on every frame.
+    if (reason !== 'animation') styleDirty = true;
     if (strip && rect.x < strip.x + strip.width && rect.x + rect.width > strip.x) {
       const [a, b] = tileSpan(strip, rect.y, rect.y + rect.height);
       for (let k = a; k <= b; k++) if (current.has(k)) current.set(k, STALE);
@@ -1213,7 +1225,7 @@ export function fixedDocumentLens(
   resize.observe(host);
   const position = new MutationObserver(restyle);
   for (let el: HTMLElement | null = host; el; el = el.parentElement)
-    position.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+    position.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'hidden', 'data-glass-scheme'] });
   const passive = { signal: events.signal, passive: true };
   // A page lens wakes for any input that can scroll the page. A lens that follows its own element
   // scroller wakes only for input over that scroller or itself: woken by every wheel and touch on
@@ -1263,6 +1275,7 @@ export function fixedDocumentLens(
   }
   let frameCounts: FrameReport | undefined;
   output.measure(options.measureFrames);
+  reads.measure(options.measureFrames);
   output.start(options.worker);
   return {
     mode: () => output.mode,
@@ -1270,13 +1283,19 @@ export function fixedDocumentLens(
     startup,
     /** Start or stop counting this lens's display frames. */
     measure(on: boolean) {
-      if (!on) frameCounts = undefined;
+      if (!on) frameCounts = readCounts = undefined;
       output.measure(on);
+      reads.measure(on);
     },
-    /** This lens's frame counts, or undefined when not measuring or not observable. */
-    frames: (): (FrameReport & { lens: string }) | undefined =>
+    /**
+     * This lens's frame counts, or undefined when not measuring or not observable, with the
+     * scroll positions it read (`reads`, `readGaps`) on the clock of `positions`.
+     */
+    frames: (): (FrameReport & { lens: string; reads: number; readGaps: number }) | undefined =>
       frameCounts && {
         ...frameCounts,
+        reads: readCounts?.positions ?? 0,
+        readGaps: readCounts?.positionGaps ?? 0,
         lens: host.id || host.getAttribute('aria-label') || host.className.split(' ')[0] || 'lens',
       },
     invalidate,
@@ -1299,7 +1318,7 @@ export function fixedDocumentLens(
       },
       invalidate: restyle,
       scheme: (): 'light' | 'dark' => (look.dark ? 'dark' : 'light'),
-      tone: () => tone?.current(),
+      tone: () => tone.current(),
       /** Draw a pill, glyphs, and a refracting lens over the glass. Canvas-local CSS pixels. */
       layers(next: Omit<LayerState, 'inset'> | null) {
         layers = next ?? undefined;
@@ -1323,8 +1342,9 @@ export function fixedDocumentLens(
         alive = false;
         events.abort();
         look.dispose();
-        tone?.dispose();
+        tone.dispose();
         if (host.style.isolation === 'isolate') host.style.isolation = isolation;
+        if (needsPosition && host.style.position === 'relative') host.style.position = ownPosition;
         resize.disconnect();
         position.disconnect();
         sampler.dispose();

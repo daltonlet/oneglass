@@ -1,3 +1,5 @@
+import type { BackdropReading } from './types';
+
 /** Whether the backdrop behind a lens is light or dark (`LensOptions.tone`, `onTone`). */
 export interface BackdropTone {
   /** `light`: the backdrop is light, so dark content reads best over it. `dark`: light content does. */
@@ -36,8 +38,10 @@ export function toneWatch(
   later: () => void,
   /** The tone changed: the host's style may depend on it. */
   changed: () => void,
+  /** The lens's material, which may follow the backdrop too (`scheme`). */
+  look: () => { readonly reads: boolean; backdrop(reading: BackdropReading): void },
 ) {
-  if (!options && !onTone) return undefined;
+  const marks = !!(options || onTone);
   const threshold = (typeof options === 'object' ? options.threshold : undefined) ?? 0.18;
   let current: BackdropTone | undefined,
     at = -Infinity,
@@ -46,6 +50,7 @@ export function toneWatch(
     current: () => current,
     /** The glass is drawing: whether to measure with this draw. Too soon, and it measures later. */
     due() {
+      if (!marks && !look().reads) return false;
       const now = performance.now();
       if (now - at >= TONE_MS) {
         clearTimeout(timer);
@@ -60,8 +65,11 @@ export function toneWatch(
       }, at + TONE_MS - now);
       return false;
     },
-    feed(luminance: number | undefined) {
-      if (luminance === undefined || !Number.isFinite(luminance)) return;
+    feed(reading: BackdropReading | undefined) {
+      if (!reading || !Number.isFinite(reading.luminance)) return;
+      look().backdrop(reading);
+      if (!marks) return;
+      const { luminance } = reading;
       const before = current?.tone;
       const edge = threshold * (before === 'light' ? 1 - BAND : before === 'dark' ? 1 + BAND : 1);
       const tone = luminance >= edge ? 'light' : 'dark';
@@ -73,8 +81,8 @@ export function toneWatch(
     },
     dispose() {
       clearTimeout(timer);
-      host.removeAttribute('data-glass-tone');
+      if (marks) host.removeAttribute('data-glass-tone');
     },
   };
 }
-export type ToneWatch = NonNullable<ReturnType<typeof toneWatch>>;
+export type ToneWatch = ReturnType<typeof toneWatch>;

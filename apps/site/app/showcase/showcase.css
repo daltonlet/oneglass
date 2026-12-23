@@ -651,6 +651,140 @@ html:has(.sc[data-theme='dark']) {
   border-radius: 999px;
   pointer-events: none;
 }
+/* Adapting glass */
+#adapts {
+  scroll-margin-top: 110px;
+}
+.kind-wide {
+  grid-column: 1 / -1;
+}
+.kind > .segmented {
+  align-self: flex-start;
+  margin: 14px 6px 16px;
+}
+.kind > .bar-setting {
+  margin: 14px 6px 6px;
+}
+.bands {
+  padding: 0;
+}
+.band {
+  display: grid;
+  align-content: center;
+  height: 250px;
+  padding: 0 28px;
+}
+.band h4 {
+  margin: 0 0 6px;
+  font-size: 30px;
+  letter-spacing: -0.03em;
+}
+.band p {
+  max-width: 300px;
+  margin: 0;
+  font-size: 15px;
+}
+.band-paper {
+  background: #fbf9f4;
+  color: #1d1d1f;
+}
+.band-night {
+  background: #0c0d13;
+  color: #f0f0f5;
+}
+.band-sun {
+  background: linear-gradient(120deg, #ffd27a, #ff9d6c);
+  color: #2b1405;
+}
+.band-sea {
+  background: linear-gradient(120deg, #06284f, #0b4f8a);
+  color: #e6f3ff;
+}
+.side-bar {
+  position: absolute;
+  top: 14px;
+  left: 14px;
+  right: 14px;
+  height: 54px;
+  display: flex;
+  align-items: center;
+  gap: 22px;
+  padding: 0 24px;
+  border-radius: 999px;
+  font-size: 15px;
+}
+.side-pills {
+  position: absolute;
+  right: 14px;
+  bottom: 14px;
+  display: flex;
+  gap: 10px;
+}
+.side-pill {
+  display: grid;
+  place-items: center;
+  width: 84px;
+  height: 44px;
+  border-radius: 999px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.readable-demo {
+  background: #fff;
+}
+.readable-photo {
+  position: absolute;
+  inset: 0 0 45%;
+  background:
+    radial-gradient(circle at 78% 30%, #ffe3a3 0 9%, transparent 10%),
+    linear-gradient(170deg, #35477d 5%, #c06c84 60%, #f8b195);
+}
+.readable-white {
+  position: absolute;
+  inset: 55% 0 0;
+  background: #fff;
+}
+.readable-text {
+  position: absolute;
+  inset: 55% 0 0;
+  margin: 0;
+  padding: 12px 20px;
+  color: #1d1d1f;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.readable-lens {
+  position: absolute;
+  left: calc(50% - 110px);
+  top: calc(66% - 30px);
+  display: grid;
+  place-items: center;
+  width: 220px;
+  height: 60px;
+  border-radius: 999px;
+  color: var(--ink);
+  font-size: 17px;
+}
+.fine-print {
+  padding: 18px 24px;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.fine-columns {
+  columns: 2 280px;
+  column-gap: 28px;
+}
+.fine-print p {
+  margin: 0 0 10px;
+}
+.frost-demo {
+  height: 260px;
+}
+.frost-lens {
+  top: calc(50% - 40px);
+  height: 80px;
+}
 .flowing-word {
   position: absolute;
   left: 50%;

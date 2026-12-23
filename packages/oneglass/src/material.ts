@@ -33,9 +33,17 @@ export interface GlassMaterial {
    * Which variant of a preset with light and dark versions to use. `auto` follows the element's
    * CSS `color-scheme` (and the system setting where the page allows both), so `liquid` becomes
    * `liquidDark` on dark pages. `light` and `dark` pin one.
-   * @default 'auto'
+   *
+   * `backdrop` turns the glass light or dark with what's behind it, as iOS 26 does: a bar goes
+   * dark over a dark section of a light page and back, crossfading, and its text turns white with
+   * it. It leans to the page's own scheme and waits out brief changes. The element carries
+   * `data-glass-scheme="light"` or `"dark"` for styling anything else.
+   *
+   * `clear` glass that holds its own content also looks behind itself: over text or a backdrop too
+   * close to its ink, it veils and frosts just enough to stay readable. `auto` turns that off too.
+   * @default 'backdrop' for `regular` glass that holds its own content; otherwise 'auto'
    */
-  scheme?: 'auto' | 'light' | 'dark';
+  scheme?: 'auto' | 'light' | 'dark' | 'backdrop';
 
   // ---- Shape ----
 
@@ -248,6 +256,13 @@ export interface GlassMaterial {
    * @range 0–1
    */
   adaptive?: number;
+  /**
+   * How much color from just outside the glass lights its rim: a red button beside a bar warms the
+   * bar's edge. Neutral surroundings add nothing.
+   * @default 0
+   * @range 0–1.5
+   */
+  ambient?: number;
 
   // ---- State ----
 
@@ -322,6 +337,7 @@ export const parameters: ParameterSpec[] = [
   spec('innerShadow', 'Inner shadow', 'Light', 0, [0, 1, 0.01], [0, 1]),
   spec('innerShadowWidth', 'Shadow width', 'Light', 8, [1, 48, 0.5], [0.5, 256], 'px'),
   spec('adaptive', 'Adaptive', 'Light', 0, [0, 1, 0.01], [0, 1]),
+  spec('ambient', 'Ambient rim', 'Light', 0, [0, 1.5, 0.01], [0, 3]),
 ];
 
 type Numeric = Exclude<
@@ -437,13 +453,16 @@ export function normalize(material: GlassMaterial): ResolvedMaterial {
   return out;
 }
 
+/** How far outside the glass the rim gathers color (`ambient`), in CSS px. */
+export const AMBIENT_REACH = 24;
 /** The reach of the optics beyond the lens, for sizing the source window. */
 export function opticalReach(m: ResolvedMaterial, size?: { width: number; height: number }) {
   if (m.inspection) return 2;
   // Minification looks further out from the lens center.
   const least = Math.min(m.magnify, m.magnifyY || m.magnify);
   const zoom = size && least < 1 ? ((1 / least - 1) * Math.max(size.width, size.height)) / 2 : 0;
-  return Math.ceil(Math.abs(m.refraction) + m.dispersion + m.blur * 3 + zoom + 3);
+  const bend = Math.abs(m.refraction) + m.dispersion + zoom;
+  return Math.ceil(Math.max(bend, m.ambient ? AMBIENT_REACH : 0) + m.blur * 3 + 3);
 }
 
 /** A named starting material. */
@@ -501,7 +520,7 @@ const appleScale = { bevel: 0.3, maxBevel: 36, refraction: -2, dispersion: 0.12 
 const appleRim = {
   bevel: 12, refraction: -24, curvature: 3, dispersion: 1.4,
   lightAngle: -45, specular: 0.3, specularWidth: 1.22, specularPower: 1.5, lightWrap: 1, glint: 1,
-  sheen: 0, rimLine: -0.08, rimLineWidth: 0.5,
+  sheen: 0, rimLine: -0.08, rimLineWidth: 0.5, ambient: 1,
 };
 const appleRimDark = { ...appleRim, specular: 0.13, rimLine: 0.08 };
 /*
@@ -538,12 +557,12 @@ const fieldRim = {
  * | `crystal` | Thick cut crystal: deep fold, wide dispersion, corner glow. |
  */
 export const presets = {
-  /** Regular: Apple's regular glass, measured from iOS 26.1 by Glisse: σ16 frost, saturation 1.5, a 60% white veil, and a rim sized to the glass. Becomes `regularDark` where the color scheme is dark. */
+  /** Regular: Apple's regular glass, measured from iOS 26.1 by Glisse: σ16 frost, saturation 1.5, a 60% white veil, and a rim sized to the glass. Becomes `regularDark` over dark content, or where the color scheme is dark if it holds no content of its own. */
   regular: {
     label: 'Regular',
     dark: 'regularDark',
     description:
-      "Apple's regular glass, measured from iOS 26.1 by Glisse: σ16 frost, saturation 1.5, a 60% white veil, a rim sized to the glass and a fine gleam from the upper left. For anything with content on it. Becomes Regular · dark where the page's color-scheme is dark.",
+      "Apple's regular glass, measured from iOS 26.1 by Glisse: σ16 frost, saturation 1.5, a 60% white veil, a rim sized to the glass and a fine gleam from the upper left. For anything with content on it. Becomes Regular · dark over dark content; with nothing inside it, where the page's color-scheme is dark.",
     scale: appleScale,
     tintStrength: 0.86,
     // prettier-ignore
@@ -769,9 +788,23 @@ export interface MaterialContext {
 const bare = (material: GlassMaterial) =>
   Object.entries(material).every(([key, value]) => value === undefined || key === 'scheme');
 
+const presetName = (material: GlassMaterial) =>
+  material.preset ?? material.variant ?? (bare(material) ? 'regular' : undefined);
+
+/** Whether a material follows its backdrop unless told otherwise: `regular`, with no `scheme` set. */
+export const adaptsByDefault = (material: GlassMaterial) =>
+  material.scheme === undefined && presetName(material) === 'regular';
+
+/**
+ * Whether a material keeps itself readable over a busy or awkwardly bright backdrop unless told
+ * otherwise: `clear`, which has too little veil of its own. `scheme: 'auto'` opts out.
+ */
+export const veilsByDefault = (material: GlassMaterial) =>
+  material.scheme !== 'auto' && presetName(material) === 'clear';
+
 /** The preset a material starts from, after its light or dark variant is chosen. */
 export function presetFor(material: GlassMaterial, dark: boolean): GlassPreset | undefined {
-  const name = material.preset ?? material.variant ?? (bare(material) ? 'regular' : undefined);
+  const name = presetName(material);
   if (!isPresetName(name)) return undefined;
   const preset: GlassPreset = presets[name];
   const scheme = material.scheme ?? 'auto';

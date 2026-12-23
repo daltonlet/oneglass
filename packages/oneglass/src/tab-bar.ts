@@ -1,7 +1,9 @@
+import { inkFade } from './adaptive';
 import type { GlassScene, Lens } from './index';
 import { mixMaterial, normalize, parseColor, type GlassMaterial } from './material';
 import { isPageRoot } from './scene-reader';
 import {
+  animator,
   bounces,
   deform,
   liftMachine,
@@ -35,8 +37,8 @@ export interface TabBarOptions {
   onChange?: (index: number) => void;
   label?: string;
   /**
-   * The bar's glass. Defaults to `{ preset: 'regular' }`, Apple's regular glass, which turns dark
-   * with the bar's `color-scheme`. Its radius defaults to a capsule.
+   * The bar's glass. Defaults to `{ preset: 'regular' }`, Apple's regular glass, which turns light
+   * or dark with what's behind it (`scheme: 'auto'`: with the bar's `color-scheme`). Its radius defaults to a capsule.
    */
   material?: GlassMaterial;
   /** The lifted lens. Defaults to `{ preset: 'magnifier' }`, Rida's magnifier. */
@@ -96,6 +98,22 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
   let ink: [number, number, number] = [0, 0, 0],
     selectedInk = ink,
     pillColor: [number, number, number, number] = [0, 0, 0, 0.075];
+  // A flip with the backdrop eases the drawn colors with the glass; `inkFrom` is where they started.
+  let inkFrom: { ink: typeof ink; selectedInk: typeof ink; pillColor: typeof pillColor } | undefined;
+  const inkProgress = new Spring(1, { dampingRatio: 1, ...inkFade }, { displacement: 1e-3, speed: 1e-2 });
+  const inkDrive = animator((dt) => {
+    const moving = inkProgress.step(dt);
+    if (!moving) inkFrom = undefined;
+    paint(true);
+    return moving;
+  });
+  const eased = <T extends number[]>(from: T | undefined, to: T) =>
+    from ? (to.map((v, i) => from[i] + (v - from[i]) * inkProgress.value) as T) : to;
+  const colorsNow = () => ({
+    ink: eased(inkFrom?.ink, ink),
+    selectedInk: eased(inkFrom?.selectedInk, selectedInk),
+    pillColor: eased(inkFrom?.pillColor, pillColor),
+  });
   function readColors() {
     const style = getComputedStyle(host),
       dark = lens.scheme() === 'dark';
@@ -155,8 +173,20 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
     fixed: beside || undefined,
     overflow,
     onScheme() {
+      const flip = host.hasAttribute('data-glass-scheme') && host.hasAttribute('data-glass-settled') && !reducedMotion();
+      const from = flip ? colorsNow() : undefined;
+      // The ink's CSS transition has only begun: read the color it ends on.
+      const transition = host.style.transition;
+      if (flip) host.style.transition = 'none';
       readColors();
+      if (flip) host.style.transition = transition;
       drawGlyphs();
+      inkFrom = from;
+      if (from) {
+        inkProgress.snap(0);
+        inkProgress.to(1);
+        inkDrive.wake();
+      }
       paint(true);
     },
   });
@@ -275,17 +305,18 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
     const centerX = x.value + face / 2,
       centerY = height / 2;
     const pillAlpha = Math.max(0, Math.min(1, 1 - l / 0.5));
+    const colors = colorsNow();
     lens.layers({
       glyphRect: { x: 0, y: 0, width, height },
-      outlineInk: ink,
-      filledInk: selectedInk,
+      outlineInk: colors.ink,
+      filledInk: colors.selectedInk,
       pill: {
         x: x.value,
         y: (height - pillHeight) / 2,
         width: face,
         height: pillHeight,
         radius: pillHeight / 2,
-        color: [pillColor[0], pillColor[1], pillColor[2], pillColor[3] * pillAlpha],
+        color: [colors.pillColor[0], colors.pillColor[1], colors.pillColor[2], colors.pillColor[3] * pillAlpha],
       },
       lens: {
         x: centerX - lensWidth / 2,
@@ -506,6 +537,7 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
       events.abort();
       resize.disconnect();
       drive.dispose();
+      inkDrive.dispose();
       boost.off();
       lens.dispose();
       list.remove();

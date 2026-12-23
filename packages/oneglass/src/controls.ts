@@ -422,7 +422,7 @@ export interface PressOptions {
   lens?: MaterialTarget | (() => MaterialTarget | null | undefined);
   /**
    * How many px the longer side grows while pressed.
-   * @default { mouse: 6, touch: 15 }
+   * @default 6 for a mouse; 16 for a finger, less on glass over 44 px tall
    */
   grow?: number | { mouse: number; touch: number };
   /**
@@ -434,13 +434,29 @@ export interface PressOptions {
 
 /*
  * A press, after Glisse's glass buttons (iOS 26): a mouse press grows the longer side 6 px, a
- * finger 15 px and bounces back past rest on release. Springs as ζ/response (Glisse's
- * stiffness/damping: mouse 417.6/29.2 and 230/23.7, touch 515/27.3 and 250/11.8).
+ * finger 16 px and bounces back past rest on release. Springs as ζ/response (Glisse's
+ * stiffness/damping for a mouse: 417.6/29.2 and 230/23.7; a finger's below).
  */
 const PRESS_FEEL = {
   mouse: { grow: 6, press: { dampingRatio: 0.71, response: 0.31 }, release: { dampingRatio: 0.78, response: 0.41 } },
-  touch: { grow: 15, press: { dampingRatio: 0.6, response: 0.28 }, release: { dampingRatio: 0.37, response: 0.4 } },
+  touch: { grow: 16, press: { dampingRatio: 0.625, response: 0.262 }, release: { dampingRatio: 0.375, response: 0.4 } },
 } satisfies Record<string, { grow: number; press: SpringSpec; release: SpringSpec }>;
+/*
+ * iOS sizes a finger's press to the glass (UiUi's reading of its flex interaction, by way of
+ * Moerat's Liquid Glass): the numbers above up to 120 px long, and larger glass grows less,
+ * answers a little slower and settles with less bounce.
+ */
+function touchFeel(width: number, height: number): (typeof PRESS_FEEL)['touch'] {
+  const long = Math.max(width, height);
+  if (long < 120) return PRESS_FEEL.touch;
+  const share = (px: number) => Math.max(0, Math.min(1, (px - 44) / 116)),
+    slow = share(long);
+  return {
+    grow: 16 - 12 * share(Math.min(width, height)),
+    press: { dampingRatio: 0.625, response: 0.262 + 0.052 * slow },
+    release: { dampingRatio: 0.375 + 0.225 * slow, response: 0.4 - 0.04 * slow },
+  };
+}
 /** A key's press shows for at least this long, in ms: Enter has done its work before the key is up. */
 const KEY_HELD = 120;
 
@@ -461,6 +477,7 @@ export function bindPress(element: HTMLElement, options: PressOptions = {}) {
   // Scale across and down, and the lean across and down.
   const springs = [1, 1, 0, 0].map((value) => new Spring(value, PRESS_FEEL.mouse.release));
   let feel: (typeof PRESS_FEEL)['mouse'] = PRESS_FEEL.mouse,
+    kind: 'mouse' | 'touch' = 'mouse',
     pointer: { id: number; x: number; y: number; box: DOMRect } | null = null,
     key: { key: string; since: number; timer: number } | null = null,
     flexes = true,
@@ -468,7 +485,7 @@ export function bindPress(element: HTMLElement, options: PressOptions = {}) {
   element.setAttribute('data-glass-interactive', '');
   const lens = () => (typeof options.lens === 'function' ? options.lens() : options.lens);
   const grow = () =>
-    typeof options.grow === 'number' ? options.grow : (options.grow?.[feel === PRESS_FEEL.touch ? 'touch' : 'mouse'] ?? feel.grow);
+    typeof options.grow === 'number' ? options.grow : (options.grow?.[kind] ?? feel.grow);
   const leans = () => !element.hasAttribute('data-glass-drag');
   function paint() {
     const [sx, sy, tx, ty] = springs.map((spring) => spring.value);
@@ -536,9 +553,11 @@ export function bindPress(element: HTMLElement, options: PressOptions = {}) {
     (e) => {
       if (!e.isPrimary || e.button !== 0 || pointer || disabled()) return;
       endKey(true);
-      feel = e.pointerType === 'mouse' ? PRESS_FEEL.mouse : PRESS_FEEL.touch;
+      const box = element.getBoundingClientRect();
+      kind = e.pointerType === 'mouse' ? 'mouse' : 'touch';
+      feel = kind === 'mouse' ? PRESS_FEEL.mouse : touchFeel(box.width, box.height);
       flexes = options.flex !== false && bounces(element, 'x') && bounces(element, 'y');
-      pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, box: element.getBoundingClientRect() };
+      pointer = { id: e.pointerId, x: e.clientX, y: e.clientY, box };
       showPressed(true);
       track(e);
     },
@@ -571,6 +590,7 @@ export function bindPress(element: HTMLElement, options: PressOptions = {}) {
       const box = element.getBoundingClientRect(),
         middle = at.getBoundingClientRect();
       glowAt(middle.left + middle.width / 2, middle.top + middle.height / 2, box);
+      kind = 'mouse';
       feel = PRESS_FEEL.mouse;
       const grown = 1 + feel.grow / Math.max(box.width, box.height, 1);
       key = { key: e.key, since: performance.now(), timer: 0 };
