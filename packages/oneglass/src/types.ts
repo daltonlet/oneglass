@@ -75,6 +75,8 @@ export interface RenderJob {
   painted?: Rect;
   /** Output pixels per CSS pixel; defaults to `scale`. */
   outputScale?: number;
+  /** The frame's size in pixels, when it isn't the lens at `outputScale` (the glass is stretched to it). */
+  pixels?: { width: number; height: number };
   material: ResolvedMaterial;
   layers?: LayerState;
   /** Also measure the backdrop under the lens (`Optics.tone`). */

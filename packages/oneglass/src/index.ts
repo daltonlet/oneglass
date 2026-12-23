@@ -1,5 +1,5 @@
 import { Backend } from './backend';
-import { makeOptics, type Optics } from './optics';
+import { backdropDetail, makeOptics, type Optics } from './optics';
 import { fixedDocumentLens, isViewportFixed } from './fixed-document';
 import { promotedLayers, type PromotedLayers } from './promoted';
 import { beneath, overlay, geometry, isPageRoot, onImageLoad, raster, readScene, type DisplayList, type Extent } from './scene-reader';
@@ -110,6 +110,7 @@ export {
   lensFlex,
   scrollKeepalive,
   springEasing,
+  springTransform,
   touchDisplayBoost,
   type DisplayBoostOptions,
   type SpringEasing,
@@ -343,7 +344,7 @@ const drawn = (style: string | null | undefined) =>
   (style ?? '').replace(/(^|;)\s*scroll-timeline(-name|-axis)?\s*:[^;]*/g, '').replace(/^[\s;]+|[\s;]+$/g, '');
 // A style without what only moves the element, or tells a control's CSS how far its thumb is lifted.
 const looks = (style: string | null | undefined) =>
-  (style ?? '').replace(/(^|;)\s*(transform|translate|rotate|scale|--lift)\s*:[^;]*/g, '').replace(/^[\s;]+|[\s;]+$/g, '');
+  (style ?? '').replace(/(^|;)\s*(transform|translate|rotate|scale|--lift|--lg-corner)\s*:[^;]*/g, '').replace(/^[\s;]+|[\s;]+$/g, '');
 function unchanged(records: MutationRecord[]): Set<MutationRecord> {
   const before = new Map<Node, Map<string, string | null>>(),
     same = new Set<MutationRecord>();
@@ -508,9 +509,9 @@ export interface GlassEngineOptions {
    */
   transitionScale?: number | false;
   /**
-   * While a viewport-fixed lens exists on iOS, keep ProMotion at full rate from each touch until
-   * a second after the page stops scrolling, so the glass gets a fresh scroll offset every frame
-   * (default true). See `touchDisplayBoost` in motion.ts.
+   * While any glass exists on iOS, keep ProMotion at full rate from each touch until a second after
+   * the page stops scrolling, so the glass gets a fresh scroll offset every frame, and controls and
+   * dragged glass move at the display's rate (default true). See `touchDisplayBoost` in motion.ts.
    * @default true
    */
   displayBoost?: boolean;
@@ -870,15 +871,15 @@ export function createGlassEngine({
   // Every viewport-fixed document lens has its own surface and resident tiles.
   const fixedLenses = new Set<ReturnType<typeof fixedDocumentLens>>();
   let releaseBoost: (() => void) | undefined;
-  const fixedChanged = () => {
-    if (fixedLenses.size) {
+  /** Held for controls and panels too: a thumb under a finger is drawn once per frame of the page. */
+  const lensesChanged = () => {
+    if (hosts.size && !disposed) {
       if (displayBoost) releaseBoost ??= holdDisplayBoost();
-    } else releaseFixedHelpers();
-  };
-  function releaseFixedHelpers() {
+      return;
+    }
     releaseBoost?.();
     releaseBoost = undefined;
-  }
+  };
   function sharedBackend() {
     return (shared ??= new Backend(worker, () => {
       for (const scene of scenes) scene.invalidate();
@@ -1708,7 +1709,7 @@ export function createGlassEngine({
                 lenses.delete(host);
                 fixedLenses.delete(fixed);
                 sceneFixed.delete(fixed);
-                fixedChanged();
+                lensesChanged();
                 invalidate('lens');
               },
               Math.max(0, lensOptions.overflow ?? 0),
@@ -1722,7 +1723,7 @@ export function createGlassEngine({
             sceneFixed.add(fixed);
             fixed.relayer();
             hosts.set(host, { kind: 'fixed', startup: fixed.startup });
-            fixedChanged();
+            lensesChanged();
             lenses.set(host, fixed);
             return fixed.handle;
           };
@@ -1743,6 +1744,7 @@ export function createGlassEngine({
         host.setAttribute('data-glass-lens', '');
         const startup: LensStartup = { attached: performance.now() };
         hosts.set(host, { kind: 'flowing', startup });
+        lensesChanged();
         const setState = (state: LensState) => {
           if (host.getAttribute('data-glass') !== state) host.setAttribute('data-glass', state);
         };
@@ -1751,7 +1753,7 @@ export function createGlassEngine({
         canvas.setAttribute('aria-hidden', 'true');
         canvas.setAttribute('data-glass-canvas', '');
         canvas.style.cssText =
-          'position:absolute;z-index:-1;inset:0;width:100%;height:100%;pointer-events:none;border-radius:inherit;visibility:hidden;';
+          'position:absolute;z-index:-1;inset:0;width:100%;height:100%;pointer-events:none;visibility:hidden;';
         host.prepend(canvas);
         // Frames are copied into a 2D canvas. A `bitmaprenderer` context would take the worker's
         // ImageBitmap without the copy, but measured no main-thread gain, and Chromium can't read
@@ -1797,6 +1799,8 @@ export function createGlassEngine({
           // When the lens last went across the page, and when up or down it.
           acrossAt = -Infinity,
           downAt = -Infinity,
+          // When its size last changed.
+          sizedAt = -Infinity,
           // When content under the lens last made its sheet repaint, to tell a steady change.
           changedAtFrame = -Infinity,
           // Whether the lens may move relative to the page: a positioned or transformed host (moved
@@ -1994,11 +1998,12 @@ export function createGlassEngine({
           // Two pixels to a CSS pixel are plenty for a card's frost, but a control's small clear lens
           // stands in for the text and lines under it, and has to be as sharp as they are.
           const small = lens.width * lens.height <= SMALL_LENS;
-          const nextScale = Math.min(
+          const output = Math.min(
             window.devicePixelRatio || 1,
             small ? 3 : 2,
             4096 / (Math.max(need.width, need.height) + 160),
           );
+          const nextScale = Math.min(output, backdropDetail(material));
           // Within one content version a re-read (to cover more of the page) holds the same
           // content, so the sheet is repainted only for new content, a new area or scale, or a
           // list whose fixed or sticky content moved with the scroll.
@@ -2006,13 +2011,22 @@ export function createGlassEngine({
           const stamp = performance.now();
           if (presentedLens && !equalRect(presentedLens, lens)) {
             movedAt = stamp;
+            if (Math.abs(lens.width - presentedLens.width) + Math.abs(lens.height - presentedLens.height) > 0.1)
+              sizedAt = stamp;
             // Which way it's going: a thumb on a rail needs room beside it, not above.
             if (Math.abs(lens.x + lens.width / 2 - presentedLens.x - presentedLens.width / 2) > 0.5) acrossAt = stamp;
             if (Math.abs(lens.y + lens.height / 2 - presentedLens.y - presentedLens.height / 2) > 0.5) downAt = stamp;
           }
           const inMotion = stamp - movedAt < 300;
           if (inMotion) motionUntil = Math.max(motionUntil, movedAt + 300);
-          const moved = !area || scale !== nextScale || !contains(area, need);
+          // The frame's size: exact, but in steps while a panel's changes on every frame (a menu
+          // growing), so its canvas and the one it's drawn on are seldom reallocated. A thumb's stays
+          // exact: its hairline would soften.
+          const pixels = (length: number) =>
+            Math.max(1, !small && stamp - sizedAt < 100 ? Math.ceil((length * output) / 32) * 32 : Math.round(length * output));
+          const size = { width: pixels(lens.width), height: pixels(lens.height) };
+          // A sheet finer than the glass needs now serves until it repaints anyway.
+          const moved = !area || scale < nextScale || !contains(area, need);
           // Damage under what the lens samples repaints now. Damage only in the sheet's margin
           // is remembered, and repaints if the lens moves within the sheet before then.
           const fresh = readVersion !== version;
@@ -2131,6 +2145,8 @@ export function createGlassEngine({
             blank ? 0 : lens.y,
             lens.width,
             lens.height,
+            size.width,
+            size.height,
             blank ? clip.x - lens.x : clip.x,
             blank ? clip.y - lens.y : clip.y,
             clip.width,
@@ -2141,11 +2157,10 @@ export function createGlassEngine({
           const movedNow = !!presentedLens && !equalRect(presentedLens, lens);
           const toneNow = toneNext || tone.due();
           toneNext = false;
-          const job = { id, revision: texture, sheet: sheetArea, lens, clip, scale, material, tone: toneNow };
+          const job = { id, revision: texture, sheet: sheetArea, lens, clip, scale, pixels: size, material, tone: toneNow };
           return {
             moved: movedNow,
-            width: Math.max(1, Math.round(lens.width * scale)),
-            height: Math.max(1, Math.round(lens.height * scale)),
+            ...size,
             renderSync:
               inMotion && backend.mode !== 'unavailable'
                 ? (top) => {
@@ -2192,12 +2207,7 @@ export function createGlassEngine({
                   wake();
                   return;
                 }
-                present(
-                  frame,
-                  Math.max(1, Math.round(lens.width * scale)),
-                  Math.max(1, Math.round(lens.height * scale)),
-                  top,
-                );
+                present(frame, size.width, size.height, top);
                 if (canvas.style.visibility !== 'visible') canvas.style.visibility = 'visible';
                 setState('live');
                 startup.live ??= performance.now();
@@ -2239,6 +2249,7 @@ export function createGlassEngine({
             frames.delete(flow);
             lenses.delete(host);
             hosts.delete(host);
+            lensesChanged();
             mover?.optics.drop(id);
             mover?.uploaded.delete(id);
             lensResize.disconnect();
@@ -2384,7 +2395,7 @@ export function createGlassEngine({
       mover = null;
       for (const scene of scenes) scene.dispose();
       shared?.dispose();
-      releaseFixedHelpers();
+      lensesChanged();
     },
   };
   const debugSource = {

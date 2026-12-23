@@ -357,7 +357,7 @@ The menu is built from three primitives, exported for your own selects, listboxe
 - `listNavigation(list)` keeps one highlight (`data-active`) following the pointer and focus, with roving focus, arrows, Home, End and typeahead.
 - `pressDragSelect(trigger, options)` lets the user press, drag to an item and release to pick it, after a 0.16 s hold on touch.
 
-`springEasing(spring)` turns any spring into a CSS `linear()` easing and duration, for animations the compositor runs.
+`springTransform(spring, from, to)` turns any spring into keyframes and a duration for `element.animate()`, moving between two transforms on the compositor in every browser. `springEasing(spring)` gives a CSS `linear()` easing instead, for use in a stylesheet; Safari runs those on the main thread.
 
 ### Dialogs, sheets and popovers
 
@@ -589,7 +589,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames`, `debug`,
 | `scrollPrediction` | `true` | Extrapolate the sampled scroll offset for fixed lenses. |
 | `scrollLatency` | `0` | Milliseconds of predicted lead. Raise only after checking on the target device. |
 | `scrollKeepalive` | `true` | Keep iOS Safari delivering fresh scroll offsets during toolbar transitions. |
-| `displayBoost` | `true` | Keep ProMotion at full rate on iOS while the page scrolls under fixed glass. |
+| `displayBoost` | `true` | Keep ProMotion at full rate on iOS while a finger scrolls the page or drags glass. |
 | `subpixelScroll` | `true` | Recover positions between WebKit's whole-pixel scroll reads during slow scrolls. |
 | `touchAssist` | `true` | Move fixed glass with the finger between stale scroll reads while dragging. |
 | `momentumAssist` | `true` | Carry fixed glass on at the latest speed when a read is stale after release. |
@@ -625,7 +625,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames`, `debug`,
 
 ### Also exported
 
-`presets`, `presetNames`, `presetGroups` (Apple's and OneGlass's, for menus), `isPresetName`, `parameters` (every parameter's range, step and unit, for building your own controls), `resolveMaterial`, `mixMaterial`, `createTabBar`, `tabIcons`, `bindDrag`, `bindPress`, `bindSwitch`, `bindSlider`, `bindSegmented`, `bindStepper`, `bindInput`, `bindMenu`, `bindSelect`, `bindDialog`, `bindPopover`, `bindToolbar`, `bindPageControl`, `anchorPopover`, `listNavigation`, `pressDragSelect`, `glassThumb`, `thumbRest`, `thumbHeld`, `sliderThumbHeld`, `segmentThumbHeld`, and the motion primitives behind the controls: `Spring`, `liftMachine`, `controlLift`, `selectionLift`, `alertSpring`, `sheetSpring`, `deform`, `rubberBand`, `bounces` (whether an element allows a bounce on an axis: not under `overscroll-behavior: none`), `softLimit`, `animator`, `springEasing`, `scrollKeepalive` and `touchDisplayBoost`.
+`presets`, `presetNames`, `presetGroups` (Apple's and OneGlass's, for menus), `isPresetName`, `parameters` (every parameter's range, step and unit, for building your own controls), `resolveMaterial`, `mixMaterial`, `createTabBar`, `tabIcons`, `bindDrag`, `bindPress`, `bindSwitch`, `bindSlider`, `bindSegmented`, `bindStepper`, `bindInput`, `bindMenu`, `bindSelect`, `bindDialog`, `bindPopover`, `bindToolbar`, `bindPageControl`, `anchorPopover`, `listNavigation`, `pressDragSelect`, `glassThumb`, `thumbRest`, `thumbHeld`, `sliderThumbHeld`, `segmentThumbHeld`, and the motion primitives behind the controls: `Spring`, `liftMachine`, `controlLift`, `selectionLift`, `alertSpring`, `sheetSpring`, `deform`, `rubberBand`, `bounces` (whether an element allows a bounce on an axis: not under `overscroll-behavior: none`), `softLimit`, `animator`, `springEasing`, `springTransform`, `scrollKeepalive` and `touchDisplayBoost`.
 
 ## Materials
 

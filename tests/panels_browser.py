@@ -5,7 +5,8 @@ popover and action sheet, bindSelect, and the toolbar and page control beside th
 
 For each panel: its glass is live within a few frames of opening, moves with it on the compositor
 (only `transform` and `opacity` animate), shows the page's other glass under it, and opening costs
-no full invalidation and a handful of sheets. Then the rules of each: focus goes in and comes back,
+no full invalidation and a handful of sheets. Nothing in it makes iOS Safari cut the page off at its
+toolbars (a backdrop, or something fixed crossing the bottom edge). Then the rules of each: focus goes in and comes back,
 Escape, a press outside, the page behind stays put, a sheet follows a drag and leaves on a flick or
 past halfway, the action sheet opens over its button, and the select keeps its form field, its
 checkmark and its keys in step. `--react` runs the showcase's own panels.
@@ -17,7 +18,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--react')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
-parser.add_argument('--only', nargs='+', help='opening alert sheet anchored select bars inside')
+parser.add_argument('--only', nargs='+', help='opening edges alert sheet anchored select bars inside')
 parser.add_argument('--verbose', action='store_true')
 args = parser.parse_args()
 
@@ -77,6 +78,39 @@ def opening(page, name):
             assert run['uploads'] <= 12, f'{what}: opening repainted too much {run}'
             closed(page, panel)
     print(f'  {name}: every panel opens with its glass, on the compositor, and repaints little')
+
+
+# What iOS Safari looks for before it cuts the page off at its toolbars: something fixed at the middle
+# of the bottom edge (looking up from what's there), or a backdrop over the whole screen.
+EDGES = """async ([name, selector]) => {
+  const panel = document.querySelector(selector), top = panel.closest('dialog,[popover]') ?? panel, y = scrollY;
+  __panels[name].set(true);
+  const eased = panel.getAnimations().flatMap(a => [a.effect.getTiming().easing, ...a.effect.getKeyframes().map(k => k.easing)]);
+  const fixed = new Set();
+  const end = performance.now() + 900;
+  while (performance.now() < end) {
+    for (const hit of document.elementsFromPoint(innerWidth / 2, innerHeight - 3))
+      if (top.contains(hit)) for (let e = hit; e && e !== document.body; e = e.parentElement)
+        if (getComputedStyle(e).position === 'fixed') fixed.add(e.className || e.id);
+    await new Promise(r => requestAnimationFrame(r));
+  }
+  return {backdrop: getComputedStyle(top, '::backdrop').display, linear: eased.filter(e => e.includes('linear(')).length,
+    fixed: [...fixed], scrolled: scrollY - y, held: getComputedStyle(panel.parentElement).position};
+}"""
+
+
+def edges(page, name):
+    for panel, selector in HOSTS.items():
+        run = page.evaluate(EDGES, [panel, selector])
+        assert run['backdrop'] == 'none', f'{name} {panel}: its backdrop covers the screen, and iOS Safari cuts the page off {run}'
+        assert not run['fixed'], f'{name} {panel}: something fixed crosses the bottom edge {run}'
+        # Safari runs `linear()` easings on the main thread, at the page's rate.
+        assert not run['linear'], f'{name} {panel}: an easing the compositor cannot run in Safari {run}'
+        assert run['scrolled'] == 0, f'{name} {panel}: opening scrolled the page {run}'
+        if panel == 'sheet':
+            assert run['held'] == 'fixed', f'{name}: a sheet at rest is fixed to the screen {run}'
+        closed(page, panel)
+    print(f'  {name}: the page keeps the whole screen, and Safari can run every motion on the compositor')
 
 
 def alert(page, name):
@@ -357,7 +391,7 @@ with sync_playwright() as playwright:
         page.goto(args.url.rstrip('/') + '/playground/panels.html?photo&scheme=light')
         page.wait_for_function("window.__panels && document.querySelector('#ask').dataset.glass === 'live'", timeout=8000)
         page.wait_for_timeout(900)
-        for part in (opening, alert, sheet, anchored, select, bars):
+        for part in (opening, edges, alert, sheet, anchored, select, bars):
             if not args.only or part.__name__ in args.only:
                 part(page, name)
         assert not errors, f'{name}: page errors {errors}'

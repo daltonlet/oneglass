@@ -97,8 +97,9 @@
   --lg-down: calc(1 - var(--lift, 0));
   content: '';
   position: absolute;
-  inset: 0;
-  border-radius: inherit;
+  /* Lifted, the glass ends just inside its box: the shadow starts there too, with no gap between. */
+  inset: calc(var(--lift, 0) * 0.5px);
+  border-radius: var(--lg-corner, inherit);
   pointer-events: none;
   box-shadow:
     0 0.5px 2px rgb(0 0 0 / calc(0.14 * var(--lg-down))),
@@ -112,6 +113,12 @@
   border-radius: inherit;
   background: var(--lg-thumb, #fff);
   pointer-events: none;
+}
+/* Once the glass draws the thumb, white too, the CSS one goes: around the lifted lens it showed as a
+   pale edge, and past the corners of a selection stretched more across than down. */
+.lg-thumb-surface[data-glass='live'][data-glass-settled],
+[data-lifted] > .lg-thumb-surface[data-glass='live'] {
+  background: none;
 }
 
 /* ---- Slider: 40 px tall, a 6 px groove with an accent fill, and a 37 × 24 thumb ---- */
@@ -1099,35 +1106,38 @@
   cursor: default;
 }
 
-/* The dialog covers the screen; its scrim dims the page and its panel is the glass. */
+/* The dialog lies over the page (`bindDialog` gives it the page's height), its scrim dims it, and its
+   panel, fixed to the screen, is the glass. A dialog or backdrop fixed over the whole screen would make
+   iOS Safari cut the page off at the status bar and the toolbar. */
 .lg-dialog {
-  position: fixed;
-  inset: 0;
-  box-sizing: border-box;
+  position: absolute;
+  inset: 0 auto auto 0;
   width: 100%;
   max-width: none;
   height: 100%;
   max-height: none;
   margin: 0;
-  padding: 24px;
-  overflow: clip;
+  padding: 0;
+  overflow: visible;
   border: 0;
+  outline: 0;
   background: transparent;
-}
-.lg-dialog[open] {
-  display: grid;
-  place-items: center;
 }
 .lg-dialog::backdrop {
-  background: transparent;
+  display: none;
 }
 .lg-dialog-scrim {
   position: absolute;
-  inset: 0;
+  /* Above the page's top too, where the status bar is and a page pulled down shows its background. */
+  inset: -300px 0 0;
   background: var(--lg-scrim, light-dark(rgb(0 0 0 / 0.2), rgb(0 0 0 / 0.48)));
 }
 .lg-dialog-panel {
-  width: min(100%, var(--lg-dialog-width, 320px));
+  position: fixed;
+  inset: 0;
+  width: min(100% - 48px, var(--lg-dialog-width, 320px));
+  height: fit-content;
+  margin: auto;
   outline: none;
 }
 .lg-alert-text {
@@ -1148,15 +1158,24 @@
   flex-direction: column;
 }
 
-.lg-dialog[data-presentation='sheet'] {
-  align-items: end;
-  padding: 8px;
+/* What a sheet is held by: no height, along the bottom of the screen, and fixed there only at rest (see
+   `pin` in dialog.ts). */
+.lg-dialog-place {
+  display: contents;
+}
+.lg-dialog[data-presentation='sheet'] .lg-dialog-place {
+  display: block;
+  position: fixed;
+  inset: auto 0 0;
+  height: 0;
 }
 .lg-dialog[data-presentation='sheet'] .lg-dialog-panel {
   --lg-panel-radius: var(--lg-sheet-radius, 38px);
   display: flex;
   flex-direction: column;
-  width: min(100%, var(--lg-sheet-width, 640px));
+  position: absolute;
+  inset: auto 0 8px;
+  width: min(100% - 16px, var(--lg-sheet-width, 640px));
   max-height: calc(100dvh - 64px);
 }
 .lg-dialog-panel[data-detent='medium'] {

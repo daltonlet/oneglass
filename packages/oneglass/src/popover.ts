@@ -1,4 +1,4 @@
-import { covered, reducedMotion, springEasing, type SpringSpec } from './motion';
+import { covered, reducedMotion, springEasing, springTransform, type SpringSpec } from './motion';
 
 export type PopoverSide = 'below' | 'above';
 
@@ -65,6 +65,20 @@ export interface AnchoredPopover {
 }
 
 /**
+ * Every open popover has a `::backdrop`, a fixed box over the whole viewport, transparent unless
+ * styled. iOS Safari takes it for the page's edge: while a menu was open, the page stopped short of
+ * the status bar and the toolbar, with solid bands behind both. (`:where`, so a rule of the page's
+ * own for a backdrop still wins.)
+ */
+function hideBackdrops() {
+  if (document.getElementById('oneglass-popover')) return;
+  const style = document.createElement('style');
+  style.id = 'oneglass-popover';
+  style.textContent = ':where([popover][data-glass-exclude])::backdrop { display: none; }';
+  document.head.prepend(style);
+}
+
+/**
  * A surface (a menu panel, a select's list, a tooltip) that opens beside an anchor element, in
  * the browser's top layer (the `popover` attribute), so no container clips it.
  *
@@ -79,7 +93,7 @@ export interface AnchoredPopover {
  * animating it repaints nothing.
  *
  * Opening and closing run as Web Animations of `transform` and `opacity` on the compositor,
- * eased by the springs sampled into `linear()` easings. The surface carries `data-state`
+ * the springs written out as keyframes (`springTransform`). The surface carries `data-state`
  * (`open` | `closed`) and `data-side`.
  */
 export function anchorPopover(
@@ -92,6 +106,7 @@ export function anchorPopover(
     on = { signal: events.signal };
   const topLayer = typeof surface.showPopover === 'function';
   if (topLayer && !surface.hasAttribute('popover')) surface.setAttribute('popover', 'manual');
+  if (topLayer) hideBackdrops();
   surface.setAttribute('data-glass-exclude', '');
   let opened = false,
     side: PopoverSide = options.side ?? 'below',
@@ -269,12 +284,9 @@ export function anchorPopover(
       motion = [surface.animate([{ opacity: from?.opacity ?? 0 }, { opacity: 1 }], { duration: 120 })];
       return;
     }
-    const grow = springEasing(options.openSpring ?? popoverOpen);
+    const grow = springTransform(options.openSpring ?? popoverOpen, from?.transform ?? seedScale(), 'none');
     motion = [
-      surface.animate([{ transform: from?.transform ?? seedScale() }, { transform: 'none' }], {
-        duration: grow.duration,
-        easing: grow.easing,
-      }),
+      surface.animate(grow.keyframes, grow.duration),
       surface.animate([{ opacity: from?.opacity ?? 0 }, { opacity: 1 }], { duration: 90, easing: 'linear' }),
     ];
     // The content settles from 1.3× as the surface grows (no blur: a filter on a large layer
@@ -313,7 +325,7 @@ export function anchorPopover(
       fade.onfinish = done;
       return;
     }
-    const shrink = springEasing(options.closeSpring ?? popoverClose);
+    const shrink = springTransform(options.closeSpring ?? popoverClose, from?.transform ?? 'none', seedScale());
     // It has visibly arrived well before the spring settles; fade out by then and hide.
     const fade = surface.animate(
       [{ opacity: from?.opacity ?? 1 }, { opacity: from?.opacity ?? 1, offset: 0.4 }, { opacity: 0 }],
@@ -323,11 +335,7 @@ export function anchorPopover(
       },
     );
     motion = [
-      surface.animate([{ transform: from?.transform ?? 'none' }, { transform: seedScale() }], {
-        duration: shrink.duration,
-        easing: shrink.easing,
-        fill: 'forwards',
-      }),
+      surface.animate(shrink.keyframes, { duration: shrink.duration, fill: 'forwards' }),
       fade,
     ];
     fade.onfinish = done;

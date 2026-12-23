@@ -249,9 +249,11 @@ function Modal({
         aria-describedby={describedBy}
       >
         <div className="lg-dialog-scrim" />
-        <div className="lg-panel lg-dialog-panel" data-detent={detent}>
-          <PanelGlass preset={preset} material={material} />
-          {children}
+        <div className="lg-dialog-place">
+          <div className="lg-panel lg-dialog-panel" data-detent={detent}>
+            <PanelGlass preset={preset} material={material} />
+            {children}
+          </div>
         </div>
       </dialog>
     </>

@@ -130,8 +130,9 @@ uniform vec2 outputCorner; // the drawing's bottom left corner on the surface, i
 uniform vec4 clipBox;
 uniform float inspection, frostOn, frostDecode;
 uniform vec4 shapeInset; // canvas beyond the glass shape: top, right, bottom, left
-uniform sampler2D cells; // the frost's cells before their blur, for a softened clear layer
-uniform vec2 soften;     // share of the clear layer read from the cells, spacing of the taps
+uniform sampler2D softly; // the clear layer's own, lighter frost
+uniform float softened;  // whether it has one
+uniform vec2 softOrigin, softSpan;
 uniform vec2 edging;     // outline, its share along the top and bottom
 ${MATERIAL}
 out vec4 color;
@@ -146,20 +147,10 @@ vec3 seenAt(vec2 p) {
   vec3 c = frosted(p).rgb;
   return frostOn > 0.5 ? pow(max(c, vec3(0.0)), vec3(frostDecode)) : c;
 }
-// The clear layer: the backdrop itself, or softened by a few taps on the frost's cells, whose own
-// bilinear averages are already about 2 CSS px wide.
+// The clear layer: the backdrop itself, or its lighter frost.
 vec3 clearAt(vec2 p) {
-  vec3 sharp = soften.x < 1.0 ? sampleAt(p).rgb : vec3(0.0);
-  if (soften.x <= 0.0) return sharp;
-  vec3 sum = vec3(0.0);
-  if (soften.y > 0.0) {
-    for (int i = 0; i < 9; i++) {
-      vec2 o = vec2(float(i % 3) - 1.0, float(i / 3) - 1.0);
-      sum += texture(cells, (p + o * soften.y - frostOrigin) / frostSpan).rgb * (2.0 - abs(o.x)) * (2.0 - abs(o.y));
-    }
-    sum /= 16.0;
-  } else sum = texture(cells, (p - frostOrigin) / frostSpan).rgb;
-  return mix(sharp, pow(max(sum, vec3(0.0)), vec3(frostDecode)), soften.x);
+  if (softened < 0.5) return sampleAt(p).rgb;
+  return pow(max(texture(softly, (p - softOrigin) / softSpan).rgb, vec3(0.0)), vec3(frostDecode));
 }
 /*
  * Color from just outside the glass lights its rim, as a red button does the bar beside it (after
@@ -230,11 +221,15 @@ void main() {
   if (shade.w > 0.0 && depth < 12.0) rgb = ambientRim(rgb, p + n * depth, n, depth);
   float alpha = coverage * max(base.a, tinting.x);
   // A dark hairline where the glass meets the page, mostly along its sides. It fades on a bright
-  // page, unless the glass is darker than the page around it.
+  // page, unless frosted glass is darker than the page around it. Clear glass (a held thumb) shows the
+  // page's own color bent under its rim, so there it fades on any vivid color: a slider's blue rail
+  // turned it black.
   float line = 0.0;
   if (room > 0.0 && coverage < 1.0) {
-    float page = dot(sampleAt(p).rgb, LUMA);
-    page *= clamp(1.0 - 2.0 * max(page - dot(rgb, LUMA), 0.0), 0.0, 1.0);
+    vec3 around = sampleAt(p).rgb;
+    float page = dot(around, LUMA);
+    if (frostOn > 0.5) page *= clamp(1.0 - 2.0 * max(page - dot(rgb, LUMA), 0.0), 0.0, 1.0);
+    else page = max(around.r, max(around.g, around.b));
     line = edging.x * (1.0 - 0.667 * page) * mix(edging.y, 1.0, n.x * n.x)
       * clamp((room - sd) / (0.8 * room), 0.0, 1.0) * (1.0 - coverage);
   }
@@ -502,6 +497,15 @@ export function frostGrid(sigma: number, scale: number) {
   const own = side > 1 ? (1 - 1 / (side * side)) / 12 + 1 / 6 : 0;
   return { side, cell: side / scale, sigma: Math.sqrt(Math.max(0.01, cells * cells - own)) };
 }
+/**
+ * Backdrop pixels per CSS pixel that are enough for a material: a wide blur leaves nothing finer. A
+ * panel's glass frosts all it shows, its clear layer too, so its backdrop is painted and uploaded at
+ * a quarter of the pixels or less. (Opening a sheet uploaded 46 MB in Safari, in frames of 35 ms.)
+ */
+export function backdropDetail(m: ResolvedMaterial) {
+  if (m.inspection || m.blur < 0.3) return Infinity;
+  return (m.clarity > 0 ? Math.min(m.blur, m.clarityBlur) : m.blur) >= 4 ? 1 : Infinity;
+}
 /** How far past the glass the frost is kept in the direction the glass moves, in CSS px. */
 const FROST_AHEAD = 64;
 
@@ -596,7 +600,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
   gl.useProgram(lensPass.program);
   gl.uniform1i(lensPass.at('backdrop'), 0);
   gl.uniform1i(lensPass.at('frost'), 1);
-  gl.uniform1i(lensPass.at('cells'), 2);
+  gl.uniform1i(lensPass.at('softly'), 2);
   gl.useProgram(sourcePass.program);
   gl.uniform1i(sourcePass.at('backdrop'), 0);
   gl.useProgram(blurPass.program);
@@ -622,24 +626,41 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     configure(texture, ring);
     return texture;
   }
-  // Two ping-pong frost buffers with room for the region around the lens. Lenses of different sizes
-  // take turns with them, so they grow to the largest: fitted to each in turn, three lenses in
-  // motion reallocated them 350 times a second (120 ms of it in Safari).
-  // The blurred cells, the pass between, and the cells before the blur (for a softened clear layer).
-  const frost = [0, 1, 2].map(() => {
-    const texture = gl.createTexture()!;
-    const buffer = gl.createFramebuffer()!;
-    return { texture, buffer, width: 0, height: 0 };
-  });
-  /** Room for `width` by `height` cells in the first `count` buffers, all one size: they share a grid. */
-  function sizeFrost(width: number, height: number, count: number) {
-    const used = frost.slice(0, count),
-      wasteful = frost[0].width * frost[0].height > 8 * width * height;
+  // Two frosts: the glass's own, and the lighter one of a softened clear layer. Each has two buffers
+  // (the blurred cells, and the pass between) with room for the region around the lens. Lenses of
+  // different sizes take turns with them, so they grow to the largest: fitted to each in turn, three
+  // lenses in motion reallocated them 350 times a second (120 ms of it in Safari).
+  const makeFrost = () => {
+    const [cells, between] = [0, 1].map(() => {
+      const texture = gl.createTexture()!;
+      const buffer = gl.createFramebuffer()!;
+      return { texture, buffer, width: 0, height: 0 };
+    });
+    return {
+      buffers: [cells, between],
+      sigma: NaN,
+      kernel: gaussianKernel(1),
+      // What the cells hold: which backdrop and blur (`key`), and which cells of the scene's grid are
+      // good to read (left, top, right, bottom); the buffer's first cell is `x`, `y`.
+      held: undefined as { key: string; good: number[]; x: number; y: number } | undefined,
+      // Where the lens was last.
+      from: undefined as { id: number; x: number; y: number } | undefined,
+    };
+  };
+  type Frost = ReturnType<typeof makeFrost>;
+  const frost = makeFrost(),
+    softFrost = makeFrost();
+  /** The backdrop's pixels have changed: neither frost can be kept. */
+  const thaw = () => (frost.held = softFrost.held = undefined);
+  /** Room for `width` by `height` cells in a frost's buffers. */
+  function sizeFrost({ buffers }: Frost, width: number, height: number) {
+    const [now] = buffers,
+      wasteful = now.width * now.height > 8 * width * height;
     if (!wasteful) {
-      width = Math.max(width, frost[0].width);
-      height = Math.max(height, frost[0].height);
+      width = Math.max(width, now.width);
+      height = Math.max(height, now.height);
     }
-    for (const f of used) {
+    for (const f of buffers) {
       if (f.width === width && f.height === height) continue;
       gl.activeTexture(gl.TEXTURE1);
       configure(f.texture);
@@ -688,10 +709,11 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     gl.uniform4f(at('form'), m.dome, m.smoothing, m.tintShade, m.clarity);
     gl.uniform4f(at('body'), m.elevation, m.shoulder, 0, 0);
   }
-  let kernelSigma = NaN,
-    kernel = gaussianKernel(1);
+  // The Gaussian the blur program holds.
+  let kernelSigma = NaN;
+  type FrostBuffer = Frost['buffers'][number];
   /** Blur `from` into the cells `box` (x, y, width, height) of `to`. */
-  function blur(from: (typeof frost)[number], to: (typeof frost)[number], box: number[], x: number, y: number) {
+  function blur(from: FrostBuffer, to: FrostBuffer, box: number[], x: number, y: number) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, to.buffer);
     gl.viewport(box[0], box[1], box[2], box[3]);
     gl.activeTexture(gl.TEXTURE1);
@@ -699,26 +721,21 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     gl.uniform2f(blurPass.at('axis'), x, y);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
-  // What the frost buffer holds: which backdrop and blur (`key`), and which cells of the scene's
-  // grid are good to read (left, top, right, bottom); the buffer's first cell is `x`, `y`.
-  let held: { key: string; good: number[]; x: number; y: number } | undefined,
-    frostAt: { id: number; x: number; y: number } | undefined;
   const frosts = { drawn: 0, kept: 0 };
   /**
-   * Blur the backdrop around the lens, or keep the last blur when it still covers what the lens
-   * reads. The cells belong to the scene, so while the backdrop stays the same the frost does too,
+   * Blur the backdrop around the lens by `amount` (CSS px), or keep the last blur when it still covers
+   * what the lens reads. The cells belong to the scene, so while the backdrop stays the same the frost does too,
    * wherever the glass moves: a bar over a scrolling page, or a lens being dragged, draws its frost
    * once every few frames, with some to spare in the direction it moves. Returns the frost
    * buffer's lens-space origin and extent.
    */
-  function frostPass(job: RenderJob, m: RenderJob['material']) {
+  function frostPass(into: Frost, amount: number, job: RenderJob, m: RenderJob['material']) {
     const { lens, sheet } = job;
-    const { side, cell, sigma } = frostGrid(m.blur, job.scale);
+    const { side, cell, sigma } = frostGrid(amount, job.scale);
     const least = Math.min(m.magnify, m.magnifyY || m.magnify);
     const zoom = least < 1 ? ((1 / least - 1) * Math.max(lens.width, lens.height)) / 2 : 0;
     // What the lens reads, and a cell more for its bilinear samples.
-    const keepCells = m.clarity > 0 && m.clarityBlur > 0;
-    const reach = Math.max(bendReach(m, lens) + zoom, m.ambient ? AMBIENT_REACH + 3 : 0) + (keepCells ? 3 : 1) * cell;
+    const reach = Math.max(bendReach(m, lens) + zoom, m.ambient ? AMBIENT_REACH + 3 : 0) + cell;
     const reads = [
       Math.floor((lens.x - reach) / cell),
       Math.floor((lens.y - reach) / cell),
@@ -728,31 +745,32 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     const key = [
       job.id,
       job.revision,
-      m.blur,
+      amount,
       m.frostGamma,
-      keepCells,
       job.scale,
       sheet.x,
       sheet.y,
       sheet.width,
       sheet.height,
     ].join('/');
-    const still = held?.key === key;
+    const still = into.held?.key === key;
     const covers = (outer: number[], inner: number[]) =>
       outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3];
     const placed = () => ({
-      x: held!.x * cell - lens.x,
-      y: held!.y * cell - lens.y,
-      width: frost[0].width * cell,
-      height: frost[0].height * cell,
+      texture: into.buffers[0].texture,
+      x: into.held!.x * cell - lens.x,
+      y: into.held!.y * cell - lens.y,
+      width: into.buffers[0].width * cell,
+      height: into.buffers[0].height * cell,
     });
-    const from = frostAt?.id === job.id ? frostAt : undefined;
-    frostAt = { id: job.id, x: lens.x, y: lens.y };
-    if (still && covers(held!.good, reads)) {
+    const from = into.from?.id === job.id ? into.from : undefined;
+    into.from = { id: job.id, x: lens.x, y: lens.y };
+    if (still && covers(into.held!.good, reads)) {
       frosts.kept++;
       return placed();
     }
-    if (sigma !== kernelSigma) kernel = gaussianKernel(sigma);
+    if (sigma !== into.sigma) into.kernel = gaussianKernel((into.sigma = sigma));
+    const { kernel } = into;
     // Cells the Gaussian reads past the ones it writes.
     const taps = Math.min(MAX_TAPS, Math.max(1, Math.ceil(sigma * 3))) + 1;
     // Every buffer has room for the cells ahead, so moving doesn't reallocate it.
@@ -786,13 +804,13 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       )
         good = further;
     }
-    sizeFrost(width, height, keepCells ? 3 : 2);
+    sizeFrost(into, width, height);
+    const [cells, between] = into.buffers;
     const x = good[0] - taps,
       y = good[1] - taps,
       w = good[2] - good[0],
       h = good[3] - good[1];
     gl.useProgram(sourcePass.program);
-    const cells = keepCells ? frost[2] : frost[0];
     gl.bindFramebuffer(gl.FRAMEBUFFER, cells.buffer);
     gl.viewport(0, 0, w + 2 * taps, h + 2 * taps);
     gl.uniform2f(sourcePass.at('sheetSize'), sheet.width, sheet.height);
@@ -809,12 +827,12 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       gl.uniform1fv(blurPass.at('offsets[0]'), kernel.offsets);
       gl.uniform1fv(blurPass.at('weights[0]'), kernel.weights);
     }
-    gl.uniform2f(blurPass.at('texels'), frost[0].width, frost[0].height);
+    gl.uniform2f(blurPass.at('texels'), cells.width, cells.height);
     if (!halfFloat) gl.uniform1f(blurPass.at('gamma'), m.frostGamma);
-    blur(cells, frost[1], [taps, 0, w, h + 2 * taps], 1, 0);
-    blur(frost[1], frost[0], [taps, taps, w, h], 0, 1);
+    blur(cells, between, [taps, 0, w, h + 2 * taps], 1, 0);
+    blur(between, cells, [taps, taps, w, h], 0, 1);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    held = { key, good, x, y };
+    into.held = { key, good, x, y };
     frosts.drawn++;
     return placed();
   }
@@ -834,7 +852,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, gl.RGBA, gl.UNSIGNED_BYTE, source);
-      held = undefined;
+      thaw();
       return true;
     },
     /** Store (or replace) a promoted layer's chunk. */
@@ -1036,8 +1054,8 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       if (gl.isContextLost()) throw Error('WebGL context lost');
       const { lens, sheet, material: m, clip } = job;
       const outputScale = job.outputScale ?? job.scale;
-      const width = Math.max(1, Math.round(lens.width * outputScale)),
-        height = Math.max(1, Math.round(lens.height * outputScale));
+      const width = job.pixels?.width ?? Math.max(1, Math.round(lens.width * outputScale)),
+        height = job.pixels?.height ?? Math.max(1, Math.round(lens.height * outputScale));
       if (top === undefined) {
         if (surface.width !== width) surface.width = width;
         if (surface.height !== height) surface.height = height;
@@ -1047,7 +1065,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       gl.activeTexture(gl.TEXTURE0);
       if (source || !texture) {
         if (!source) throw Error('Missing backdrop texture');
-        held = undefined;
+        thaw();
         texture ??= create(job.id);
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
@@ -1062,7 +1080,9 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       if (!layers) return;
       composite();
       function barPass() {
-        const frosted = !m.inspection && m.blur >= 0.3 ? frostPass(job, m) : undefined;
+        const frosted = !m.inspection && m.blur >= 0.3 ? frostPass(frost, m.blur, job, m) : undefined;
+        const soft =
+          frosted && m.clarity > 0 && m.clarityBlur >= 0.3 ? frostPass(softFrost, m.clarityBlur, job, m) : undefined;
         if (layers) sizeLayer(width, height);
         gl.bindFramebuffer(gl.FRAMEBUFFER, layers ? layer.buffer : null);
         gl.viewport(0, corner, width, height);
@@ -1072,21 +1092,18 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
         // Unit 1 may still hold the bar layer from the last composite. Sampling it while
         // rendering into it is a feedback loop that WebGL rejects, so bind the frost or nothing.
         gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, frosted ? frost[0].texture : null);
+        gl.bindTexture(gl.TEXTURE_2D, frosted?.texture ?? null);
         if (frosted) {
           gl.uniform2f(at('frostOrigin'), frosted.x, frosted.y);
           gl.uniform2f(at('frostSpan'), frosted.width, frosted.height);
         }
-        // A clear layer softened by up to 2 px mixes itself with the frost's cells; further, it
-        // spreads its taps on them.
-        const softened = frosted && m.clarity > 0 && m.clarityBlur > 0;
         gl.activeTexture(gl.TEXTURE2);
-        gl.bindTexture(gl.TEXTURE_2D, softened ? frost[2].texture : null);
-        gl.uniform2f(
-          at('soften'),
-          softened ? Math.min(1, m.clarityBlur ** 2 / 4) : 0,
-          softened ? Math.sqrt(2 * Math.max(0, m.clarityBlur ** 2 - 4)) : 0,
-        );
+        gl.bindTexture(gl.TEXTURE_2D, soft?.texture ?? null);
+        gl.uniform1f(at('softened'), soft ? 1 : 0);
+        if (soft) {
+          gl.uniform2f(at('softOrigin'), soft.x, soft.y);
+          gl.uniform2f(at('softSpan'), soft.width, soft.height);
+        }
         gl.uniform2f(at('edging'), m.outline, m.outlineEven);
         gl.uniform1f(at('frostOn'), frosted ? 1 : 0);
         gl.uniform1f(at('frostDecode'), halfFloat ? 1 / m.frostGamma : 1);
@@ -1161,7 +1178,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     drop,
     dispose() {
       for (const id of [...textures.keys()]) drop(id);
-      for (const f of frost) {
+      for (const f of [...frost.buffers, ...softFrost.buffers]) {
         gl.deleteFramebuffer(f.buffer);
         gl.deleteTexture(f.texture);
       }

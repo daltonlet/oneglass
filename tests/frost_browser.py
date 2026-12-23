@@ -13,7 +13,9 @@ parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
 args = parser.parse_args()
 
-CASES = [('light', 16, 2.2), ('dark', 16, 2.2), ('light', 10, 1.4), ('dark', 10, 0.8), ('light', 3, 2.2), ('light', 1.5, 1.4), ('light', 0.5, 2.2)]
+CASES = [('light', 16, 2.2), ('dark', 16, 2.2), ('light', 10, 1.4), ('dark', 10, 0.8), ('light', 3, 2.2), ('light', 1.5, 1.4), ('light', 0.5, 2.2),
+         # The clear layer's own frost, as `regular` glass has it on a card (up to 6 px).
+         ('light', 6, 2.2, True), ('dark', 4, 2.2, True), ('light', 2, 2.2, True)]
 failed = []
 with sync_playwright() as playwright:
     for name in args.browsers:
@@ -25,7 +27,7 @@ with sync_playwright() as playwright:
             for case in CASES:
                 got = page.evaluate('(c) => __frost.quality(...c)', list(case))
                 ok = got['rms'] < 1 and got['shimmerMax'] <= 1
-                print(f"{name:8s} {case[0]:5s} blur {case[1]:<4} gamma {case[2]:<3} rms {got['rms']:5.2f} max {got['max']:5.1f} shimmer {got['shimmerMax']} {'ok' if ok else 'FAIL'}", flush=True)
+                print(f"{name:8s} {case[0]:5s} blur {case[1]:<4} gamma {case[2]:<3} {'clear' if len(case) > 3 else '     '} rms {got['rms']:5.2f} max {got['max']:5.1f} shimmer {got['shimmerMax']} {'ok' if ok else 'FAIL'}", flush=True)
                 if not ok:
                     failed.append((name, case, got))
             kept = {step: round(page.evaluate('(s) => __frost.kept(s)', step), 2) for step in (0, 3, 12)}

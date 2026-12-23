@@ -1,4 +1,4 @@
-import { reducedMotion, rubberBand, springEasing, type SpringSpec } from './motion';
+import { reducedMotion, rubberBand, springTransform, type SpringSpec } from './motion';
 
 /** Options for `bindDialog`. */
 export interface DialogOptions {
@@ -45,7 +45,7 @@ const scrollable = (target: Element, within: Element) => {
  * goes in the top layer, holds focus, makes the page inert and gives focus back when it closes.
  *
  * Markup: a `<dialog>` holding one panel (`.lg-dialog-panel`, or `[data-dialog-panel]`). The
- * dialog itself covers the screen; a scrim (`.lg-dialog-scrim`) is added under the panel if there
+ * dialog itself covers the page; a scrim (`.lg-dialog-scrim`) is added under the panel if there
  * is none. A press on anything marked `data-dialog-close` closes it. A sheet is dragged by its
  * `.lg-sheet-grabber`, or by touch from anywhere its content has nothing left to scroll.
  *
@@ -71,6 +71,16 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
     dialog.prepend(scrim);
   }
   const dim = scrim;
+  // What holds the panel on the screen.
+  let place = dialog.querySelector<HTMLElement>('.lg-dialog-place');
+  const placed = !place;
+  if (!place) {
+    place = document.createElement('div');
+    place.className = 'lg-dialog-place';
+    panel.replaceWith(place);
+    place.append(panel);
+  }
+  const holder = place;
   dialog.setAttribute('data-glass-exclude', '');
   panel.tabIndex = -1;
   dialog.dataset.presentation = sheet ? 'sheet' : 'alert';
@@ -78,8 +88,23 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
   let opened = false,
     motion: Animation[] = [];
 
+  /**
+   * A sheet's holder is fixed to the screen only at rest. When something fixed crosses the bottom of
+   * the screen, and within a second of a touch, iOS Safari cuts the page off at its toolbar and fills
+   * the strip behind it with a flat color. So while it moves, the holder lies in the page instead, at
+   * the same spot; the page can't scroll meanwhile. Not while a field in it has focus: Safari would
+   * scroll the page to the field.
+   */
+  const pin = (still: boolean) => {
+    if (!sheet || still === !holder.style.position) return;
+    if (!still && panel.querySelector(':is(input, textarea, select, [contenteditable]):focus')) return;
+    const top = holder.getBoundingClientRect().top - dialog.getBoundingClientRect().top;
+    holder.style.position = still ? '' : 'absolute';
+    holder.style.inset = still ? '' : `${top}px 0 auto`;
+  };
+
   /** How far down a sheet has to go to be gone. */
-  const travel = () => dialog.clientHeight - panel.offsetTop + 12;
+  const travel = () => panel.offsetHeight + (parseFloat(getComputedStyle(panel).bottom) || 0) + 12;
 
   /** Where an interrupted animation has the panel now, then stop it. */
   function interrupt() {
@@ -95,6 +120,8 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
     if (!opened) return;
     for (const animation of motion) animation.cancel();
     motion = [];
+    pin(true);
+    if (document.activeElement === dialog) panel.focus({ preventScroll: true });
   };
   const gone = () => {
     if (opened) return;
@@ -102,6 +129,17 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
     for (const animation of motion) animation.cancel();
     motion = [];
     panel.style.transform = dim.style.opacity = '';
+    pin(true);
+  };
+
+  /**
+   * The dialog lies over the whole page rather than fixed over the screen (its panel is what's
+   * fixed): behind a fixed box, iOS Safari cuts the page off at the status bar and the toolbar.
+   */
+  const spread = () => {
+    dialog.style.height = '';
+    const page = document.documentElement;
+    dialog.style.height = `${Math.max(page.scrollHeight, page.clientHeight)}px`;
   };
 
   /** Move to open or closed from wherever it is, `velocity` px/s downward to begin with. */
@@ -115,6 +153,7 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
     dialog.dataset.state = open ? 'open' : 'closed';
     const end = open ? settled : gone;
     clearTimeout(leaving);
+    pin(false);
     const fade = { from: from?.dim ?? (open ? '0' : '1'), to: open ? '1' : '0' };
     if (reducedMotion()) {
       const timing = { duration: 140, fill: 'forwards' } as const;
@@ -125,35 +164,28 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
         // Leaving, it aims a little further, to be off the screen at `visible` (95% of the way): the
         // page takes no taps while the dialog is up, and the spring's tail moves nothing anyone sees.
         to = open ? 0 : at + (all - at) / 0.95;
-      const slide = springEasing(sheetSpring, { velocity: to === at ? 0 : velocity / (to - at) });
-      const timing = { duration: slide.duration, easing: slide.easing, fill: 'forwards' } as const;
+      const slide = springTransform(sheetSpring, `translateY(${at}px)`, `translateY(${to}px)`, {
+        velocity: to === at ? 0 : velocity / (to - at),
+      });
       motion = [
-        panel.animate([{ transform: `translateY(${at}px)` }, { transform: `translateY(${to}px)` }], timing),
-        dim.animate([{ opacity: fade.from }, { opacity: fade.to }], timing),
+        panel.animate(slide.keyframes, { duration: slide.duration, fill: 'forwards' }),
+        dim.animate([{ opacity: fade.from }, { opacity: fade.to }], {
+          duration: slide.visible,
+          easing: 'cubic-bezier(0.2, 0.6, 0.35, 1)',
+          fill: 'forwards',
+        }),
       ];
       if (!open) leaving = setTimeout(gone, slide.visible);
     } else {
-      const { duration, easing, visible } = springEasing(alertSpring);
       // It comes in from larger, and only fades as it goes.
-      const timing = {
-        duration: open ? duration : visible,
-        easing: open ? easing : 'ease-out',
-        fill: 'forwards',
-      } as const;
-      const scale = from?.transform ?? `scale(${ALERT_FROM})`;
+      const land = springTransform(alertSpring, from?.transform ?? `scale(${ALERT_FROM})`, 'none');
+      const timing = { duration: land.visible, easing: 'ease-out', fill: 'forwards' } as const;
       const opacity = from && 'opacity' in from ? String(from.opacity) : fade.from;
       motion = [
-        panel.animate(
-          open
-            ? [
-                { transform: scale, opacity },
-                { transform: 'none', opacity: 1 },
-              ]
-            : [{ opacity }, { opacity: 0 }],
-          timing,
-        ),
+        panel.animate([{ opacity }, { opacity: fade.to }], timing),
         dim.animate([{ opacity: fade.from }, { opacity: fade.to }], timing),
       ];
+      if (open) motion.unshift(panel.animate(land.keyframes, { duration: land.duration, fill: 'forwards' }));
     }
     motion[0].onfinish = end;
   }
@@ -163,7 +195,12 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
     if (open === opened) return;
     opened = open;
     if (open && !dialog.open) {
+      spread();
+      // A sheet takes focus once it's in place (`settled`), and the dialog holds it until then: iOS
+      // Safari scrolls the page to a focused box that is still below the screen, whatever it's told.
+      holder.inert = sheet;
       dialog.showModal();
+      holder.inert = false;
       // The browser would focus the first control. That's right from the keyboard, and for an alert
       // that asks for something. After a tap it rings a button nobody chose (iOS Safari), and in a
       // sheet it lights up a slider or calls up the keyboard: there the panel takes focus instead.
@@ -173,7 +210,8 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
         ),
       ].find((el) => el.getClientRects().length);
       const wanted = !sheet && (keyed || first?.matches('input, select, textarea')) ? first : undefined;
-      (panel.querySelector<HTMLElement>('[autofocus]') ?? wanted ?? panel).focus({ preventScroll: true });
+      const target = panel.querySelector<HTMLElement>('[autofocus]') ?? wanted ?? (sheet ? undefined : panel);
+      target?.focus({ preventScroll: true });
     }
     run(open, velocity);
     options.onOpenChange?.(open);
@@ -242,9 +280,11 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
     const d = y - grab.y,
       all = travel();
     if (Math.abs(d) > 3) grab.moved = true;
+    if (!grab.moved) return;
     // Up, or down when it can't be dismissed, it only stretches.
     const at = d > 0 && dismissible ? d : rubberBand(d, 60, 0.3);
-    settled();
+    if (motion.length) settled();
+    pin(false);
     panel.style.transform = `translateY(${at.toFixed(1)}px)`;
     dim.style.opacity = String(Math.max(0, Math.min(1, 1 - at / all)));
     track.push({ y, t: performance.now() });
@@ -324,6 +364,7 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
       opened = false;
       gone();
       if (added) dim.remove();
+      if (placed) holder.replaceWith(panel);
     },
   };
 }

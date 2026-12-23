@@ -93,10 +93,30 @@ export interface SpringEasing {
 }
 const easings = new Map<string, SpringEasing>();
 let linearEasing: boolean | undefined;
+/** A spring's path from 0 to 1, sampled 240 times a second. */
+function springPath(spec: SpringSpec, rest: number, velocity: number) {
+  const spring = new Spring(0, spec, { displacement: rest, speed: rest * 10 });
+  spring.to(1);
+  spring.velocity = velocity;
+  const dt = 1 / 240,
+    path = [0];
+  let visible = 0;
+  while (spring.step(dt) && path.length < 240 * 3) {
+    path.push(spring.value);
+    if (!visible && Math.abs(1 - spring.value) < rest * 25) visible = path.length - 1;
+  }
+  path.push(1);
+  return {
+    path,
+    duration: Math.round((path.length - 1) * dt * 1000),
+    visible: Math.round((visible || path.length - 1) * dt * 1000),
+  };
+}
 /**
- * Sample a spring's path from 0 to 1 into a CSS `linear()` easing, so a Web Animation or CSS
- * transition runs the spring on the compositor instead of a script stepping it every frame.
- * Browsers without `linear()` get `fallback` over the same duration.
+ * Sample a spring's path from 0 to 1 into a CSS `linear()` easing, for a CSS transition or a Web
+ * Animation of any property. Browsers without `linear()` get `fallback` over the same duration.
+ * Safari runs animations with a `linear()` easing on the main thread: to move something, use
+ * `springTransform`, which its compositor runs.
  */
 export function springEasing(
   spec: SpringSpec,
@@ -116,18 +136,7 @@ export function springEasing(
   const known = easings.get(key);
   if (known) return known;
   linearEasing ??= typeof CSS !== 'undefined' && CSS.supports('transition-timing-function', 'linear(0, 1)');
-  const spring = new Spring(0, spec, { displacement: rest, speed: rest * 10 });
-  spring.to(1);
-  spring.velocity = velocity;
-  const dt = 1 / 240,
-    path = [0];
-  let visible = 0;
-  while (spring.step(dt) && path.length < 240 * 3) {
-    path.push(spring.value);
-    if (!visible && Math.abs(1 - spring.value) < rest * 25) visible = path.length - 1;
-  }
-  path.push(1);
-  const duration = ((path.length - 1) * dt) * 1000;
+  const { path, duration, visible } = springPath(spec, rest, velocity);
   // About 60 evenly timed points draw the curve within a fraction of a pixel.
   const stride = Math.max(1, Math.floor(path.length / 60)),
     points: string[] = [];
@@ -135,11 +144,63 @@ export function springEasing(
   if ((path.length - 1) % stride) points.push('1');
   const result = {
     easing: linearEasing ? `linear(${points.join(', ')})` : fallback,
-    duration: Math.round(duration),
-    visible: Math.round((visible || path.length - 1) * dt * 1000),
+    duration,
+    visible,
   };
   easings.set(key, result);
   return result;
+}
+
+/** A spring between two transforms, as keyframes. */
+export interface SpringTransform {
+  /** For `element.animate`, with the default (linear) easing. */
+  keyframes: Keyframe[];
+  /** Milliseconds until the spring settles. */
+  duration: number;
+  /** Milliseconds until it first comes within 5% of the end: when it looks done. */
+  visible: number;
+}
+/** Where a transform puts and sizes an element (its rotation and skew are ignored). */
+function placeOf(transform: string) {
+  const m = new DOMMatrixReadOnly(transform === 'none' ? '' : transform);
+  return [m.e, m.f, m.a, m.d];
+}
+/**
+ * A spring from one transform to another (moves and scales, such as `translateY(40px)`,
+ * `scale(0.5)`, `none`, or a computed `matrix()`) for a Web Animation:
+ *
+ *     const { keyframes, duration } = springTransform(spring, 'scale(0.2)', 'none');
+ *     element.animate(keyframes, duration);
+ *
+ * The spring is written out as keyframes, one per 60th of a second, with straight lines between
+ * them. The compositor runs those in every browser, at the display's full rate and whatever the page
+ * is doing. (Safari doesn't run a `linear()` easing there: with it, menus and sheets moved at the
+ * page's 60 frames a second and waited for its long tasks.)
+ */
+export function springTransform(
+  spec: SpringSpec,
+  from: string,
+  to: string,
+  {
+    velocity = 0,
+  }: {
+    /** How fast it already moves toward the end, in whole distances a second (a flick's speed). */
+    velocity?: number;
+  } = {},
+): SpringTransform {
+  const { path, duration, visible } = springPath(spec, 0.002, velocity);
+  const a = placeOf(from),
+    b = placeOf(to),
+    last = path.length - 1,
+    keyframes: Keyframe[] = [];
+  for (let i = 0; ; i = Math.min(last, i + 4)) {
+    const [x, y, sx, sy] = a.map((v, n) => v + (b[n] - v) * path[i]);
+    keyframes.push({
+      offset: i / last,
+      transform: `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`,
+    });
+    if (i === last) return { keyframes, duration, visible };
+  }
 }
 
 /*

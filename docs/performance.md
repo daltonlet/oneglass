@@ -47,6 +47,25 @@ Some of the lag was never cost. The switch's thumb trailed the finger on an over
 
 An open menu was the other case: over the showcase it repainted on nearly every frame of a scroll (333 ms and 333 MB in 2 s), because the bars, fixed to the screen, move against a menu that rides with the page. Clear of the bars that's 24 ms and 11 MB now. While it passes over one it has to follow, at 361 ms and 188 MB.
 
+### Panels
+
+What opens over the page was the other half of the lag on phones (2026-12-23):
+
+- **Safari runs `linear()` easings on the main thread.** Our springs were `linear()` easings, so a menu or sheet moved at the page's rate and stopped whenever the page was busy. `springTransform` writes the spring out as keyframes, which the compositor runs: frozen for 1.5 s partway through opening, the page still showed the menu and the sheet arriving (iOS Simulator). `tests/panels_browser.py` fails on a `linear()` in a panel.
+- **Glass that blurs everything doesn't need a sharp backdrop.** Panels read the page at 1 pixel per CSS pixel when all of it is blurred by 4 px or more (`backdropDetail`). Buttons and clear glass keep every pixel.
+
+Worst frame over the first, second and third opening in real desktop Safari, with the springs already on the compositor:
+
+|       | Full backdrop   | Coarse backdrop |
+| ----- | --------------- | --------------- |
+| Alert | 59, 30, 30 ms   | 39, 28, 20 ms   |
+| Sheet | 37, 33, 28 ms   | 22, 26, 18 ms   |
+| Menu  | 53, 20, 23 ms   | 21, 13, 13 ms   |
+
+An opening sheet had uploaded about 40 MB. An alert's first frame is still long, mostly outside our own calls, and isn't explained.
+
+Thumbs stay on the page thread on purpose. Moved by the compositor, a thumb would run ahead of the glass drawn in it, and the labels it bends would trail. They get cheaper frames, and the touch display boost, now held while any glass exists rather than only fixed glass. With Safari's 60 fps flag on (its default), a thumb under a finger still moves at 60; panels don't.
+
 ## Checking
 
 After any change to damage, animations, reading, lens scheduling or the controls' CSS, run:

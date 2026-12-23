@@ -109,6 +109,7 @@ export function glassThumb(thumb: HTMLElement, options: ThumbOptions & ThumbInte
     shownDark = false,
     shownLift = '',
     shownTransform = '',
+    shownCorner = '',
     lifted = false;
   const lens = () => (typeof options.lens === 'function' ? options.lens() : options.lens);
   const growth = () => options.growOf?.(width, height) ?? options.grow ?? SWITCH_GROWTH;
@@ -116,9 +117,16 @@ export function glassThumb(thumb: HTMLElement, options: ThumbOptions & ThumbInte
     const l = lift.value,
       clear = lift.clear,
       g = growth();
-    const transform = `translateX(${(x + flex.offset).toFixed(2)}px) scale(${((1 + (g.x - 1) * l) * flex.x).toFixed(4)}, ${((1 + (g.y - 1) * l) * flex.y).toFixed(4)})`;
+    const sx = (1 + (g.x - 1) * l) * flex.x,
+      sy = (1 + (g.y - 1) * l) * flex.y;
+    const transform = `translateX(${(x + flex.offset).toFixed(2)}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
     // Written only when it changes: a held thumb at rest leaves the page alone.
     if (transform !== shownTransform) thumb.style.transform = shownTransform = transform;
+    // Stretched more one way than the other, its shadow keeps the lens's round ends.
+    const round = Math.min(width * sx, height * sy) / 2,
+      half = (n: number) => Math.round(n * 2) / 2;
+    const corner = Math.abs(sx / sy - 1) < 0.02 ? '' : `${half(round / sx)}px / ${half(round / sy)}px`;
+    if (corner !== shownCorner) thumb.style.setProperty('--lg-corner', (shownCorner = corner));
     const amount = clear.toFixed(3);
     if (amount !== shownLift) thumb.style.setProperty('--lift', (shownLift = amount));
     if (clear > 0.9 !== lifted) {

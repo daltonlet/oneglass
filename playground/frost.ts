@@ -2,6 +2,7 @@
 // other effect off over a page-like picture, against a true Gaussian worked out in doubles.
 // `window.__frost`: `quality(theme, sigma, gamma)` gives the error against it (0-255 levels) and the
 // shimmer, how far a still point's color moves while the lens scrolls over it in half-pixel steps;
+// with `clear` it's the clear layer's own frost instead (`clarityBlur`, at the full `clarity`), and
 // `kept(pixelsPerFrame)` gives the share of frames that reused the last frost.
 import { makeOptics } from '../packages/oneglass/src/optics';
 import { normalize } from '../packages/oneglass/src/material';
@@ -120,11 +121,11 @@ function draw(s: ReturnType<typeof setup>, lens: any, material: any, source?: HT
   const sheet = { x: 0, y: 0, width: SW, height: SH };
   s.o.draw({ id: 1, revision: 1, sheet, lens, clip: sheet, scale: SCALE, material } as any, source as any);
 }
-const quality = (theme: 'light' | 'dark', sigma: number, gamma: number) => {
+const quality = (theme: 'light' | 'dark', sigma: number, gamma: number, clear = false) => {
   const s = setup(),
     src = pages[theme],
     px = src.getContext('2d')!.getImageData(0, 0, src.width, src.height).data,
-    m = clean(sigma, gamma);
+    m = clear ? { ...clean(16, gamma), clarity: 1, clarityBlur: sigma } : clean(sigma, gamma);
   const lens = { x: 180, y: 250, width: 420, height: 56 },
     w = lens.width * SCALE,
     h = lens.height * SCALE;
