@@ -7,10 +7,41 @@ parser.add_argument('--url', default='http://127.0.0.1:4173/playground/tabbar.ht
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
 args = parser.parse_args()
 
+# Safari rests the bar's hidden scroller up to 0.6 px short of where it was put (925 for 925.6).
+SHORT = """(()=>{const own=Object.getOwnPropertyDescriptor(Element.prototype,'scrollLeft');
+  Object.defineProperty(Element.prototype,'scrollLeft',{configurable:true,set:own.set,get(){const at=own.get.call(this);return this.className==='lg-tab-scroller'?at-0.6:at}})})()"""
+
+
+def rounded_rest(browser, name):
+    """A press holds at any width: the shortfall once read as a swipe, which put the old tab back."""
+    page = browser.new_page(viewport={'width': 430, 'height': 860}, device_scale_factor=2)
+    page.add_init_script(SHORT)
+    page.goto(args.url)
+    page.wait_for_function("document.getElementById('tabbar').dataset.glass==='live'", timeout=10000)
+    lost = []
+    for width in range(360, 440, 16):
+        page.set_viewport_size({'width': width, 'height': 860})
+        page.wait_for_timeout(150)
+        for tab in (3, 0):
+            x, y = page.evaluate("(i)=>{const r=document.querySelectorAll('.lg-tab')[i].getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}", tab)
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.wait_for_timeout(50)
+            page.mouse.up()
+            page.wait_for_timeout(220)
+            now = page.evaluate("[...document.querySelectorAll('.lg-tab')].findIndex(b=>b.getAttribute('aria-selected')==='true')")
+            if now != tab:
+                lost.append((width, tab, now))
+    page.close()
+    assert not lost, ('a press was undone (width, pressed, selected)', lost)
+    print(name, 'presses hold at every width', flush=True)
+
+
 with sync_playwright() as playwright:
     for name in args.browsers:
         browser = getattr(playwright, name).launch()
         try:
+            rounded_rest(browser, name)
             mobile = {'has_touch': True, 'is_mobile': True} if name == 'chromium' else {}
             page = browser.new_page(viewport={'width': 430, 'height': 860}, device_scale_factor=2, **mobile)
             errors = []
@@ -24,6 +55,12 @@ with sync_playwright() as playwright:
             # iOS Safari reserves a strip under its toolbar when a fixed element ends within ~3 px of
             # the viewport's bottom; the renderer keeps its canvas at least 8 px clear.
             assert surface['clear'] >= 8, ('the canvas must stay clear of the viewport bottom', surface)
+            # The HTML labels show whenever the glass can't, so they keep the drawn ones' font through a
+            # site's own button reset.
+            fonts = page.evaluate("""()=>{const read=()=>[...document.querySelectorAll('.lg-tab')].map(b=>{const c=getComputedStyle(b);return [c.fontSize,c.fontWeight,c.fontFamily===getComputedStyle(b.closest('#tabbar')).fontFamily].join()});
+              const reset=Object.assign(document.createElement('style'),{textContent:'.app button{font:inherit}'});
+              document.head.append(reset);document.body.classList.add('app');const seen=read();reset.remove();document.body.classList.remove('app');return seen}""")
+            assert fonts == ['10.5px,700,true'] + ['10.5px,600,true'] * 3, fonts
             selected = lambda: page.evaluate("[...document.querySelectorAll('.lg-tab')].findIndex(b=>b.getAttribute('aria-selected')==='true')")
             assert selected() == 0
             box = page.locator('#tabbar').bounding_box()

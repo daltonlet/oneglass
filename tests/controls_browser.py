@@ -249,12 +249,28 @@ def interactive(page, name, selector='#regular', canvas=True):
     print(f'  {name}: interactive ok')
 
 
+def guarded(page, name):
+    """Turbopack compiles light-dark() away, and the controls' colors with it, outside an @supports that asks for it."""
+    loose = page.evaluate("""() => {
+      const loose = [], walk = (rules, safe) => { for (const r of rules) {
+        if (r.cssRules?.length) walk(r.cssRules, safe || (r instanceof CSSSupportsRule && r.conditionText.includes('light-dark(')));
+        if (!safe && r.style?.cssText.includes('light-dark(')) loose.push(r.selectorText);
+      } };
+      const sheets = [...document.styleSheets].filter((s) => s.href?.includes('controls.css') || s.ownerNode.id === 'oneglass-fallback');
+      sheets.forEach((s) => walk(s.cssRules, false));
+      return { sheets: sheets.length, loose };
+    }""")
+    assert loose == {'sheets': 2, 'loose': []}, f'{name}: light-dark() outside @supports: {loose}'
+    print(f'  {name}: light and dark colors survive bundlers ok')
+
+
 def vanilla(browser, name):
     page = browser.new_page(viewport={'width': 1100, 'height': 900})
     errors = []
     page.on('pageerror', lambda e: errors.append(str(e)))
     page.goto(args.url.rstrip('/') + '/playground/controls.html')
     page.wait_for_function("window.__controls", timeout=8000)
+    guarded(page, name)
     materials(page, name)
     switch(page, name)
     slider(page, name)

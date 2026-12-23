@@ -984,12 +984,12 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       gl.uniform2f(tonePass.at('grid'), columns, rows);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       const cells = new Uint8Array(columns * rows * 4);
-      // The grid is at most 32 x 32: every buffer is made that size once. (Asking a buffer for its
-      // size waits for the GPU: about 1 ms each time in Safari.)
-      const used = tonePacks.pop(),
-        pack = used ?? gl.createBuffer()!;
+      // Room for the largest grid, 32 x 32. (Asking a buffer for its size waits for the GPU: about
+      // 1 ms each time in Safari.) A reused buffer gets new storage, or Chrome logs a performance
+      // warning each time, though the last measurement was read; it costs nothing measurable.
+      const pack = tonePacks.pop() ?? gl.createBuffer()!;
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, pack);
-      if (!used) gl.bufferData(gl.PIXEL_PACK_BUFFER, 4096, gl.STREAM_READ);
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, 4096, gl.STREAM_READ);
       gl.readPixels(0, 0, columns, rows, gl.RGBA, gl.UNSIGNED_BYTE, 0);
       gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
