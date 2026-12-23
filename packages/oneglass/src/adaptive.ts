@@ -24,6 +24,10 @@ function band(pageDark: boolean, veiled: boolean): [number, number] {
   return pageDark ? [0.18, 0.36] : [0.09, 0.2];
 }
 
+type Face = Pick<ResolvedMaterial, 'tint' | 'tintRGB' | 'gain' | 'curve'>;
+/** Whether the glass has a tone of its own: black and white behind it come out less than 0.7 apart. */
+const veiled = ({ tint, gain, curve }: Face) => (gain - curve) * (1 - tint) < 0.7;
+
 const linear = (v: number) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
 
 /**
@@ -35,13 +39,13 @@ export function schemeOver(
   luminance: number,
   now: boolean,
   pageDark: boolean,
-  face: { tint: number; ownTint: boolean; tintRGB: readonly number[] },
+  face: Face & { ownTint: boolean },
 ): boolean {
   if (face.ownTint && face.tint >= 0.45) {
     const [r, g, b] = face.tintRGB;
     return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) < 0.5;
   }
-  const [low, high] = band(pageDark, face.tint >= 0.4);
+  const [low, high] = band(pageDark, veiled(face));
   return now ? luminance <= high : luminance < low;
 }
 

@@ -80,10 +80,55 @@ The `ambient` parameter tints the rim with bright color from up to 24 px outside
 - Press by touch: 16 px of growth on compact glass, less on larger, with springs that follow the size. A mouse keeps Glisse's 6 px.
 - A hover pill in segmented controls, for a mouse. The menu already had these numbers.
 
+## Its Apple look, and its components
+
+Read at `918891d` on 2026-12-23. There is no Apple preset by name: the look is its default material, `regular` and `clear` (`src/core/material.ts`), and its light (`lighting.glsl`).
+
+**Most of the look is numbers our engine already takes.** Its face is the same curve as ours, `lift + gain·L − curve·L²`, with saturation after it. Written as our parameters, in our renderer, its `regular` is hard to tell from the original.
+
+| `regular` | Frost | Lift  | Gain | Curve | Saturation | Frost gamma |
+| --------- | ----- | ----- | ---- | ----- | ---------- | ----------- |
+| Light     | σ10   | 0.502 | 0.55 | 0.06  | 1.2        | 1.4         |
+| Dark      | σ10   | 0.118 | 0.83 | 0.405 | 1.3        | 0.8         |
+
+What our parameters couldn't say then, and now can: a dark hairline _outside_ the edge, strongest on the sides and scaled by the backdrop's brightness (`outline`); continuous corners (`smoothing`); a circular lens profile for the bend (`dome`).
+
+### Against Apple's own
+
+This is where things stood on 2026-12-22. The presets have since been refitted to iOS 27.2 itself: see [apple-glass.md](apple-glass.md).
+
+The same three pictures (busy color, dusk, black text on white) under SwiftUI's `glassEffect` in the iOS 27.2 Simulator and under each web version in Chrome, 144 px squares, no content. Mean color distance (CIE76) from native over the middle of `regular` glass:
+
+|                                                                                       | Light | Dark |
+| ------------------------------------------------------------------------------------- | ----- | ---- |
+| Ours then (Glisse's iOS 26.1 numbers)                                                 | 9.0   | 20.0 |
+| Moerat's numbers, in our renderer                                                     | 7.2   | 10.1 |
+| Our curve fitted to native, scored on pictures it hadn't seen (calculated, not drawn) | 7.9   | 6.5  |
+
+- **Dark `regular` is our weakest.** The gray veil removes the backdrop's color; native keeps it.
+- **The light comes from straight above in iOS 27.** Ours is still lit from the upper left, which draws a white line down the right side that native doesn't have.
+- **Native `clear` showed no color fringe,** and blurs text a little. Ours fringes strongly. Our face for `clear` is the closest of the three; theirs dims it.
+- **Limits:** one size, three pictures, the Simulator. Three pictures are too few to fit the light side.
+
+### Components
+
+Its motion is plain springs, and its rows, sheets and dialogs are DOM and CSS. Only melting needs its renderer. The menu's opening springs are the ones we already use.
+
+| Borrow                       | What it does                                                                                                                | Needs                               |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
+| Switch                       | A drag changes its mind every 25 px, in either direction; the color has a slower spring of its own (r.68 on, r.4 off)       | Nothing new                         |
+| Slider                       | A flick carries on (0.099 s of its speed); past an end the rail stretches and thins to 4 px                                 | Nothing new                         |
+| Tab bar                      | The whole bar swells and leans under a press; the lens stays up until it's within 8 px of its tab; the bar folds to one tab | Tab bar work                        |
+| Stretch                      | Follows acceleration on both axes, and drifts, where ours follows speed                                                     | `deform`                            |
+| Menu rows                    | Icons, subtitles, checkmarks, headings, a row of actions, destructive items, submenus                                       | DOM and CSS                         |
+| New controls                 | Select, dialog, action sheet, popover, toolbar, page control, expanding search                                              | DOM, CSS and our popover primitives |
+| Button melting into its menu | The two shapes join as they part                                                                                            | A second shape in the lens shader   |
+
 ## Next
 
 1. **The iPhone experiment.** Their comments say WebKit copies every worker-owned canvas whenever the worker draws, and all of them when the page scrolls. `playground/canvas-cost.html` measures it. Desktop Safari 26.6 showed no cost at all: 120 fps with 12 idle canvases, still or scrolling, whoever owned them. If the phone differs, a smaller canvas for each bar would pay.
-2. **A hairline set against the backdrop's brightness.** Theirs does this with its rim light; ours keeps one strength for each scheme.
+2. **The switch, slider and tab bar behavior** above, then richer menu rows.
+3. **The missing controls,** Select and Dialog first.
 
 ## Not taken
 

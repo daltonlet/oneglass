@@ -16,15 +16,14 @@
   --lg-separator: light-dark(rgb(60 60 67 / 0.15), rgb(235 235 245 / 0.16));
   --lg-highlight: light-dark(rgb(60 60 67 / 0.09), rgb(235 235 245 / 0.13));
   --lg-hover: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.1));
-  /* Field glass (buttons, inputs, steppers, segmented tracks): the outline and shading around it. */
+  /* Field glass (buttons, inputs, steppers, segmented tracks): its drop shadow, and an outline and
+     side shading until the glass is live and draws its own hairline. */
   --lg-field-outline: light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.2));
   --lg-field-shade: light-dark(rgb(0 0 0 / 0.07), rgb(0 0 0 / 0.2));
   --lg-field-drop: light-dark(rgb(0 0 0 / 0.06), transparent);
   --lg-ring: light-dark(rgb(0 0 0 / 0.4), rgb(255 255 255 / 0.5));
   --lg-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
-  --lg-field-shadow:
-    0 0 0 0.5px var(--lg-field-outline), 1.5px 0 0 -0.5px var(--lg-field-shade),
-    -1.5px 0 0 -0.5px var(--lg-field-shade), 0 1px 3px var(--lg-field-drop);
+  --lg-field-shadow: 0 1px 3px var(--lg-field-drop);
 }
 
 .lg-foreground {
@@ -197,6 +196,20 @@
 [data-glass-interactive][data-pressed]::after {
   opacity: 1;
   transition: opacity 0.08s ease-out;
+}
+
+/* ---- Field glass that isn't live yet (or can't be): an outline in place of the glass's own ---- */
+:where(
+    .lg-button:not([data-variant='filled'], [data-destructive]),
+    .lg-segmented,
+    .lg-stepper,
+    .lg-input
+  )[data-glass]:not([data-glass='live']) {
+  box-shadow:
+    0 0 0 0.5px var(--lg-field-outline),
+    1.5px 0 0 -0.5px var(--lg-field-shade),
+    -1.5px 0 0 -0.5px var(--lg-field-shade),
+    var(--lg-field-shadow);
 }
 
 /* ---- Button: field glass (or filled) capsules, 40 / 32 / 28 px tall ---- */

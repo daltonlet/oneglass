@@ -60,6 +60,9 @@ def materials(page, name):
       const blur = id => getComputedStyle(document.getElementById(id)).getPropertyValue('--glass-blur');
       return {
         bare: m.resolveMaterial({}, {dark: false}),
+        large: m.resolveMaterial({}, {dark: false, size: {width: 300, height: 200}}),
+        middle: m.resolveMaterial({}, {dark: false, size: {width: 300, height: 100}}),
+        largeOwn: m.resolveMaterial({blur: 3}, {dark: false, size: {width: 300, height: 200}}),
         tinted: m.resolveMaterial({variant: 'regular', tint: 'rgb(0 136 255)'}, {dark: false}),
         clearDark: m.resolveMaterial({variant: 'clear'}, {dark: true, size}),
         pressed: m.resolveMaterial({variant: 'regular', pressed: true}, {dark: false}),
@@ -67,14 +70,21 @@ def materials(page, name):
         blurs: [blur('regular'), blur('clear'), blur('field')],
       };
     }""")
-    assert out['bare']['blur'] == 16 and out['bare']['tint'] == 0.6, f'{name}: bare material isn\'t regular {out["bare"]}'
-    assert out['tinted']['tint'] == 0.86 and out['tinted']['tintRGB'][2] > 0.99, f'{name}: color tint {out["tinted"]}'
-    near(out['clearDark']['bevel'], 0.3 * 79, 0.01, f'{name}: clear bevel sized to the glass')
-    near(out['clearDark']['refraction'], -2 * 0.3 * 79, 0.01, f'{name}: clear refraction sized to the glass')
-    assert out['clearDark']['tint'] == 0.12, f'{name}: clear dark veil {out["clearDark"]["tint"]}'
-    assert out['pressed']['tint'] == 0.85, f'{name}: pressed regular {out["pressed"]["tint"]}'
+    bare, large, dark = out['bare'], out['large'], out['clearDark']
+    assert (bare['blur'], bare['lift'], bare['tint']) == (14.3, 0.518, 0), f'{name}: bare material isn\'t regular {bare}'
+    assert bare['dome'] == 1 and bare['clarity'] == 0.32 and bare['dispersion'] == 0, f'{name}: regular rim {bare}'
+    # Regular glass becomes frostier as it grows; what the material sets itself stays.
+    assert large['blur'] == 18.5 and large['clarityBlur'] == 5 and large['gain'] == 0.59, f'{name}: large regular {large}'
+    assert out['largeOwn']['blur'] == 3, f'{name}: a set blur should win over the large glass\'s'
+    near(out['middle']['blur'], 16.4, 0.01, f'{name}: regular halfway between small and large')
+    assert (large['bevel'], large['refraction']) == (20, -60), f'{name}: the rim stops growing {large}'
+    assert out['tinted']['tint'] == 1 and out['tinted']['tintRGB'][2] > 0.99, f'{name}: color tint {out["tinted"]}'
+    assert out['tinted']['tintShade'] == 0.4, f'{name}: a color tint keeps the backdrop\'s light'
+    near(dark['bevel'], 20, 0.01, f'{name}: clear bevel sized to the glass')
+    near(dark['refraction'], -0.6 * 79, 0.01, f'{name}: clear refraction sized to the glass')
+    assert out['pressed']['tint'] == 0.4, f'{name}: pressed regular {out["pressed"]["tint"]}'
     assert out['own']['bevel'] == 5, f'{name}: a set bevel should win over the sized rim'
-    assert out['blurs'] == ['16px', '0.5px', '3px'], f'{name}: written blurs {out["blurs"]}'
+    assert out['blurs'] == ['16.98px', '1.3px', '14.3px'], f'{name}: written blurs {out["blurs"]}'
     print(f'  {name}: materials ok')
 
 

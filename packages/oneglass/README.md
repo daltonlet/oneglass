@@ -123,7 +123,7 @@ All lenses in a provider (or engine) share one engine, which starts with the fir
 
 The glass takes its shape from the element's CSS `border-radius`: a `999px` pill gets pill-shaped glass and `50%` a circle, with nothing more to set. When corners differ, the glass follows the largest. Set `radius` in the material only to give the glass a different shape from the box.
 
-Apple's glasses (`regular`, `clear`, `field`) size their rim to the glass, as iOS does: the bevel is 0.3 of the shorter side (at most 36 px) and the bend reaches twice as far in. OneGlass's other presets are tuned for controls 40–70 CSS pixels tall; for bigger glass, scale `bevel` and `refraction` up with it: a 200 px lens looks right with a bevel around 30 and refraction around −25.
+Apple's glasses (`regular`, `clear`, `field`) size themselves to the glass, as iOS does: the rim and its bend grow with the shorter side, up to a 20 px rim, and `regular` turns from a button's glass, with the backdrop faintly legible through it, into a panel's heavier frost between 64 and 136 px. Anything you set yourself stays as you set it. OneGlass's other presets are tuned for controls 40–70 CSS pixels tall; for bigger glass, scale `bevel` and `refraction` up with it: a 200 px lens looks right with a bevel around 30 and refraction around −25.
 
 ### Light and dark
 
@@ -196,11 +196,13 @@ OneGlass speaks SwiftUI's `glassEffect` where it can. Apple has two glasses, and
 <Glass variant="regular" interactive />     // .interactive(): answers a press
 ```
 
-`variant` is the same as `preset="regular"` or `"clear"`; `field` (the glass of buttons and text fields) and OneGlass's own looks (`liquid`, `frosted`, `crystal`…) go by `preset`. A color `tint` takes the preset's strength (86% for regular, 70% for clear); a number still mixes toward `tintColor`.
+`variant` is the same as `preset="regular"` or `"clear"`; `field` (the glass of buttons and text fields) and OneGlass's own looks (`liquid`, `frosted`, `crystal`…) go by `preset`. A color `tint` colors Apple's glass fully, keeping some of the backdrop's light and dark in it; a number still mixes toward `tintColor`.
 
 `interactive` makes glass answer a press as iOS 26 does: it grows a few pixels under a mouse and more under a finger (bouncing back past rest on release), stretches toward a drag and leans after it, lights up where it's touched, and thickens its veil (the material's `pressed` state). Enter and Space press it too. `controls.css` draws the glow; reduced motion keeps the glow and drops the motion; `overscroll-behavior: none` turns off the stretch. The engine takes the same: `scene.attachLens(el, { variant: 'regular' }, { interactive: true })`, or `bindPress(el, { lens })` on any element.
 
-The sizes, colors and springs of Apple's glass and controls follow Kelvin Zhang's measurements of iOS 26 in [Glisse](https://glisse.kelvinzhang.com).
+The glass itself is fitted to iOS 27's own, drawn side by side with it over the same pictures ([how, and how close it comes](https://github.com/daltonlet/oneglass/blob/main/docs/apple-glass.md)). The sizes, colors and springs of the controls follow Kelvin Zhang's measurements of iOS 26 in [Glisse](https://glisse.kelvinzhang.com).
+
+iOS also gives regular glass a soft shadow, more of it under panels than under buttons. That part is ordinary CSS, so it's yours to choose: `box-shadow: 0 8px 32px rgb(0 0 0 / 0.11)` matches a 150 px panel's, and a button's is barely there.
 
 ### Fallbacks and accessibility
 
@@ -340,7 +342,7 @@ Restyle them with custom properties:
 | `--lg-thumb` | `#fff` |
 | `--lg-ink`, `--lg-muted` | text and secondary text |
 | `--lg-highlight`, `--lg-separator` | pressed rows and hairlines |
-| `--lg-field-outline`, `--lg-field-shade`, `--lg-field-drop` | the outline, side shading and drop shadow around control glass |
+| `--lg-field-outline`, `--lg-field-shade`, `--lg-field-drop` | the drop shadow around control glass, and the outline and side shading it has until the glass is live and draws its own |
 | `--lg-menu-width` | `264px` |
 
 Without React, `bindSwitch`, `bindSlider`, `bindSegmented`, `bindStepper`, `bindInput`, `bindPress` and `bindMenu` attach the same behavior to your own markup (`playground/controls.html` builds every control this way). `bindSwitch` takes a `field` option (a checkbox, or a getter for one) for forms; `bindMenu` returns `set(open)`, an `open` getter and the `side` it opened on, and skips items that are `disabled` or `aria-disabled="true"`.
@@ -589,13 +591,13 @@ Every field carries JSDoc with what it does, its default and its range, so your 
   </picture>
 </p>
 
-Apple's glass, measured from iOS 26 by Glisse:
+Apple's glass, fitted to iOS 27:
 
 | Key | | |
 | --- | --- | --- |
-| `regular` | Regular | Apple's regular glass: σ16 frost, saturation 1.5, a 60% white veil, a rim sized to the glass and a fine gleam from the upper left. The default. Turns into `regularDark` on dark pages. |
-| `clear` | Clear | Apple's clear glass, for over pictures and video: σ0.5 frost and a 14% veil over the same rim. Turns into `clearDark` on dark pages. |
-| `field` | Field | The glass of Apple's controls (buttons, text fields, steppers): a lighter 50% veil, saturation 1.95, σ3 frost, lit along its top and bottom. Turns into `fieldDark` on dark pages. |
+| `regular` | Regular | Apple's regular glass: a milky tone that keeps the backdrop's color, heavy frost with the backdrop faintly legible through small glass, and a rim lit from above. The default. Turns into `regularDark` over dark content. |
+| `clear` | Clear | Apple's clear glass, for over pictures and video: barely frosted, slightly lifted, with a deep bent rim under a bright gleam. The same on light and dark pages. |
+| `field` | Field | The glass of Apple's controls (buttons, text fields, steppers): regular glass as it is at their size, however large it's drawn. Turns into `fieldDark` on dark pages. |
 
 OneGlass's own:
 
@@ -627,6 +629,8 @@ Defaults apply where neither the preset nor your material sets a value. Ranges a
 | `radius` | CSS `border-radius` | 0 – 200 | Corner radius, when it should differ from the element's. |
 | `bevel` | 0 px | 0 – 120 | Width of the curved rim. Zero follows the corner radius. |
 | `curvature` | 2.5 | 0.5 – 12 | Falloff of the bend across the bevel: 1 is linear, 2.5 is Apple's bar, 8 hugs the edge. |
+| `dome` | 0 | 0 – 1 | Bend as a round dome does (Apple's glass), instead of by `curvature`. |
+| `smoothing` | 0 | 0 – 1 | Corner smoothing: 0 is the circle of `border-radius`, 1 is iOS's continuous corner. Capsules stay round. |
 | **Refraction** | | | |
 | `refraction` | 11 px | −80 – 120 | Largest displacement at the rim. Negative samples inward into a rolled lip; positive draws content in before it arrives. |
 | `magnify` | 1 | 0.5 – 2 | Scale of the backdrop seen through the face. |
@@ -635,27 +639,32 @@ Defaults apply where neither the preset nor your material sets a value. Ranges a
 | **Frost** | | | |
 | `blur` | 1.4 px | 0 – 40 | Gaussian frost, as a standard deviation. |
 | `frostGamma` | 2.2 | 0.5 – 3 | Gamma the frost averages in: 2.2 is linear light; lower keeps dark detail. |
+| `clarity` | 0 | 0 – 1 | Share of the backdrop that shows sharp through the frost. This layer carries the bend, and the frost lies flat beneath it. |
+| `clarityBlur` | 0 px | 0 – 8 | Blur of that sharp layer. |
 | **Tone** | | | |
 | `lift` | 0 | −0.5 – 1 | Tone curve on luminance, keeping chroma: L′ = lift + gain·L − curve·L². |
 | `gain` | 1 | 0 – 2 | The tone curve's linear term. |
 | `curve` | 0 | −1 – 1 | The tone curve's squared term. |
 | `saturation` | 1.08 | 0 – 3 | Color saturation; 1 leaves it unchanged. |
 | `tint` | 0.08 | 0 – 1, or a CSS color | Mix toward `tintColor` after the tone curve. A color tints at the preset's own strength. |
+| `tintShade` | 0 | 0 – 1 | How much of the backdrop's light and dark still shows in the tint, as through colored glass. |
 | `tintColor` | `#ffffff` | any CSS color | The tint's color. |
 | **Light** | | | |
 | `lightAngle` | 0° | −180 – 180 | Direction the light comes from, clockwise from the top. |
 | `specular` | 0.35 | 0 – 2 | Gleam of the rolled edge facing the light. |
 | `specularWidth` | 1.2 px | 0.2 – 12 | Width of the edge that gleams. |
 | `specularPower` | 3 | 0.5 – 12 | Angular falloff of the gleam. |
-| `lightWrap` | 0 | 0 – 1 | Carry a corner's full gleam onto the sides beside it (iOS's rim, lit along the whole top and left). |
+| `lightWrap` | 0 | 0 – 1 | Carry a corner's full gleam onto the sides beside it (iOS 26's rim, lit along the whole top and left). |
 | `glint` | 0.5 | 0 – 1.5 | Gleam on the opposite rim, as a share of `specular`. |
 | `sheen` | 0.06 | 0 – 0.6 | Screen-blended sheen along both lit arcs. |
 | `sheenDepth` | 6 px | 0.5 – 40 | How far the sheen reaches in from the rim. |
 | `glow` | 0 | 0 – 1 | Broad highlight on the corners along the light axis. |
 | `glowSpread` | 0.5 | 0.05 – 1 | How wide the glow spreads. |
 | `rimLine` | 0 | −1 – 1 | Thin line just inside the edge: white when positive, a dark hairline when negative. |
-| `ambient` | 0 | 0 – 1.5 | How much the rim picks up bright color from just outside the glass. 1 in `regular` and `clear`. |
+| `ambient` | 0 | 0 – 1.5 | How much the rim picks up bright color from just outside the glass. |
 | `rimLineWidth` | 1 px | 0.25 – 6 | Width of the rim line. |
+| `outline` | 0 | 0 – 1 | Dark hairline just outside the glass, along its sides (iOS 27's). It fades as the page brightens, and takes 0.83 px of the element's box. |
+| `outlineEven` | 0 | 0 – 1 | How much of the outline runs along the top and bottom too. |
 | `innerShadow` | 0 | 0 – 1 | Darkening of the rim facing away from the light. |
 | `innerShadowWidth` | 8 px | 1 – 48 | Width of the inner shadow. |
 | `adaptive` | 0 | 0 – 1 | Highlights darken instead of lighten over bright backdrops. |
@@ -731,7 +740,7 @@ OneGlass grew out of the work of people who showed what glass on the web could b
 - **Rida**, whose iOS 26-style web demo set the look and motion OneGlass is tuned against, and whose post on [bypassing iOS Safari's 60 fps limit](https://rida.dev/blog/bypassing-ios-safari-60-fps-limit) showed how to make it move at the display's full rate. OneGlass adapts both into an engine.
 - **Aave**, whose [Building glass for the web](https://aave.com/design/building-glass-for-the-web) laid out the lens principles so clearly. The `aaveSwitch` and `aaveDome` presets carry their name.
 - **Sam Asante**, whose [liquid-glass](https://github.com/samasante/liquid-glass) is a fantastic derivation of Aave's lens principles into a lens over the live DOM.
-- **Kelvin Zhang**, whose [Glisse](https://glisse.kelvinzhang.com) measured Apple's Liquid Glass and its controls so carefully: the `regular`, `clear` and `field` presets, the switch, slider, segmented control, buttons, stepper and fields, the press that `interactive` gives any glass, and the SwiftUI-style `variant`, `tint` and `interactive` all follow its numbers and names.
+- **Kelvin Zhang**, whose [Glisse](https://glisse.kelvinzhang.com) measured Apple's Liquid Glass and its controls so carefully: the switch, slider, segmented control, buttons, stepper and fields, the press that `interactive` gives any glass, and the SwiftUI-style `variant`, `tint` and `interactive` all follow its numbers and names, and the `regular`, `clear` and `field` presets began from them.
 - **Moerat**, whose [Liquid Glass](https://moerat.dev/liquid-glass) is the most beautiful we've seen on the web. OneGlass's frost follows the way theirs averages light, and `regular` glass turns light and dark the way their glass changes with what's behind it. Thanks too to those Moerat builds on and credits: [Glass HQ](https://github.com/Glass-HQ/liquid-glass), for the renderer it began from, and **ktiays**, for the motion and optics of [UiUi](https://github.com/ktiays/UiUi), [Respring](https://github.com/ktiays/Respring) and [IPR](https://github.com/ktiays/IPR).
 - **Luca Perullo**, whose [simple-liquid-glass](https://github.com/lucaperullo/simple-liquid-glass) benchmark tooling set the bar for measuring glass honestly, and shaped how OneGlass measures itself.
 
