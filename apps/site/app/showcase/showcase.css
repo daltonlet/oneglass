@@ -1179,6 +1179,9 @@ html:has(.sc[data-theme='dark']) {
   display: grid;
   gap: 14px;
 }
+.part-center {
+  justify-items: center;
+}
 .part-caption {
   color: var(--ink-3);
   font-size: 14px;
@@ -1192,6 +1195,21 @@ html:has(.sc[data-theme='dark']) {
   font-weight: 600;
   cursor: pointer;
 }
+.sheet-rows {
+  display: grid;
+  gap: 4px;
+}
+.sheet-rows output,
+.bar-settings output {
+  color: inherit;
+  opacity: 0.6;
+}
+.sheet-rows .setting + .setting {
+  border-color: var(--lg-separator);
+}
+.sheet-rows .lg-action {
+  margin-top: 14px;
+}
 .part-demo {
   position: relative;
   display: grid;
@@ -1204,6 +1222,10 @@ html:has(.sc[data-theme='dark']) {
 .part-demo-art {
   place-items: center;
   overflow: hidden;
+}
+.part-demo-art .part-caption {
+  color: var(--ink);
+  opacity: 0.8;
 }
 .settings {
   display: grid;
@@ -1653,17 +1675,9 @@ html:has(.sc[data-theme='dark']) {
   stroke-width: 1.8;
   stroke-linecap: round;
 }
-.bar-settings {
-  position: fixed;
-  inset: 76px 16px auto auto;
-  width: min(320px, calc(100vw - 32px));
-  margin: 0;
-  padding: 16px 18px 18px;
-  border: 1px solid var(--line);
-  border-radius: 24px;
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: 0 12px 48px rgb(0 0 0 / 0.16);
+.lg-popover.bar-settings {
+  width: min(400px, calc(100vw - 24px));
+  max-width: none;
 }
 .bar-settings-head {
   display: flex;
@@ -1672,7 +1686,7 @@ html:has(.sc[data-theme='dark']) {
 }
 .bar-settings p {
   margin: 2px 0 12px;
-  color: var(--ink-3);
+  opacity: 0.65;
   font-size: 14px;
 }
 .bar-settings .segmented {

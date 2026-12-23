@@ -4,11 +4,11 @@ import { Glass } from 'oneglass/react';
 
 /** One line each, for the gallery; `presets[name].description` has the long form. */
 const blurbs: Record<PresetName, string> = {
-  regular: 'Apple’s regular glass: frosted under a white veil, for anything with content on it.',
+  regular: 'Apple’s regular glass: milky and heavily frosted, for anything with content on it.',
   regularDark: 'Regular glass, dark, whatever the page’s scheme.',
   clear: 'Apple’s clear glass: barely frosted, for over pictures and video.',
   clearDark: 'Clear glass, dark, whatever the page’s scheme.',
-  field: 'The glass of Apple’s buttons and text fields, lit along its top and bottom.',
+  field: 'The glass of Apple’s buttons and text fields: regular glass at their size.',
   fieldDark: 'Field glass, dark, whatever the page’s scheme.',
   liquid: 'Refraction you can see: a rolled rim under light frost. Turns dark with the page.',
   liquidDark: 'Liquid, dark, whatever the page’s scheme.',

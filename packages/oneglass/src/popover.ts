@@ -1,4 +1,4 @@
-import { reducedMotion, springEasing, type SpringSpec } from './motion';
+import { covered, reducedMotion, springEasing, springTransform, type SpringSpec } from './motion';
 
 export type PopoverSide = 'below' | 'above';
 
@@ -20,6 +20,12 @@ export interface PopoverOptions {
   align?: 'start' | 'end' | 'center' | 'auto';
   /** Distance from the anchor, in CSS px. @default 8 */
   gap?: number;
+  /**
+   * Open over the anchor instead of beside it, as iOS's menus do: the anchor melts into the surface
+   * as it grows, and comes back as it closes.
+   * @default false
+   */
+  cover?: boolean;
   /** Closest the surface comes to the edges of the visible viewport, in CSS px. @default 16 */
   inset?: number;
   /**
@@ -59,6 +65,20 @@ export interface AnchoredPopover {
 }
 
 /**
+ * Every open popover has a `::backdrop`, a fixed box over the whole viewport, transparent unless
+ * styled. iOS Safari takes it for the page's edge: while a menu was open, the page stopped short of
+ * the status bar and the toolbar, with solid bands behind both. (`:where`, so a rule of the page's
+ * own for a backdrop still wins.)
+ */
+function hideBackdrops() {
+  if (document.getElementById('oneglass-popover')) return;
+  const style = document.createElement('style');
+  style.id = 'oneglass-popover';
+  style.textContent = ':where([popover][data-glass-exclude])::backdrop { display: none; }';
+  document.head.prepend(style);
+}
+
+/**
  * A surface (a menu panel, a select's list, a tooltip) that opens beside an anchor element, in
  * the browser's top layer (the `popover` attribute), so no container clips it.
  *
@@ -73,7 +93,7 @@ export interface AnchoredPopover {
  * animating it repaints nothing.
  *
  * Opening and closing run as Web Animations of `transform` and `opacity` on the compositor,
- * eased by the springs sampled into `linear()` easings. The surface carries `data-state`
+ * the springs written out as keyframes (`springTransform`). The surface carries `data-state`
  * (`open` | `closed`) and `data-side`.
  */
 export function anchorPopover(
@@ -81,11 +101,12 @@ export function anchorPopover(
   surface: HTMLElement,
   options: PopoverOptions = {},
 ): AnchoredPopover {
-  const { gap = 8, inset = 16, seed = 18 } = options;
+  const { inset = 16, seed = 18, cover = false } = options;
   const events = new AbortController(),
     on = { signal: events.signal };
   const topLayer = typeof surface.showPopover === 'function';
   if (topLayer && !surface.hasAttribute('popover')) surface.setAttribute('popover', 'manual');
+  if (topLayer) hideBackdrops();
   surface.setAttribute('data-glass-exclude', '');
   let opened = false,
     side: PopoverSide = options.side ?? 'below',
@@ -98,7 +119,9 @@ export function anchorPopover(
     followPage = false,
     width = 0,
     height = 0,
-    motion: Animation[] = [];
+    motion: Animation[] = [],
+    // The anchor, melting away under a surface that covers it.
+    melt: Animation | undefined;
 
   function context() {
     mode = topLayer ? 'page' : 'fixed';
@@ -158,7 +181,8 @@ export function anchorPopover(
   function place(choose = false) {
     const b = anchorBox(),
       view = visible();
-    const align = options.align ?? 'auto';
+    const align = options.align ?? 'auto',
+      gap = cover ? -b.height : (options.gap ?? 8);
     const below = view.top + view.height - inset - (b.bottom + gap),
       above = b.top - gap - (view.top + inset);
     if (choose) {
@@ -216,6 +240,35 @@ export function anchorPopover(
     return now;
   }
 
+  /** Hand the anchor over to the surface that covers it, or take it back. */
+  function hand(over: boolean) {
+    if (!cover) return;
+    const s = getComputedStyle(anchor),
+      from = { opacity: s.opacity, transform: s.transform };
+    melt?.cancel();
+    melt = undefined;
+    if (anchor.matches('[data-glass-lens]') || anchor.querySelector('[data-glass-lens]')) covered.add(anchor);
+    const small = reducedMotion() ? 'none' : 'scale(0.6)';
+    if (over)
+      melt = anchor.animate([from, { opacity: 0, transform: small }], {
+        duration: 110,
+        easing: 'ease-out',
+        fill: 'forwards',
+      });
+    else {
+      const back = springEasing(options.closeSpring ?? popoverClose);
+      const animation = (melt = anchor.animate(
+        [from, { ...from, offset: 0.12 }, { opacity: 1, offset: 0.4 }, { opacity: 1, transform: 'none' }],
+        { duration: back.duration, easing: 'cubic-bezier(0.2, 0.7, 0.2, 1)' },
+      ));
+      animation.onfinish = () => {
+        if (melt !== animation) return;
+        melt = undefined;
+        covered.delete(anchor);
+      };
+    }
+  }
+
   function show() {
     const from = interrupt();
     surface.hidden = false;
@@ -223,6 +276,7 @@ export function anchorPopover(
     context();
     place(true);
     surface.dataset.state = 'open';
+    hand(true);
     // A style change the glass engine sees: a lens inside re-measures, finds the animation and
     // follows it frame by frame until it ends.
     surface.style.pointerEvents = '';
@@ -230,12 +284,9 @@ export function anchorPopover(
       motion = [surface.animate([{ opacity: from?.opacity ?? 0 }, { opacity: 1 }], { duration: 120 })];
       return;
     }
-    const grow = springEasing(options.openSpring ?? popoverOpen);
+    const grow = springTransform(options.openSpring ?? popoverOpen, from?.transform ?? seedScale(), 'none');
     motion = [
-      surface.animate([{ transform: from?.transform ?? seedScale() }, { transform: 'none' }], {
-        duration: grow.duration,
-        easing: grow.easing,
-      }),
+      surface.animate(grow.keyframes, grow.duration),
       surface.animate([{ opacity: from?.opacity ?? 0 }, { opacity: 1 }], { duration: 90, easing: 'linear' }),
     ];
     // The content settles from 1.3× as the surface grows (no blur: a filter on a large layer
@@ -255,6 +306,7 @@ export function anchorPopover(
   function hide() {
     const from = interrupt();
     surface.dataset.state = 'closed';
+    hand(false);
     // A closing surface takes no presses, so a quick press can reach what's beneath it.
     surface.style.pointerEvents = 'none';
     const done = () => {
@@ -273,7 +325,7 @@ export function anchorPopover(
       fade.onfinish = done;
       return;
     }
-    const shrink = springEasing(options.closeSpring ?? popoverClose);
+    const shrink = springTransform(options.closeSpring ?? popoverClose, from?.transform ?? 'none', seedScale());
     // It has visibly arrived well before the spring settles; fade out by then and hide.
     const fade = surface.animate(
       [{ opacity: from?.opacity ?? 1 }, { opacity: from?.opacity ?? 1, offset: 0.4 }, { opacity: 0 }],
@@ -283,11 +335,7 @@ export function anchorPopover(
       },
     );
     motion = [
-      surface.animate([{ transform: from?.transform ?? 'none' }, { transform: seedScale() }], {
-        duration: shrink.duration,
-        easing: shrink.easing,
-        fill: 'forwards',
-      }),
+      surface.animate(shrink.keyframes, { duration: shrink.duration, fill: 'forwards' }),
       fade,
     ];
     fade.onfinish = done;
@@ -395,7 +443,75 @@ export function anchorPopover(
       cancelAnimationFrame(pending);
       for (const animation of motion) animation.cancel();
       motion = [];
+      melt?.cancel();
+      covered.delete(anchor);
       if (topLayer && surface.matches(':popover-open')) surface.hidePopover();
+    },
+  };
+}
+
+/** Options for `bindPopover`. */
+export interface PopoverBindingOptions extends Omit<PopoverOptions, 'onDismiss' | 'content'> {
+  /** The surface's role. @default 'dialog' */
+  role?: 'dialog' | 'menu';
+}
+
+/**
+ * A button that opens a panel beside itself (a popover), or over itself with `cover` (iOS's action
+ * sheet, which grows out of the button that asked): `anchorPopover` with the click, focus and ARIA
+ * wired up. Focus moves into the panel when it opens and back when it closes; Escape, a press
+ * outside, tabbing away and a press on anything marked `data-popover-close` close it. See
+ * `GlassPopover` and `GlassActionSheet` for the React versions.
+ */
+export function bindPopover(button: HTMLElement, surface: HTMLElement, options: PopoverBindingOptions = {}) {
+  const events = new AbortController(),
+    on = { signal: events.signal };
+  const role = options.role ?? 'dialog';
+  if (!surface.hasAttribute('role')) surface.setAttribute('role', role);
+  surface.tabIndex = -1;
+  button.setAttribute('aria-haspopup', role);
+  button.setAttribute('aria-expanded', 'false');
+  if (surface.id) button.setAttribute('aria-controls', surface.id);
+  const popover = anchorPopover(button, surface, {
+    ...options,
+    onOpenChange: undefined,
+    content: surface.querySelector<HTMLElement>('[data-popover-content]'),
+    onDismiss: (reason) => set(false, reason === 'escape'),
+  });
+  function set(open: boolean, focus = open) {
+    if (popover.open === open) return;
+    const held = surface.contains(document.activeElement);
+    button.setAttribute('aria-expanded', String(open));
+    popover.set(open);
+    if (open && focus) {
+      const first = surface.querySelector<HTMLElement>('[autofocus]') ?? surface;
+      first.focus({ preventScroll: true });
+    } else if (!open && (focus || held)) button.focus({ preventScroll: true });
+    options.onOpenChange?.(open);
+  }
+  button.addEventListener('click', () => set(!popover.open), on);
+  surface.addEventListener('click', (e) => (e.target as Element).closest('[data-popover-close]') && set(false), on);
+  surface.addEventListener(
+    'focusout',
+    (e) => {
+      const next = e.relatedTarget as Node | null;
+      if (popover.open && next && !surface.contains(next) && !button.contains(next)) set(false, false);
+    },
+    on,
+  );
+  return {
+    /** Open or close; focus follows unless `focus` is false. */
+    set,
+    get open() {
+      return popover.open;
+    },
+    /** The side the panel is open on. */
+    get side() {
+      return popover.side;
+    },
+    dispose() {
+      events.abort();
+      popover.dispose();
     },
   };
 }

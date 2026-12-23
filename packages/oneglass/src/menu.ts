@@ -11,6 +11,15 @@ export interface MenuOptions {
   side?: PopoverSide;
   /** Which edges of the button and panel line up. @default 'auto' (the panel opens inward) */
   align?: 'start' | 'end' | 'center' | 'auto';
+  /**
+   * Open over the button, which melts into the panel, as iOS 27's menus do; `false` opens beside it.
+   * @default true
+   */
+  cover?: boolean;
+  /** What the panel is: a menu of links and actions, or a select's list of options. @default 'menu' */
+  role?: 'menu' | 'listbox';
+  /** The item focus starts on when the panel opens from the keyboard. @default the first */
+  start?: () => HTMLElement | null;
 }
 
 /**
@@ -33,19 +42,22 @@ export interface MenuOptions {
 export function bindMenu(button: HTMLButtonElement, panel: HTMLElement, options: MenuOptions = {}) {
   const events = new AbortController(),
     on = { signal: events.signal };
-  button.setAttribute('aria-haspopup', 'menu');
+  const role = options.role ?? 'menu',
+    itemRole = role === 'menu' ? 'menuitem' : 'option';
+  button.setAttribute('aria-haspopup', role);
   button.setAttribute('aria-expanded', 'false');
   if (panel.id) button.setAttribute('aria-controls', panel.id);
-  if (!panel.hasAttribute('role')) panel.setAttribute('role', 'menu');
+  if (!panel.hasAttribute('role')) panel.setAttribute('role', role);
   const list = listNavigation(panel);
   const roles = () => {
     for (const item of panel.querySelectorAll<HTMLElement>('a,button'))
-      if (!item.hasAttribute('role')) item.setAttribute('role', 'menuitem');
+      if (!item.hasAttribute('role')) item.setAttribute('role', itemRole);
   };
   roles();
   const popover = anchorPopover(button, panel, {
     side: options.side,
     align: options.align,
+    cover: options.cover ?? true,
     content: panel.querySelector<HTMLElement>('[data-popover-content],.lg-menu-content'),
     onDismiss: (reason) => set(false, reason === 'escape'),
   });
@@ -63,7 +75,7 @@ export function bindMenu(button: HTMLButtonElement, panel: HTMLElement, options:
       options.onOpenChange?.(open);
     }
     if (focus) {
-      if (open) list.focus('first');
+      if (open) list.focus(options.start?.() ?? 'first');
       else button.focus({ preventScroll: true });
     }
   }
@@ -94,7 +106,7 @@ export function bindMenu(button: HTMLButtonElement, panel: HTMLElement, options:
       if (popover.open || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
       e.preventDefault();
       set(true);
-      list.focus(e.key === 'ArrowDown' ? 'first' : 'last');
+      list.focus(options.start?.() ?? (e.key === 'ArrowDown' ? 'first' : 'last'));
     },
     on,
   );
@@ -143,5 +155,73 @@ export function bindMenu(button: HTMLButtonElement, panel: HTMLElement, options:
       list.dispose();
       popover.dispose();
     },
+  };
+}
+
+/** Options for `bindSelect`. */
+export interface SelectOptions extends Pick<MenuOptions, 'onOpenChange' | 'side' | 'align' | 'cover'> {
+  /** The chosen option's value. */
+  value?: string;
+  /** Called with the value the user picks. */
+  onChange?: (value: string) => void;
+  /** A hidden input kept in step, so the choice submits with a form. */
+  field?: HTMLInputElement | null | (() => HTMLInputElement | null);
+}
+
+/**
+ * A select: a button showing the chosen option, and a panel of options opening from it. `bindMenu`
+ * with a listbox's roles, so it opens, drags, navigates and types ahead the same way.
+ *
+ * Markup: as for `bindMenu`, with `data-value` on each option (`button` elements). The chosen one
+ * gets `aria-selected="true"`, and an element marked `data-select-value` in the button shows its
+ * label (its `data-label`, else its text). See `GlassSelect` for the React version.
+ */
+export function bindSelect(button: HTMLButtonElement, panel: HTMLElement, options: SelectOptions = {}) {
+  let value = options.value;
+  const all = () => Array.from(panel.querySelectorAll<HTMLElement>('[data-value]')),
+    chosen = () => all().find((option) => option.dataset.value === value) ?? null;
+  function show() {
+    for (const option of all()) {
+      const selected = String(option.dataset.value === value);
+      if (option.getAttribute('aria-selected') !== selected) option.setAttribute('aria-selected', selected);
+    }
+    const label = button.querySelector<HTMLElement>('[data-select-value]'),
+      option = chosen(),
+      text = option && (option.dataset.label ?? option.textContent ?? '').trim();
+    if (label && text && label.textContent !== text) label.textContent = text;
+    const field = typeof options.field === 'function' ? options.field() : options.field;
+    if (field) field.value = value ?? '';
+  }
+  const menu = bindMenu(button, panel, {
+    onOpenChange: options.onOpenChange,
+    side: options.side,
+    align: options.align,
+    cover: options.cover,
+    role: 'listbox',
+    start: chosen,
+    onSelect: (item) => {
+      const next = item.dataset.value;
+      if (next === undefined || next === value) return;
+      value = next;
+      show();
+      options.onChange?.(next);
+    },
+  });
+  show();
+  return {
+    /** Open or close; `focus` moves focus into the panel or back to the button. */
+    set: menu.set,
+    get open() {
+      return menu.open;
+    },
+    /** Choose an option, without calling `onChange`. */
+    choose(next: string | undefined) {
+      value = next;
+      show();
+    },
+    get value() {
+      return value;
+    },
+    dispose: menu.dispose,
   };
 }

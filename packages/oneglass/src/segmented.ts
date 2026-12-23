@@ -1,28 +1,44 @@
-import { glassThumb, thumbRest, type ThumbOptions } from './controls';
+import { darkHeld, glassThumb, holdSideways, thumbRest, type ThumbOptions } from './controls';
 import type { GlassMaterial } from './material';
-import { animator, controlLift, reducedMotion, Spring, type LiftSpec, type SpringSpec } from './motion';
+import {
+  animator,
+  bounces,
+  reducedMotion,
+  rubberBand,
+  selectionLift,
+  Spring,
+  type LiftSpec,
+  type SpringSpec,
+} from './motion';
 
 /*
- * A segmented control, after Glisse's (iOS 26): a field-glass track, a white pill under the
- * selected segment that slides on a spring, and, while pressed, lifts into a glass lens 24 × 16
- * px larger that can be dragged across the segments and lands on the nearest.
+ * A segmented control, after iOS 27's (filmed in the Simulator) with UiUi's springs: a field-glass
+ * track and a white pill under the selected segment. Taken hold of, the pill lifts into a glass
+ * lens 24 x 16 px larger that slides over the labels and lands on the nearest; a tap on another
+ * segment sends it there the same way.
  */
 
-/** The selection's slide at rest and while dragged (Glisse's 1024/58.9 and 2500/94). */
-const SLIDE: SpringSpec = { dampingRatio: 0.92, response: 0.2 };
-const DRAGGED: SpringSpec = { dampingRatio: 0.94, response: 0.13 };
-/** The selection's lift: the other controls'. */
-export const segmentLift: LiftSpec = controlLift;
-/** The lifted selection: a light lens that magnifies the labels a little, under a fine rim. */
+/** The selection's slide to a segment, following the finger, and its width between segments. */
+const SETTLE: SpringSpec = { dampingRatio: 0.85, response: 0.4 };
+const FOLLOW: SpringSpec = { dampingRatio: 0.85, response: 0.2 };
+const SIZE: SpringSpec = { dampingRatio: 1, response: 0.25 };
+/** How near its segment the selection starts to come down, in px. */
+const LANDING = 8;
+/** The selection's lift: no bounce, as it's larger than the other controls' thumbs. */
+export const segmentLift: LiftSpec = selectionLift;
+/** The lifted selection: it floats over the labels, flat in the middle, and rolls them in at its ends. */
 // prettier-ignore
 export const segmentThumbHeld: GlassMaterial = {
-  radius: 999, refraction: -4, bevel: 4, curvature: 3, magnify: 1.06, magnifyY: 0, dispersion: 0.5, blur: 0,
-  lift: 0, gain: 1, curve: 0, saturation: 1.1, tint: 0.04, tintColor: '#ffffff',
-  lightAngle: -45, specular: 0.6, specularWidth: 1.22, specularPower: 1.5, lightWrap: 1, glint: 0.6,
-  sheen: 0, rimLine: 0, innerShadow: 0,
+  radius: 999, dome: 1, curvature: 2.5, refraction: -7.5, bevel: 7, elevation: 16.4,
+  magnify: 1, magnifyY: 0, dispersion: 2.2, blur: 0,
+  lift: 0, gain: 1, curve: 0, saturation: 1.15, tint: 0.015, tintColor: '#ffffff', shoulder: 0.07,
+  lightAngle: 0, specular: 0.5, specularWidth: 1.4, specularPower: 2, glint: 1,
+  sheen: 0, rimLine: 0, innerShadow: 0, outline: 0.8, outlineEven: 0.8, smoothing: 0.5,
 };
 /** The resting selection on a dark page: a 30% light gray pill instead of white. */
 const darkRest: GlassMaterial = { ...thumbRest, tint: 0.3, tintColor: 'rgb(235 235 245)' };
+
+const segmentDark = darkHeld(segmentThumbHeld, 0.01);
 
 /** Options for `bindSegmented`. */
 export interface SegmentedOptions extends ThumbOptions {
@@ -37,8 +53,8 @@ export interface SegmentedOptions extends ThumbOptions {
 /**
  * Make a segmented control of `root` (itself the track's `field` lens): its `[role="radio"]`
  * children are the segments, `thumb` (inside `root`, holding the selection's lens host) the
- * selection, which stays under the labels and lifts into a lens over the page beneath. Tap a segment
- * to pick it; press and drag the selection across; arrow keys, Home and End move it. `root` should
+ * selection, which lies under the labels and lifts into a lens over them. Tap a segment to pick it;
+ * take the selection and drag it across; arrow keys, Home and End move it. `root` should
  * have `role="radiogroup"` and an accessible name. See `oneglass/controls.css` for the markup.
  */
 export function bindSegmented(
@@ -55,34 +71,62 @@ export function bindSegmented(
   let selected = Math.max(0, initial),
     pointer: number | null = null,
     startX = 0,
-    from = 0,
+    // Where the selection was taken hold of, or undefined for a press on another segment.
+    from: number | undefined,
     pressedOn = -1,
-    dragging = false;
+    stretches = true,
+    // On its way to a segment that was tapped, still lifted.
+    traveling = false;
   // The selection's box for segment `i`: 2 px in from the segment.
   const slot = (i: number) => {
     const segment = segments()[i];
     return segment ? { x: segment.offsetLeft + 2, width: segment.offsetWidth - 4 } : { x: 2, width: 0 };
   };
   const glass = glassThumb(thumb, {
-    held: segmentThumbHeld,
+    heldOf: (dark) => (dark ? segmentDark : segmentThumbHeld),
     lift: segmentLift,
     ...options,
-    growOf: () => ({ x: 1 + 24 / (thumb.offsetWidth || 1), y: 1 + 16 / (thumb.offsetHeight || 1) }),
+    growOf: (width, height) => ({ x: 1 + 24 / (width || 1), y: 1 + 16 / (height || 1) }),
     restOf: (dark) => (dark ? darkRest : (options.rest ?? thumbRest)),
   });
-  const position = new Spring(0, SLIDE);
-  function size() {
-    const { width } = slot(selected);
-    thumb.style.width = `${width}px`;
-  }
-  const drive = animator((dt) => {
-    if (reducedMotion()) position.snap(position.target);
-    const moving = position.step(dt);
+  const position = new Spring(0, SETTLE),
+    width = new Spring(0, SIZE);
+  let shownWidth = '';
+  /** Where the lens is, as a slot of its own: between two segments, a width between theirs. */
+  const widthAt = (x: number) => {
+    const slots = segments().map((_, i) => slot(i));
+    for (let i = 1; i < slots.length; i++) {
+      const [a, b] = [slots[i - 1]!, slots[i]!];
+      if (x < b.x) return a.width + (b.width - a.width) * Math.max(0, Math.min(1, (x - a.x) / (b.x - a.x || 1)));
+    }
+    return slots[slots.length - 1]?.width ?? 0;
+  };
+  const paint = () => {
     glass.x = position.value;
-    const lifting = glass.lift.step(dt);
-    const squashing = glass.squash.step(dt);
-    glass.paint();
-    return moving || lifting || squashing || pointer !== null;
+    const next = `${width.value.toFixed(2)}px`;
+    if (next === shownWidth) return;
+    thumb.style.width = shownWidth = next;
+    glass.resize(width.value);
+  };
+  const place = () => {
+    const box = slot(selected);
+    position.snap(box.x);
+    width.snap(box.width);
+    paint();
+    glass.place(position.value);
+  };
+  const drive = animator((dt) => {
+    if (reducedMotion()) {
+      position.snap(position.target);
+      width.snap(width.target);
+    }
+    const moving = [position.step(dt), width.step(dt)].includes(true);
+    if (traveling && Math.abs(position.value - position.target) < LANDING) {
+      traveling = false;
+      glass.lift.release();
+    }
+    paint();
+    return glass.step(dt) || moving;
   });
   function mark() {
     segments().forEach((segment, i) => {
@@ -97,8 +141,9 @@ export function bindSegmented(
     const changed = i !== selected;
     selected = i;
     mark();
-    size();
-    position.to(slot(i).x, SLIDE);
+    const box = slot(i);
+    position.to(box.x, SETTLE);
+    width.to(box.width, SIZE);
     drive.wake();
     const field = fieldOf();
     const value = segments()[i]?.dataset.value ?? String(i);
@@ -117,11 +162,18 @@ export function bindSegmented(
       gap = Infinity;
     segments().forEach((_, i) => {
       const box = slot(i),
-        d = Math.abs(box.x + box.width / 2 - (x + thumb.offsetWidth / 2));
+        d = Math.abs(box.x + box.width / 2 - (x + width.value / 2));
       if (d < gap) [best, gap] = [i, d];
     });
     return best;
   };
+  // While the selection is dragged, the label it would land on is the one in bold.
+  function over(i: number) {
+    root.toggleAttribute('data-sliding', i >= 0);
+    segments().forEach((segment, n) => {
+      if (segment.hasAttribute('data-over') !== (n === i)) segment.toggleAttribute('data-over', n === i);
+    });
+  }
   const disabled = () => root.getAttribute('aria-disabled') === 'true';
   // A faint pill under a hovering mouse, which slides from segment to segment (Moerat's). CSS draws
   // and eases it, from the box written here.
@@ -145,6 +197,7 @@ export function bindSegmented(
     on,
   );
   root.addEventListener('pointerleave', () => hover(-1), on);
+  holdSideways(root, events.signal);
   root.addEventListener(
     'pointerdown',
     (e) => {
@@ -154,12 +207,12 @@ export function bindSegmented(
       hover(-1);
       pointer = e.pointerId;
       startX = e.clientX;
-      dragging = false;
+      stretches = bounces(root, 'x');
       root.setPointerCapture(pointer);
-      // The selection lifts and slides to the pressed segment at once, and can be dragged on from
-      // there; it's picked on release.
-      if (pressedOn >= 0) position.to(slot(pressedOn).x, SLIDE);
-      from = position.target;
+      // Only the selection itself can be taken hold of; a press on another segment picks it on release.
+      from = pressedOn === selected ? position.value : undefined;
+      if (from === undefined) return;
+      traveling = false;
       if (!reducedMotion()) glass.lift.press();
       drive.wake();
     },
@@ -168,14 +221,12 @@ export function bindSegmented(
   root.addEventListener(
     'pointermove',
     (e) => {
-      if (pointer !== e.pointerId) return;
-      const dx = e.clientX - startX;
-      if (Math.abs(dx) > 6) dragging = true;
-      if (!dragging) return;
-      const count = segments().length;
-      const lo = slot(0).x,
-        hi = slot(count - 1).x;
-      position.to(Math.max(lo, Math.min(hi, from + dx)), DRAGGED);
+      if (pointer !== e.pointerId || from === undefined) return;
+      const raw = from + e.clientX - startX,
+        at = Math.max(slot(0).x, Math.min(slot(segments().length - 1).x, raw));
+      position.to(at + (stretches && !reducedMotion() ? rubberBand(raw - at, 12, 0.55) : 0), FOLLOW);
+      width.to(widthAt(at), SIZE);
+      over(nearest(at));
       drive.wake();
     },
     on,
@@ -183,14 +234,29 @@ export function bindSegmented(
   function finish(e: PointerEvent) {
     if (pointer !== e.pointerId) return;
     pointer = null;
-    glass.lift.release();
-    if (e.type === 'pointerup') {
-      if (dragging) select(nearest(position.value), true);
-      else if (pressedOn >= 0) select(pressedOn, true);
-    } else select(selected);
-    dragging = false;
+    const picked = e.type === 'pointerup';
+    if (from !== undefined) {
+      select(picked ? nearest(position.target) : selected, true);
+      // It comes down once it's over its segment.
+      traveling = true;
+    } else if (picked && pressedOn >= 0 && inside(e)) {
+      if (!reducedMotion() && pressedOn !== selected) {
+        glass.lift.press();
+        traveling = true;
+      }
+      select(pressedOn, true);
+    }
+    from = undefined;
+    over(-1);
     drive.wake();
   }
+  /** Within 70 px of the control, as far as iOS lets a finger stray from what it pressed. */
+  const inside = (e: PointerEvent) => {
+    const box = root.getBoundingClientRect();
+    return (
+      e.clientX > box.left - 70 && e.clientX < box.right + 70 && e.clientY > box.top - 70 && e.clientY < box.bottom + 70
+    );
+  };
   for (const name of ['pointerup', 'pointercancel', 'lostpointercapture'] as const)
     root.addEventListener(name, finish, on);
   root.addEventListener(
@@ -225,18 +291,10 @@ export function bindSegmented(
     },
     on,
   );
-  const resize = new ResizeObserver(() => {
-    size();
-    position.snap(slot(selected).x);
-    glass.x = position.value;
-    glass.paint();
-  });
+  const resize = new ResizeObserver(() => pointer === null && place());
   resize.observe(root);
   mark();
-  size();
-  position.snap(slot(selected).x);
-  glass.x = position.value;
-  glass.squash.reset();
+  place();
   glass.refresh();
   return {
     /** Select a segment, without calling `change`. */

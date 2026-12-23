@@ -1,7 +1,7 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
 import { presets, type GlassMaterial } from 'oneglass';
-import { GlassSlider } from 'oneglass/react';
+import { GlassPopover, GlassSlider } from 'oneglass/react';
 import { Segmented } from './material-lab';
 
 const choices = [
@@ -41,14 +41,17 @@ export function useBarGlass() {
       localStorage.setItem(KEY, JSON.stringify(next));
     } catch {}
   }, []);
-  const { preset, ...material } = glass;
+  // Only what differs from the preset: left alone, a preset sizes its own rim and keeps its own frost.
+  const { preset } = glass,
+    own = from(preset);
+  const material: GlassMaterial = {};
+  for (const key of ['blur', 'refraction', 'dispersion'] as const)
+    if (glass[key] !== own[key]) material[key] = glass[key];
   return { glass, set, preset, material };
 }
 
 /**
  * A button for the navbar that opens the bar settings: the glass of the navbar and the tab bar.
- * The panel is a solid card in the top layer (the `popover` attribute), not glass: a held slider
- * thumb would otherwise magnify the page behind the panel, since lenses don't refract each other.
  */
 export function BarSettings({ glass, onChange }: { glass: BarGlass; onChange: (next: BarGlass) => void }) {
   const row = (key: 'blur' | 'refraction' | 'dispersion', label: string, min: number, max: number, step: number) => (
@@ -68,30 +71,34 @@ export function BarSettings({ glass, onChange }: { glass: BarGlass; onChange: (n
     </div>
   );
   return (
-    <>
-      <button type="button" className="bar-settings-button" popoverTarget="bar-settings" aria-label="Bar glass settings">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M4 7.5h8.5M16.5 7.5H20M4 16.5h3.5M11.5 16.5H20M14.5 5v5M9.5 14v5" />
-        </svg>
-      </button>
-      <div id="bar-settings" className="bar-settings" popover="auto" role="dialog" aria-label="Bar glass">
-        <div className="bar-settings-head">
-          <b>Bar glass</b>
-          <button type="button" className="button-quiet" onClick={() => onChange(from(glass.preset))}>
-            Reset
-          </button>
-        </div>
-        <p>The navbar and the tab bar, live.</p>
-        <Segmented
-          label="Bar preset"
-          options={choices.map(([key, text]) => [key, text])}
-          value={glass.preset}
-          onChange={(preset) => onChange(from(preset))}
-        />
-        {row('blur', 'Blur', 0, 20, 0.5)}
-        {row('refraction', 'Refraction', -40, 20, 1)}
-        {row('dispersion', 'Color fringe', 0, 8, 0.1)}
+    <GlassPopover
+      aria-label="Bar glass"
+      align="end"
+      className="bar-settings"
+      trigger={
+        <button type="button" className="bar-settings-button" aria-label="Bar glass settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 7.5h8.5M16.5 7.5H20M4 16.5h3.5M11.5 16.5H20M14.5 5v5M9.5 14v5" />
+          </svg>
+        </button>
+      }
+    >
+      <div className="bar-settings-head">
+        <b>Bar glass</b>
+        <button type="button" className="button-quiet" onClick={() => onChange(from(glass.preset))}>
+          Reset
+        </button>
       </div>
-    </>
+      <p>The navbar and the tab bar, live.</p>
+      <Segmented
+        label="Bar preset"
+        options={choices.map(([key, text]) => [key, text])}
+        value={glass.preset}
+        onChange={(preset) => onChange(from(preset))}
+      />
+      {row('blur', 'Blur', 0, 20, 0.5)}
+      {row('refraction', 'Refraction', -40, 20, 1)}
+      {row('dispersion', 'Color fringe', 0, 8, 0.1)}
+    </GlassPopover>
   );
 }

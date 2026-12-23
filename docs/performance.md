@@ -27,6 +27,44 @@ Single passes on a phone that slows as it warms, so read them as approximate.
 5. **Spread out first paints.** Many small lenses arrive together (a settings panel, a list). Don't paint them all in one frame, and size textures to what the glass shows.
 6. **A renderer of its own is expensive even when idle.** Workers, contexts, samplers and timers start near the screen and stop away from it.
 7. **A fix that adds standing work needs its own measurement**, on parts of the page it wasn't meant to touch. The six demo lenses made their own panel faster and every other section slower.
+8. **Read what the glass shows, not what it might show next.** A moving lens gets a wide margin so it can glide over a sheet already painted. When what's under it changes every frame anyway, that margin is repainted every frame too: give it a tight one (`steady`).
+9. **What moves with the glass isn't a change under it.** A button melting into its menu, or a bar fixed to the screen while a menu scrolls with the page, should cost a repaint only when it passes under the glass (`covered`, `DisplayList.stuck`).
+
+## The controls
+
+Dragging a slider's thumb moves its fill, and flipping a switch fades its color, so the page under the lens changes on every frame. Each time, a sheet with a 160 px margin was read and painted again, about 2 MB for a 60 × 40 thumb. In real desktop Safari, over 3 s drags (2026-12-23):
+
+|                       | Before                      | After                      |
+| --------------------- | --------------------------- | -------------------------- |
+| Slider                | 120 fps, 443 ms/s, 247 MB/s | 120 fps, 109 ms/s, 14 MB/s |
+| Switch                | 119 fps, 167 ms/s, 74 MB/s  | 119 fps, 105 ms/s, 14 MB/s |
+| Segmented control     | 120 fps, 56 ms/s            | 120 fps, 104 ms/s, 4 MB/s  |
+| The showcase's slider | 79 fps, 41 ms at worst      | 115 fps, 17 ms at worst    |
+
+(ms/s is the page thread's time for flowing glass.) Three things helped: tight sheets under steady change, reading only what changed inside the control, and keeping React from rendering the whole lab for each step of its slider. The segmented control costs more than it did: its selection is now drawn as a lens for the whole drag, at just under 1 ms a frame.
+
+Some of the lag was never cost. The switch's thumb trailed the finger on an overdamped spring, which felt slow at 120 fps. It's under the finger from the first pixel now.
+
+An open menu was the other case: over the showcase it repainted on nearly every frame of a scroll (333 ms and 333 MB in 2 s), because the bars, fixed to the screen, move against a menu that rides with the page. Clear of the bars that's 24 ms and 11 MB now. While it passes over one it has to follow, at 361 ms and 188 MB.
+
+### Panels
+
+What opens over the page was the other half of the lag on phones (2026-12-23):
+
+- **Safari runs `linear()` easings on the main thread.** Our springs were `linear()` easings, so a menu or sheet moved at the page's rate and stopped whenever the page was busy. `springTransform` writes the spring out as keyframes, which the compositor runs: frozen for 1.5 s partway through opening, the page still showed the menu and the sheet arriving (iOS Simulator). `tests/panels_browser.py` fails on a `linear()` in a panel.
+- **Glass that blurs everything doesn't need a sharp backdrop.** Panels read the page at 1 pixel per CSS pixel when all of it is blurred by 4 px or more (`backdropDetail`). Buttons and clear glass keep every pixel.
+
+Worst frame over the first, second and third opening in real desktop Safari, with the springs already on the compositor:
+
+|       | Full backdrop   | Coarse backdrop |
+| ----- | --------------- | --------------- |
+| Alert | 59, 30, 30 ms   | 39, 28, 20 ms   |
+| Sheet | 37, 33, 28 ms   | 22, 26, 18 ms   |
+| Menu  | 53, 20, 23 ms   | 21, 13, 13 ms   |
+
+An opening sheet had uploaded about 40 MB. An alert's first frame is still long, mostly outside our own calls, and isn't explained.
+
+Thumbs stay on the page thread on purpose. Moved by the compositor, a thumb would run ahead of the glass drawn in it, and the labels it bends would trail. They get cheaper frames, and the touch display boost, now held while any glass exists rather than only fixed glass. With Safari's 60 fps flag on (its default), a thumb under a finger still moves at 60; panels don't.
 
 ## Checking
 

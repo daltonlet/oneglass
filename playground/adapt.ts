@@ -50,14 +50,14 @@ for (const [name, gap] of [
 }
 
 // Color beside a bar.
-const ambient = query.get('ambient');
+const ambient = query.get('ambient') ?? '1';
 for (const color of ['#ff3b30', '#22ff66', '#ffffff', '#22242a']) {
   const row = el(rows, 'row swatches');
   el(row, 'swatch').style.background = color;
-  attach(`rim ${color}`, el(row, 'bar'), { preset: 'regularDark', ...(ambient ? { ambient: +ambient } : {}) });
+  attach(`rim ${color}`, el(row, 'bar'), { preset: 'regularDark', ambient: +ambient });
   attach(`clear rim ${color}`, Object.assign(el(row, 'bar'), { style: 'margin-left: 14px; width: 200px' }), {
     preset: 'clearDark',
-    ...(ambient ? { ambient: +ambient } : {}),
+    ambient: +ambient,
   });
 }
 Object.assign(window, { __adapt: { engine, scene, lenses } });

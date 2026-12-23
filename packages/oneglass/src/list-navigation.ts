@@ -195,7 +195,8 @@ export interface PressDragOptions {
 /**
  * Press a trigger, drag to an item and release to pick it, as iOS menus allow: a hold (or, with
  * a mouse, a short drag) opens the list, the item under the pointer is highlighted as it moves,
- * and releasing over one picks it. Releasing elsewhere leaves the list open. A quick press is
+ * and releasing over one picks it, once the pointer has moved: a list that opens under the finger
+ * isn't picked from by letting go. Releasing elsewhere leaves the list open. A quick press is
  * left to the trigger's own click.
  *
  * Touch: before the hold elapses, the page can still scroll from the trigger; once it has,
@@ -215,6 +216,8 @@ export function pressDragSelect(trigger: HTMLElement, options: PressDragOptions)
     timer = 0,
     startX = 0,
     startY = 0,
+    // Whether the pointer has gone anywhere since it went down.
+    travelled = false,
     hovered: HTMLElement | null = null;
   const savedCallout = trigger.style.getPropertyValue('-webkit-touch-callout');
   trigger.style.setProperty('-webkit-touch-callout', 'none');
@@ -243,7 +246,7 @@ export function pressDragSelect(trigger: HTMLElement, options: PressDragOptions)
       pointer = e.pointerId;
       startX = e.clientX;
       startY = e.clientY;
-      dragging = false;
+      dragging = travelled = false;
       swallow = false;
       trigger.setPointerCapture(pointer);
       trigger.dataset.pressed = 'true';
@@ -255,8 +258,9 @@ export function pressDragSelect(trigger: HTMLElement, options: PressDragOptions)
     'pointermove',
     (e) => {
       if (pointer !== e.pointerId) return;
-      if (!dragging && e.pointerType !== 'touch' && Math.hypot(e.clientX - startX, e.clientY - startY) > slop) start();
-      if (dragging) hover(options.itemAt(e.clientX, e.clientY));
+      travelled ||= Math.hypot(e.clientX - startX, e.clientY - startY) > slop;
+      if (!dragging && e.pointerType !== 'touch' && travelled) start();
+      if (dragging && travelled) hover(options.itemAt(e.clientX, e.clientY));
     },
     on,
   );
@@ -264,7 +268,7 @@ export function pressDragSelect(trigger: HTMLElement, options: PressDragOptions)
     'pointerup',
     (e) => {
       if (pointer !== e.pointerId) return;
-      const picked = dragging ? options.itemAt(e.clientX, e.clientY) : null;
+      const picked = dragging && travelled ? options.itemAt(e.clientX, e.clientY) : null;
       releasedAt = performance.now();
       end();
       dragging = false;

@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>OneGlass panels</title>
+    <link rel="stylesheet" href="/packages/oneglass/src/controls.css" />
+    <script type="importmap">
+      { "imports": { "oneglass": "/packages/oneglass/src/index.ts" } }
+    </script>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font:
+          17px/22px system-ui,
+          -apple-system,
+          sans-serif;
+      }
+      :root[data-scheme='light'] {
+        color-scheme: light;
+      }
+      :root[data-scheme='dark'] {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        background: light-dark(#fff, #000);
+        color: light-dark(#000, #fff);
+      }
+      :root[data-photo] body {
+        background: linear-gradient(155deg, #ff9500, #ff2d55, #af52de, #007aff) fixed;
+      }
+      main {
+        display: grid;
+        gap: 34px;
+        justify-items: center;
+        box-sizing: border-box;
+        max-width: 440px;
+        min-height: 150vh;
+        margin: auto;
+        padding: 300px 24px 80px;
+      }
+      .row {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        justify-content: center;
+      }
+      .card {
+        width: 100%;
+        padding: 18px 22px;
+        border-radius: 22px;
+        box-sizing: border-box;
+      }
+      .bar {
+        position: fixed;
+        inset: 14px 14px auto;
+        z-index: 2;
+        display: flex;
+        justify-content: center;
+      }
+      output {
+        width: 220px;
+        text-align: center;
+        font:
+          13px/18px ui-monospace,
+          monospace;
+      }
+      button {
+        font: inherit;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="bar">
+      <div class="lg-toolbar" id="toolbar" aria-label="Tools">
+        <button class="lg-toolbar-button" type="button">Back</button>
+        <button class="lg-toolbar-button" type="button">Edit</button>
+        <span class="lg-toolbar-separator"></span>
+        <button class="lg-toolbar-button" type="button">Share</button>
+      </div>
+    </div>
+    <main>
+      <p>Panels open over the page and whatever glass is on it.</p>
+      <div class="row">
+        <button class="lg-button" id="ask" data-lens="field">Alert</button>
+        <button class="lg-button" id="act" data-lens="field">Actions</button>
+        <button class="lg-button" id="pop" data-lens="field">Popover</button>
+      </div>
+      <div class="row">
+        <button class="lg-button" id="slide" data-variant="filled">Sheet</button>
+        <div class="lg-menu">
+          <button class="lg-menu-button" id="menu-button">
+            <span class="lg-menu-glass" data-lens="backdrop"></span><span data-glass-exclude>Menu</span>
+          </button>
+          <div class="lg-menu-panel" id="menu" hidden>
+            <span class="lg-menu-glass" data-lens="backdrop"></span>
+            <div class="lg-menu-content" data-glass-exclude>
+              <button class="lg-menu-item" type="button">Copy</button>
+              <button class="lg-menu-item" type="button">Rename</button>
+              <hr class="lg-menu-separator" />
+              <button class="lg-menu-item" type="button" data-destructive>Delete</button>
+            </div>
+          </div>
+        </div>
+        <div class="lg-select">
+          <button class="lg-button" id="select-button" data-lens="field">
+            <span class="lg-select-face"
+              ><span class="lg-select-value" data-select-value>Medium</span>
+              <svg class="lg-select-chevrons" viewBox="0 0 10 14" fill="none">
+                <path
+                  d="M1.6 5 5 1.6 8.4 5M1.6 9 5 12.4 8.4 9"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                /></svg
+            ></span>
+          </button>
+          <input type="hidden" id="size" name="size" />
+          <div class="lg-menu-panel" id="select" hidden>
+            <span class="lg-menu-glass" data-lens="backdrop"></span>
+            <div class="lg-menu-content" data-glass-exclude>
+              <button class="lg-menu-item" type="button" data-value="s">
+                <svg class="lg-menu-check" viewBox="0 0 14 14" fill="none">
+                  <path
+                    d="m2 7.6 3.3 3.6L12 2.8"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  /></svg
+                ><span class="lg-menu-item-label">Small</span>
+              </button>
+              <button class="lg-menu-item" type="button" data-value="m">
+                <svg class="lg-menu-check" viewBox="0 0 14 14" fill="none">
+                  <path
+                    d="m2 7.6 3.3 3.6L12 2.8"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  /></svg
+                ><span class="lg-menu-item-label">Medium</span>
+              </button>
+              <button class="lg-menu-item" type="button" data-value="l">
+                <svg class="lg-menu-check" viewBox="0 0 14 14" fill="none">
+                  <path
+                    d="m2 7.6 3.3 3.6L12 2.8"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  /></svg
+                ><span class="lg-menu-item-label">Large</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="lg-pages" id="pages" data-lens="field" aria-label="Photo">
+        <span class="lg-page-dot"></span><span class="lg-page-dot"></span><span class="lg-page-dot"></span
+        ><span class="lg-page-dot"></span><span class="lg-page-dot"></span>
+      </div>
+      <output id="log">ready</output>
+      <div class="card" data-lens="regular">A card of glass, which the panels show under them.</div>
+      <p>More of the page.</p>
+    </main>
+
+    <dialog class="lg-dialog" id="alert" aria-labelledby="alert-title">
+      <div class="lg-panel lg-dialog-panel">
+        <span class="lg-panel-glass" data-lens="backdrop"></span>
+        <div class="lg-panel-content">
+          <div class="lg-alert-text">
+            <h2 class="lg-panel-title" id="alert-title">Delete this photo?</h2>
+            <p class="lg-panel-message">It will be removed from all your devices.</p>
+          </div>
+          <div class="lg-alert-body" id="reason" hidden>
+            <div class="lg-input" id="field" data-lens="field"><input class="lg-input-box" aria-label="Reason" /></div>
+          </div>
+          <div class="lg-actions">
+            <button class="lg-action" type="button" data-role="cancel" data-dialog-close>Cancel</button>
+            <button class="lg-action" type="button" data-role="destructive" data-dialog-close>Delete</button>
+          </div>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog class="lg-dialog" id="sheet" aria-labelledby="sheet-title">
+      <div class="lg-panel lg-dialog-panel" data-detent="medium">
+        <span class="lg-panel-glass" data-lens="backdrop"></span>
+        <div class="lg-sheet-grabber"></div>
+        <div class="lg-sheet-content">
+          <h2 class="lg-panel-title" id="sheet-title">A sheet</h2>
+          <p>At its medium height. Drag it away, or press outside it.</p>
+          <span class="lg-slider" id="level">
+            <span class="lg-slider-track"></span><span class="lg-slider-fill"></span>
+            <span class="lg-slider-thumb" data-glass-exclude
+              ><span class="lg-thumb-surface" id="level-glass"></span
+            ></span>
+            <input type="range" aria-label="Level" value="40" />
+          </span>
+          <button class="lg-action" type="button" id="sheet-done" data-dialog-close>Done</button>
+          <div id="long"></div>
+        </div>
+      </div>
+    </dialog>
+
+    <div class="lg-panel lg-action-sheet" id="actions" aria-labelledby="actions-title" hidden>
+      <span class="lg-panel-glass" data-lens="backdrop"></span>
+      <div class="lg-panel-content" data-popover-content>
+        <div class="lg-action-sheet-text"><h2 class="lg-panel-title" id="actions-title">Actions</h2></div>
+        <button class="lg-action" type="button" data-popover-close>Save to Files</button>
+        <button class="lg-action" type="button" data-popover-close>Duplicate</button>
+        <button class="lg-action" type="button" data-role="destructive" data-popover-close>Delete</button>
+      </div>
+    </div>
+
+    <div class="lg-panel lg-popover" id="popover" aria-label="About" hidden>
+      <span class="lg-panel-glass" data-lens="backdrop"></span>
+      <div class="lg-panel-content"><b>Popover</b><br />Some words in it, two lines of them at least.</div>
+    </div>
+    <script type="module" src="/playground/panels.ts"></script>
+  </body>
+</html>

@@ -70,9 +70,31 @@ export interface GlassMaterial {
    * @range 0.5–12
    */
   curvature?: number;
+  /**
+   * Bend the rim as a round dome does, as Apple's glass, instead of by `curvature`. Between 0 and 1
+   * the two mix.
+   * @default 0
+   * @range 0–1
+   */
+  dome?: number;
+  /**
+   * Corner smoothing. `0` is the circle of CSS `border-radius`; `1` is iOS's continuous corner,
+   * whose curve starts earlier and eases in. Capsules stay round.
+   * @default 0
+   * @range 0–1
+   */
+  smoothing?: number;
 
   // ---- Refraction ----
 
+  /**
+   * How far the glass floats above the page, as iOS's lifted thumbs do: toward the rim it shows
+   * what lies up to this many px further out, so things seen through it look smaller there and
+   * full size in the middle. The rim's own bend (`refraction`) comes on top.
+   * @default 0
+   * @range 0–40
+   */
+  elevation?: number;
   /**
    * Largest displacement at the rim, in CSS px. Negative samples inward, magnifying the edge into
    * a rolled lip (the iOS look). Positive samples outward, drawing content in before it arrives
@@ -104,8 +126,23 @@ export interface GlassMaterial {
   // ---- Frost ----
 
   /**
-   * Frost, as a Gaussian blur's standard deviation in CSS px. `0` is clear glass; around `10` is
-   * iOS regular glass.
+   * How much of the backdrop shows sharp through the frost, as in Apple's small glass, where text
+   * behind a button stays faintly legible. This clear layer carries the refraction, and the frost
+   * then lies flat beneath it. A material that sets its own `blur` has no such layer unless it sets
+   * this too.
+   * @default 0
+   * @range 0–1
+   */
+  clarity?: number;
+  /**
+   * Blur of the clear layer (see `clarity`), as a standard deviation in CSS px.
+   * @default 0
+   * @range 0–8
+   */
+  clarityBlur?: number;
+  /**
+   * Frost, as a Gaussian blur's standard deviation in CSS px. `0` is clear glass; around `14` is
+   * iOS regular glass. Set, it's the blur of everything behind the glass (see `clarity`).
    * @default 1.4
    * @range 0–40
    */
@@ -149,12 +186,20 @@ export interface GlassMaterial {
    * How far to mix toward `tintColor` after the tone curve. `0` is untinted, `1` is solid color.
    *
    * A CSS color instead tints the glass that color at the preset's own strength (as SwiftUI's
-   * `.tint(_:)`): 0.86 for `regular`, 0.7 for `clear`, 0.5 otherwise.
+   * `.tint(_:)`): 1 for Apple's glasses, which keep the backdrop's light in it (`tintShade`), 0.5
+   * otherwise.
    * @default 0.08
    * @range 0–1
    * @example { variant: 'regular', tint: 'rgb(0 136 255)' }
    */
   tint?: number | string;
+  /**
+   * How much of the backdrop's light and dark still shows in the tint, as through colored glass
+   * rather than paint. Apple's light glasses set it for a color given as `tint`.
+   * @default 0
+   * @range 0–1
+   */
+  tintShade?: number;
   /**
    * Color to tint toward. Any CSS color.
    * @default '#ffffff'
@@ -190,7 +235,7 @@ export interface GlassMaterial {
   /**
    * How far the gleam wraps round from the rim facing the light onto the sides beside it. `0` lights
    * the rim by how squarely it faces the light; `1` lights both sides beside a corner the light
-   * faces fully, fading only past them (iOS's rim, lit from the upper left).
+   * faces fully, fading only past them (iOS 26's rim, lit from the upper left).
    * @default 0
    * @range 0–1
    */
@@ -238,6 +283,26 @@ export interface GlassMaterial {
    * @range 0.25–6
    */
   rimLineWidth?: number;
+  /**
+   * Opacity of a dark hairline just outside the glass, along its sides, as iOS 27 draws it. It fades
+   * as the page brightens. The glass makes room for it (0.83 CSS px) inside the element's box.
+   * @default 0
+   * @range 0–1
+   */
+  outline?: number;
+  /**
+   * How much of the outline runs along the top and bottom too, where the light falls.
+   * @default 0
+   * @range 0–1
+   */
+  outlineEven?: number;
+  /**
+   * Soft shading just inside the lit edge, where the glass curves away under the light, and a
+   * little at its ends: what gives a clear lens its body on a plain background.
+   * @default 0
+   * @range 0–0.5
+   */
+  shoulder?: number;
   /**
    * Darkening of the rim facing away from the light.
    * @default 0
@@ -311,17 +376,23 @@ export const parameters: ParameterSpec[] = [
   spec('radius', 'Radius', 'Shape', 24, [0, 200, 1], [0, 4096], 'px'),
   spec('bevel', 'Bevel', 'Shape', 0, [0, 120, 0.5], [0, 1024], 'px'),
   spec('curvature', 'Falloff', 'Shape', 2.5, [0.5, 12, 0.1], [0.25, 32]),
+  spec('dome', 'Dome', 'Shape', 0, [0, 1, 0.01], [0, 1]),
+  spec('smoothing', 'Smoothing', 'Shape', 0, [0, 1, 0.01], [0, 1]),
   spec('refraction', 'Refraction', 'Refraction', 11, [-80, 120, 0.5], [-256, 256], 'px'),
+  spec('elevation', 'Elevation', 'Refraction', 0, [0, 40, 0.5], [0, 128], 'px'),
   spec('magnify', 'Magnify', 'Refraction', 1, [0.5, 2, 0.01], [0.1, 4]),
   spec('magnifyY', 'Magnify Y', 'Refraction', 0, [0, 2, 0.01], [0, 4]),
   spec('dispersion', 'Dispersion', 'Refraction', 0.9, [0, 24, 0.1], [0, 64], 'px'),
   spec('blur', 'Blur', 'Frost', 1.4, [0, 40, 0.1], [0, 80], 'px'),
   spec('frostGamma', 'Frost gamma', 'Frost', 2.2, [0.5, 3, 0.05], [0.25, 4]),
+  spec('clarity', 'Clarity', 'Frost', 0, [0, 1, 0.01], [0, 1]),
+  spec('clarityBlur', 'Clarity blur', 'Frost', 0, [0, 8, 0.1], [0, 16], 'px'),
   spec('lift', 'Lift', 'Tone', 0, [-0.5, 1, 0.005], [-1, 1]),
   spec('gain', 'Gain', 'Tone', 1, [0, 2, 0.01], [0, 4]),
   spec('curve', 'Curve', 'Tone', 0, [-1, 1, 0.01], [-2, 2]),
   spec('saturation', 'Saturation', 'Tone', 1.08, [0, 3, 0.01], [0, 8]),
   spec('tint', 'Tint', 'Tone', 0.08, [0, 1, 0.01], [0, 1]),
+  spec('tintShade', 'Tint shade', 'Tone', 0, [0, 1, 0.01], [0, 1]),
   spec('lightAngle', 'Light angle', 'Light', 0, [-180, 180, 1], [-360, 360], '°'),
   spec('specular', 'Specular', 'Light', 0.35, [0, 2, 0.005], [0, 8]),
   spec('specularWidth', 'Spec. width', 'Light', 1.2, [0.2, 12, 0.1], [0.05, 64], 'px'),
@@ -334,6 +405,9 @@ export const parameters: ParameterSpec[] = [
   spec('glowSpread', 'Glow spread', 'Light', 0.5, [0.05, 1, 0.01], [0.01, 1]),
   spec('rimLine', 'Rim line', 'Light', 0, [-1, 1, 0.01], [-1, 1]),
   spec('rimLineWidth', 'Rim width', 'Light', 1, [0.25, 6, 0.05], [0.05, 32], 'px'),
+  spec('outline', 'Outline', 'Light', 0, [0, 1, 0.01], [0, 1]),
+  spec('outlineEven', 'Outline top', 'Light', 0, [0, 1, 0.01], [0, 1]),
+  spec('shoulder', 'Shoulder', 'Light', 0, [0, 0.5, 0.005], [0, 1]),
   spec('innerShadow', 'Inner shadow', 'Light', 0, [0, 1, 0.01], [0, 1]),
   spec('innerShadowWidth', 'Shadow width', 'Light', 8, [1, 48, 0.5], [0.5, 256], 'px'),
   spec('adaptive', 'Adaptive', 'Light', 0, [0, 1, 0.01], [0, 1]),
@@ -455,13 +529,39 @@ export function normalize(material: GlassMaterial): ResolvedMaterial {
 
 /** How far outside the glass the rim gathers color (`ambient`), in CSS px. */
 export const AMBIENT_REACH = 24;
+/**
+ * How far outside the glass an elevated lens looks (the shader's own sums, at a few depths): the
+ * rim's inward bend and the glass's thickness take most of the elevation back.
+ */
+function elevatedReach(m: ResolvedMaterial, half: number) {
+  const dome = (t: number) => 1 - Math.sqrt(Math.max(0, 1 - Math.max(0, 1 - t) ** 2)),
+    bevel = Math.max(1, Math.min(m.bevel || half, half));
+  let reach = 0;
+  for (let i = 0; i <= 16; i++) {
+    const depth = (half * i * i) / 256,
+      share = 1 - Math.min(1, depth / bevel);
+    const rim = m.refraction * ((1 - m.dome) * share ** m.curvature + m.dome * dome(depth / bevel));
+    reach = Math.max(reach, rim + m.elevation * dome((depth - Math.min(0, rim)) / half) - depth);
+  }
+  return reach + 1;
+}
+/**
+ * How far outside the lens its bend looks. Glass that samples inward (negative refraction) stays
+ * within itself, unless it reaches out past its other side.
+ */
+export function bendReach(m: ResolvedMaterial, size?: { width: number; height: number }) {
+  const bend = Math.abs(m.refraction);
+  if (m.elevation > 0 && size) return m.dispersion + elevatedReach(m, Math.min(size.width, size.height) / 2);
+  if (m.refraction >= 0 || !size) return bend + m.dispersion;
+  return Math.max(0, m.dispersion - bend, bend + m.dispersion - Math.min(size.width, size.height));
+}
 /** The reach of the optics beyond the lens, for sizing the source window. */
 export function opticalReach(m: ResolvedMaterial, size?: { width: number; height: number }) {
   if (m.inspection) return 2;
   // Minification looks further out from the lens center.
   const least = Math.min(m.magnify, m.magnifyY || m.magnify);
   const zoom = size && least < 1 ? ((1 / least - 1) * Math.max(size.width, size.height)) / 2 : 0;
-  const bend = Math.abs(m.refraction) + m.dispersion + zoom;
+  const bend = bendReach(m, size) + zoom;
   return Math.ceil(Math.max(bend, m.ambient ? AMBIENT_REACH : 0) + m.blur * 3 + 3);
 }
 
@@ -478,13 +578,20 @@ export interface GlassPreset {
   /** The preset to use instead when `scheme: 'light'` pins a light look. */
   light?: PresetName;
   /**
-   * A rim sized to the glass, as Apple's: the bevel is `bevel` of the glass's shorter side (at most
-   * `maxBevel` px), and refraction and color fringe are multiples of it. Fills only what the
-   * material leaves unset; `material` holds the values for glass 40 px tall.
+   * A rim sized to the glass, as Apple's: `bevel` and `refraction` are shares of the glass's shorter
+   * side, at most `maxBevel` and `maxRefraction` px. Fills only what the material leaves unset;
+   * `material` holds the values for glass 40 px tall.
    */
-  scale?: { bevel: number; maxBevel: number; refraction: number; dispersion: number };
+  scale?: { bevel: number; maxBevel: number; refraction: number; maxRefraction: number };
+  /**
+   * What the glass becomes as its shorter side grows from `from` to `to` px: Apple's panels are
+   * frostier than its buttons. Fills only what the material leaves unset.
+   */
+  large?: { from: number; to: number; material: PresetMaterial };
   /** How strongly a color given as `tint` tints this glass. @default 0.5 */
   tintStrength?: number;
+  /** How much of the backdrop's light still shows in that tint (`tintShade`). @default 0 */
+  tintShade?: number;
   /** What changes while `pressed` is set. */
   pressed?: PresetMaterial;
 }
@@ -510,29 +617,36 @@ export type PresetName =
   | 'crystal';
 
 /*
- * Apple's glasses, after Kelvin Zhang's Glisse, which measured iOS 26.1's: a rim bent through a
- * bezel 0.3 of the glass's shorter side wide (at most 36 px) and reaching twice that far in, red
- * bending 12% further than blue; a 1.22 px gleam lit from the upper left and, as its reflection,
- * the lower right, over a 0.5 px hairline; then a veil of white (or dark gray) over the frost.
+ * Apple's glasses, fitted to iOS 27.2's own (SwiftUI's `glassEffect`, over flat colors, edges and
+ * ramps, 28 to 240 pt; see docs/apple-glass.md). Regular glass is two layers: a wide frost that lies
+ * flat, and over it a share of the backdrop bent through the rim, sharp in small glass and soft in
+ * large. Clear glass is that bent layer alone. Both bend as a round dome, are lit from straight above
+ * with an equal gleam along the bottom, and stand off the page by a dark hairline down their sides.
  */
-const appleScale = { bevel: 0.3, maxBevel: 36, refraction: -2, dispersion: 0.12 };
+const regularScale = { bevel: 0.25, maxBevel: 20, refraction: -0.5, maxRefraction: 60 };
+const clearScale = { bevel: 0.36, maxBevel: 20, refraction: -0.6, maxRefraction: 60 };
 // prettier-ignore
 const appleRim = {
-  bevel: 12, refraction: -24, curvature: 3, dispersion: 1.4,
-  lightAngle: -45, specular: 0.3, specularWidth: 1.22, specularPower: 1.5, lightWrap: 1, glint: 1,
-  sheen: 0, rimLine: -0.08, rimLineWidth: 0.5, ambient: 1,
+  dome: 1, smoothing: 1, dispersion: 0,
+  lightAngle: 0, specularWidth: 1.6, specularPower: 3, glint: 1, sheen: 0.06, sheenDepth: 6,
+  outline: 0.9, tint: 0, tintColor: '#ffffff',
 };
-const appleRimDark = { ...appleRim, specular: 0.13, rimLine: 0.08 };
-/*
- * The glass of Apple's controls (buttons, fields, steppers, segmented tracks), as Glisse measured
- * macOS's: lit along its top and bottom only, a 1.22 px line with a soft glow inside it, its sides
- * shaded from outside instead (a CSS shadow, in `oneglass/controls.css`).
- */
 // prettier-ignore
-const fieldRim = {
-  bevel: 12, refraction: -24, curvature: 3, dispersion: 1.4,
-  lightAngle: 0, specular: 0.5, specularWidth: 1.22, specularPower: 3, lightWrap: 0, glint: 1,
-  sheen: 0.155, sheenDepth: 7, rimLine: 0,
+const regularLight = {
+  ...appleRim, bevel: 10, refraction: -20, specular: 0.115, specularWidth: 2, sheen: 0.083, sheenDepth: 7.5, outlineEven: 0.3,
+  blur: 14.3, frostGamma: 1.8, clarity: 0.32, clarityBlur: 0,
+  lift: 0.518, gain: 0.507, curve: 0.032, saturation: 0.93,
+};
+// prettier-ignore
+const regularNight = {
+  ...appleRim, bevel: 10, refraction: -20, specular: 0.2,
+  blur: 14.3, frostGamma: 0.45, clarity: 0.24, clarityBlur: 0,
+  lift: 0.122, gain: 1.008, curve: 0.411, saturation: 1.14, tintColor: '#282828',
+};
+// prettier-ignore
+const clearGlass = {
+  ...appleRim, bevel: 14.4, refraction: -24, specular: 0.56, sheen: 0.095, sheenDepth: 6.5,
+  blur: 1.3, frostGamma: 1, lift: 0.125, gain: 0.955, curve: 0, saturation: 1.06,
 };
 
 /**
@@ -543,9 +657,9 @@ const fieldRim = {
  *
  * | Name | Look |
  * | --- | --- |
- * | `regular` | Apple's regular glass: heavy frost under a white veil, a bent rim, a fine gleam. Turns dark with the page. |
- * | `clear` | Apple's clear glass, for over pictures and video: barely frosted, a faint veil, the same rim. Turns dark with the page. |
- * | `field` | The glass of Apple's controls (buttons, fields): a lighter veil, lit along its top and bottom. Turns dark with the page. |
+ * | `regular` | Apple's regular glass: milky, heavily frosted, lit from above. Turns dark with the page. |
+ * | `clear` | Apple's clear glass, for over pictures and video: barely frosted, slightly lifted, a deep bent rim. |
+ * | `field` | The glass of Apple's controls (buttons, fields): regular glass at their size. Turns dark with the page. |
  * | `liquid` | Refraction you can see: rolled rim, light frost, milky tone. Turns dark with the page. |
  * | `magnifier` | 1.107× magnification, wide rim that hugs the edge. |
  * | `aaveSwitch` | A strong fold in a thin rim, corner glow. |
@@ -557,86 +671,91 @@ const fieldRim = {
  * | `crystal` | Thick cut crystal: deep fold, wide dispersion, corner glow. |
  */
 export const presets = {
-  /** Regular: Apple's regular glass, measured from iOS 26.1 by Glisse: σ16 frost, saturation 1.5, a 60% white veil, and a rim sized to the glass. Becomes `regularDark` over dark content, or where the color scheme is dark if it holds no content of its own. */
+  /** Regular: Apple's regular glass, fitted to iOS 27.2: a milky tone that keeps the backdrop's color, σ14 frost with the backdrop faintly legible through small glass, σ18 on panels, lit from above. Becomes `regularDark` over dark content, or where the color scheme is dark if it holds no content of its own. */
   regular: {
     label: 'Regular',
     dark: 'regularDark',
     description:
-      "Apple's regular glass, measured from iOS 26.1 by Glisse: σ16 frost, saturation 1.5, a 60% white veil, a rim sized to the glass and a fine gleam from the upper left. For anything with content on it. Becomes Regular · dark over dark content; with nothing inside it, where the page's color-scheme is dark.",
-    scale: appleScale,
-    tintStrength: 0.86,
-    // prettier-ignore
-    material: {
-      ...appleRim, blur: 16, lift: 0, gain: 1, curve: 0, saturation: 1.5, tint: 0.6, tintColor: '#ffffff',
+      "Apple's regular glass, fitted to iOS 27.2: a milky tone that keeps the backdrop's color, heavy frost with the backdrop faintly legible through small glass, and a rim lit from above. Frostier on panels than on buttons. For anything with content on it. Becomes Regular · dark over dark content; with nothing inside it, where the page's color-scheme is dark.",
+    scale: regularScale,
+    large: {
+      from: 64,
+      to: 136,
+      // prettier-ignore
+      material: {
+        blur: 18.5, frostGamma: 1.28, clarity: 0.43, clarityBlur: 5,
+        lift: 0.531, gain: 0.59, curve: 0.12, saturation: 1,
+      },
     },
-    pressed: { tint: 0.85, tintColor: 'rgb(236 236 240)' },
+    tintStrength: 1,
+    tintShade: 0.4,
+    material: regularLight,
+    pressed: { tint: 0.4, tintColor: 'rgb(236 236 240)' },
   },
-  /** Regular · dark: Apple's regular glass on a dark page: a 62% dark gray veil, a dimmer gleam over a light hairline. */
+  /** Regular · dark: Apple's regular glass on a dark page: smoky, vivid, darker on panels than on buttons. */
   regularDark: {
     label: 'Regular · dark',
     light: 'regular',
-    description: "Apple's regular glass on a dark page: a 62% dark gray veil, a dimmer gleam over a light hairline.",
-    scale: appleScale,
-    tintStrength: 0.86,
-    // prettier-ignore
-    material: {
-      ...appleRimDark, blur: 16, lift: 0, gain: 1, curve: 0, saturation: 1.5, tint: 0.62, tintColor: '#282828',
+    description:
+      "Apple's regular glass on a dark page: a smoky tone that keeps the backdrop's color and holds bright pages down, darker on panels than on buttons.",
+    scale: regularScale,
+    large: {
+      from: 64,
+      to: 108,
+      // prettier-ignore
+      material: {
+        blur: 16, frostGamma: 0.72, clarity: 0.13, clarityBlur: 2.2,
+        lift: 0.113, gain: 0.993, curve: 0.634, saturation: 1.04, specular: 0.24,
+      },
     },
-    pressed: { tint: 0.62, tintColor: 'rgb(70 70 70)' },
+    tintStrength: 1,
+    material: regularNight,
+    pressed: { tint: 0.12, tintColor: '#ffffff' },
   },
-  /** Clear: Apple's clear glass, for over pictures and video: σ0.5 frost, saturation 1.5, a 14% white veil, the regular rim. Becomes `clearDark` where the color scheme is dark. */
+  /** Clear: Apple's clear glass, for over pictures and video, fitted to iOS 27.2: σ1.3 frost, a faint lift, a deep bent rim under a bright gleam. The same on light and dark pages. */
   clear: {
     label: 'Clear',
     dark: 'clearDark',
     description:
-      "Apple's clear glass, for over pictures and video: barely frosted (σ0.5), saturation 1.5, a 14% white veil and the regular glass's rim. Put bold content on it. Becomes Clear · dark where the page's color-scheme is dark.",
-    scale: appleScale,
-    tintStrength: 0.7,
-    // prettier-ignore
-    material: {
-      ...appleRim, blur: 0.5, lift: 0, gain: 1, curve: 0, saturation: 1.5, tint: 0.14, tintColor: '#ffffff',
-    },
-    pressed: { tint: 0.28 },
+      "Apple's clear glass, for over pictures and video, fitted to iOS 27.2: barely frosted (σ1.3), slightly lifted, with a deep bent rim under a bright gleam. Put bold content on it. The same on light and dark pages.",
+    scale: clearScale,
+    tintStrength: 1,
+    tintShade: 0.4,
+    material: clearGlass,
+    pressed: { tint: 0.14 },
   },
-  /** Clear · dark: Apple's clear glass on a dark page: a 12% veil, a dimmer gleam. */
+  /** Clear · dark: Apple's clear glass on a dark page, which looks the same. */
   clearDark: {
     label: 'Clear · dark',
     light: 'clear',
-    description: "Apple's clear glass on a dark page: a 12% veil, a dimmer gleam over a light hairline.",
-    scale: appleScale,
-    tintStrength: 0.7,
-    // prettier-ignore
-    material: {
-      ...appleRimDark, blur: 0.5, lift: 0, gain: 1, curve: 0, saturation: 1.5, tint: 0.12, tintColor: '#ffffff',
-    },
-    pressed: { tint: 0.24 },
+    description: "Apple's clear glass on a dark page. It looks the same; only its pressed state is quieter.",
+    scale: clearScale,
+    tintStrength: 1,
+    tintShade: 0.4,
+    material: clearGlass,
+    pressed: { tint: 0.12 },
   },
-  /** Field: the glass of Apple's controls (buttons, text fields, steppers): a lighter 50% veil, saturation 1.95, σ3 frost, lit along its top and bottom. Becomes `fieldDark` where the color scheme is dark. */
+  /** Field: the glass of Apple's controls (buttons, text fields, steppers): regular glass as it is at their size, however large it's drawn. Becomes `fieldDark` where the color scheme is dark. */
   field: {
     label: 'Field',
     dark: 'fieldDark',
     description:
-      "The glass of Apple's controls, as Glisse measured it: buttons, text fields, steppers and segmented tracks. A 50% white veil, saturation 1.95, light σ3 frost and a rim lit along its top and bottom. Becomes Field · dark where the page's color-scheme is dark.",
-    scale: appleScale,
-    tintStrength: 0.86,
-    // prettier-ignore
-    material: {
-      ...fieldRim, blur: 3, lift: 0, gain: 1, curve: 0, saturation: 1.95, tint: 0.5, tintColor: 'rgb(252 252 252)',
-    },
-    pressed: { tint: 0.8, tintColor: 'rgb(236 236 240)' },
+      "The glass of Apple's controls: buttons, text fields, steppers and segmented tracks. Regular glass as it is at their size, however large it's drawn, and it keeps the page's scheme. Becomes Field · dark where the page's color-scheme is dark.",
+    scale: regularScale,
+    tintStrength: 1,
+    tintShade: 0.4,
+    material: regularLight,
+    pressed: { tint: 0.4, tintColor: 'rgb(236 236 240)' },
   },
-  /** Field · dark: Apple's control glass on a dark page: a 35% gray veil, saturation 1.7, gain 1.1. */
+  /** Field · dark: Apple's control glass on a dark page. */
   fieldDark: {
     label: 'Field · dark',
     light: 'field',
-    description: "Apple's control glass on a dark page: a 35% gray veil, saturation 1.7, brightened 1.1×, a dimmer rim.",
-    scale: appleScale,
-    tintStrength: 0.86,
-    // prettier-ignore
-    material: {
-      ...fieldRim, specular: 0.27, sheen: 0.085, blur: 3, lift: 0, gain: 1.1, curve: 0, saturation: 1.7, tint: 0.35, tintColor: 'rgb(110 110 110)',
-    },
-    pressed: { tint: 0.4, tintColor: 'rgb(150 150 150)' },
+    description: "Apple's control glass on a dark page: regular dark glass as it is at a button's size.",
+    scale: regularScale,
+    tintStrength: 1,
+    material: regularNight,
+    pressed: { tint: 0.12, tintColor: '#ffffff' },
   },
   /** Liquid: Rida's fit of iOS regular glass (inward rolled rim, milky tone: black → 151, white → 253) with a stronger rim and color fringe and light frost (σ1.5 to his σ10), so the refraction beneath reads. Becomes `liquidDark` where the color scheme is dark. */
   liquid: {
@@ -812,23 +931,41 @@ export function presetFor(material: GlassMaterial, dark: boolean): GlassPreset |
   return variant ? presets[variant] : preset;
 }
 
-/** A material's own fields, with a color given as `tint` turned into a tint at the preset's strength. */
+/**
+ * A material's own fields, with a color given as `tint` turned into a tint at the preset's strength.
+ * A `blur` of its own is the blur of everything behind the glass: Apple's sharp second layer would
+ * leave text legible over any amount of it, and is left out unless asked for (`clarity`).
+ */
 function ownFields(material: GlassMaterial, preset: GlassPreset | undefined): GlassMaterial {
   const { preset: _preset, scheme: _scheme, variant: _variant, pressed: _pressed, ...own } = material;
   if (typeof own.tint === 'string') {
     own.tintColor = own.tint;
     own.tint = preset?.tintStrength ?? 0.5;
+    own.tintShade ??= preset?.tintShade;
   }
+  if (own.blur !== undefined && own.clarity === undefined && own.clarityBlur === undefined) own.clarity = 0;
   return own;
 }
 
-/** A preset's rim at an element's size, for the fields its material leaves unset. */
-function scaledRim(preset: GlassPreset | undefined, size: MaterialContext['size']): GlassMaterial {
-  const scale = preset?.scale;
+/** What a preset becomes at an element's size, for the fields its material leaves unset. */
+function scaled(preset: GlassPreset | undefined, size: MaterialContext['size']): GlassMaterial {
   const short = size ? Math.min(size.width, size.height) : 0;
-  if (!scale || !(short > 0)) return {};
-  const bevel = Math.min(scale.maxBevel, scale.bevel * short);
-  return { bevel, refraction: scale.refraction * bevel, dispersion: scale.dispersion * bevel };
+  if (!preset || !(short > 0)) return {};
+  const out: GlassMaterial = {},
+    { scale, large } = preset;
+  if (scale) {
+    out.bevel = Math.min(scale.maxBevel, scale.bevel * short);
+    out.refraction = Math.sign(scale.refraction) * Math.min(scale.maxRefraction, Math.abs(scale.refraction) * short);
+  }
+  const share = large ? Math.max(0, Math.min(1, (short - large.from) / (large.to - large.from))) : 0;
+  if (large && share)
+    for (const p of parameters) {
+      const end = (large.material as GlassMaterial)[p.key] as number | undefined;
+      if (end === undefined) continue;
+      const start = ((preset.material as GlassMaterial)[p.key] as number | undefined) ?? p.default;
+      (out as Record<string, number>)[p.key] = start + (end - start) * share;
+    }
+  return out;
 }
 
 /** A material with its preset (light variant, pressed state included) expanded under its own fields. */
@@ -850,7 +987,7 @@ export function resolveMaterial(material: GlassMaterial, context: MaterialContex
   const preset = presetFor(material, context.dark);
   const merged: GlassMaterial = {
     ...preset?.material,
-    ...scaledRim(preset, context.size),
+    ...scaled(preset, context.size),
     ...(material.pressed ? preset?.pressed : undefined),
     ...ownFields(material, preset),
   };
@@ -858,6 +995,8 @@ export function resolveMaterial(material: GlassMaterial, context: MaterialContex
   const out = normalize(merged);
   if (context.reduceTransparency && !out.inspection) {
     // As iOS does: the material turns nearly opaque, in the scheme's system background.
+    out.clarity = 0;
+    out.tintShade = 0;
     out.blur = Math.max(out.blur, 20);
     out.tint = Math.max(out.tint, 0.86);
     out.tintColor = context.dark ? '#1c1c1e' : '#f2f2f7';

@@ -1,4 +1,5 @@
 import {
+  Fragment,
   forwardRef,
   useEffect,
   useId,
@@ -12,9 +13,11 @@ import {
 } from 'react';
 import {
   bindInput,
+  bindPageControl,
   bindPress,
   bindSegmented,
   bindStepper,
+  bindToolbar,
   thumbRest,
   type GlassMaterial,
   type Lens,
@@ -648,3 +651,119 @@ export const GlassSearchField = forwardRef(function GlassSearchField(
 ) {
   return FieldBase(props, ref, true);
 });
+
+export interface GlassToolbarItem {
+  /** The button's accessible name; shown when it has no icon. */
+  label: string;
+  /** An icon, drawn at 20 px. */
+  icon?: ReactNode;
+  onSelect?: () => void;
+  /** A button that stays on (bold, a filter): whether it is. */
+  active?: boolean;
+  /** Draw a line before this button. */
+  separator?: boolean;
+  disabled?: boolean;
+}
+export interface GlassToolbarProps {
+  /** Accessible name of the group. */
+  label: string;
+  items: GlassToolbarItem[];
+  /** The capsule's glass. @default 'regular' */
+  preset?: PresetName;
+  material?: GlassMaterial;
+  className?: string;
+  style?: CSSProperties;
+}
+/** A group of buttons in one glass capsule, as iOS 27 groups them in its toolbars. */
+export function GlassToolbar({ label, items, preset = 'regular', material, className, style }: GlassToolbarProps) {
+  const host = useRef<HTMLElement | null>(null);
+  useClientLayoutEffect(() => {
+    const bar = bindToolbar(host.current!);
+    return () => bar.dispose();
+  }, []);
+  return (
+    <Glass
+      ref={host as never}
+      preset={preset}
+      material={material}
+      className={className ? `lg-toolbar ${className}` : 'lg-toolbar'}
+      style={style}
+      role="toolbar"
+      aria-label={label}
+    >
+      {items.map((item, i) => (
+        <Fragment key={`${item.label}-${i}`}>
+          {item.separator && <span className="lg-toolbar-separator" />}
+          <button
+            type="button"
+            className="lg-toolbar-button"
+            aria-label={item.icon ? item.label : undefined}
+            aria-pressed={item.active}
+            disabled={item.disabled}
+            onClick={() => item.onSelect?.()}
+          >
+            {item.icon ?? item.label}
+          </button>
+        </Fragment>
+      ))}
+    </Glass>
+  );
+}
+
+export interface GlassPageControlProps {
+  /** Accessible name. @default 'Page' */
+  label?: string;
+  /** How many pages there are. */
+  count: number;
+  /** The current page, from 0. Pair with `onChange`; omit for an uncontrolled control. */
+  value?: number;
+  defaultValue?: number;
+  onChange?: (page: number) => void;
+  /** The capsule's glass. @default 'field' */
+  preset?: PresetName;
+  material?: GlassMaterial;
+  className?: string;
+  style?: CSSProperties;
+}
+/** The dots under a set of pages, on a capsule of glass: press one, or drag along them. */
+export function GlassPageControl({
+  label = 'Page',
+  count,
+  value,
+  defaultValue = 0,
+  onChange,
+  preset = 'field',
+  material,
+  className,
+  style,
+}: GlassPageControlProps) {
+  const host = useRef<HTMLElement | null>(null),
+    control = useRef<ReturnType<typeof bindPageControl> | null>(null),
+    change = useRef(onChange);
+  change.current = onChange;
+  useClientLayoutEffect(() => {
+    const bound = bindPageControl(host.current!, {
+      value: value ?? control.current?.value ?? defaultValue,
+      onChange: (page) => change.current?.(page),
+    });
+    control.current = bound;
+    return () => bound.dispose();
+  }, [count]);
+  useClientLayoutEffect(() => {
+    if (value !== undefined) control.current?.set(value);
+  }, [value]);
+  return (
+    <Glass
+      ref={host as never}
+      preset={preset}
+      material={material}
+      className={className ? `lg-pages ${className}` : 'lg-pages'}
+      style={style}
+      aria-label={label}
+    >
+      {Array.from({ length: count }, (_, i) => (
+        <span key={i} className="lg-page-dot" />
+      ))}
+    </Glass>
+  );
+}

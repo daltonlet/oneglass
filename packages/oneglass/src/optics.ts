@@ -1,5 +1,8 @@
 import type { BackdropReading, Rect, RenderJob } from './types';
-import { AMBIENT_REACH, type ResolvedMaterial } from './material';
+import { AMBIENT_REACH, bendReach, type ResolvedMaterial } from './material';
+
+/** Width of the outline outside the glass, in CSS px (iOS's fades out over 0.83 pt). */
+const OUTLINE_WIDTH = 0.83;
 
 const vertex = `#version 300 es
 void main() {
@@ -17,13 +20,32 @@ uniform vec4 gleam;    // specular, width, power, glint
 uniform vec4 light;    // angle (radians), sheen, sheen depth, adaptive
 uniform vec4 lobes;    // glow, glow spread, rim line, rim line width
 uniform vec4 shade;    // inner shadow, inner shadow width, light wrap, ambient rim
+uniform vec4 form;     // dome, corner smoothing, tint shade, clarity
+uniform vec4 body;     // elevation, shoulder
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 // Signed distance to a rounded box centered at the origin, with its outward normal.
-float roundedBox(vec2 local, vec2 halfSize, float r, out vec2 n) {
-  vec2 q = abs(local) - halfSize + r;
-  n = (q.x > 0.0 && q.y > 0.0) ? normalize(q) : (q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0));
+// Smoothed corners start their curve earlier (at 1, 1.53 radii from the corner, as iOS's continuous
+// corners do) and pass the same point on the diagonal: a superellipse through both.
+float roundedBox(vec2 local, vec2 halfSize, float r, float smoothing, out vec2 n) {
+  float reach = min(r * (1.0 + 0.528665 * smoothing), max(r, min(halfSize.x, halfSize.y)));
+  vec2 q = abs(local) - halfSize + reach;
+  float d = max(q.x, q.y) - reach;
+  n = q.x > q.y ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+  if (q.x > 0.0 && q.y > 0.0) {
+    if (reach > r * 1.001) {
+      float e = -0.69314718 / log(1.0 - 0.29289322 * r / reach);
+      vec2 u = q / reach;
+      float l = pow(pow(u.x, e) + pow(u.y, e), 1.0 / e);
+      vec2 slope = pow(u / l, vec2(e - 1.0));
+      n = normalize(slope);
+      d = (l - 1.0) * reach / length(slope);
+    } else {
+      n = normalize(q);
+      d = length(q) - reach;
+    }
+  }
   n *= sign(local + 1e-4);
-  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+  return d;
 }
 // x runs from 0 inside the bevel to 1 at the edge; the bend falls off as x^curvature
 // (Rida fits 2.5 for Apple's bar and 8 for the lifted lens, which hugs the rim).
@@ -33,20 +55,45 @@ float bevelShare(float depth, vec2 halfSize, float r) {
   bevel = clamp(bevel, 1.0, shortHalf);
   return clamp(1.0 - depth / bevel, 0.0, 1.0);
 }
+// How far the bend has got at x: a power curve, or the slope of a round dome (Apple's).
+float bend(float x) {
+  return mix(pow(x, shape.y), 1.0 - sqrt(max(1.0 - x * x, 0.0)), form.x);
+}
+// How far along the outward normal the lens looks, given the share of the rim's bend: the bend itself,
+// and what the glass's height adds, seen from where the bend already points (after Moerat).
+// A lens several times longer than it is tall is raised across its length only: text runs flat
+// through it up to the rim at its ends.
+float reached(float profile, float depth, vec2 halfSize, vec2 n) {
+  float rim = optics.x * profile;
+  if (body.x <= 0.0) return rim;
+  float ends = halfSize.x > halfSize.y ? n.x * n.x : n.y * n.y;
+  float longer = max(halfSize.x, halfSize.y) / max(min(halfSize.x, halfSize.y), 1.0);
+  float raised = body.x * (1.0 - ends * smoothstep(1.7, 2.4, longer));
+  float t = clamp(1.0 - (depth - min(rim, 0.0)) / max(min(halfSize.x, halfSize.y), 1.0), 0.0, 1.0);
+  return rim + raised * (1.0 - sqrt(max(1.0 - t * t, 0.0)));
+}
 // Tone (after Rida): remap luminance, keep chroma, then saturate; then tint.
 vec3 applyTone(vec3 rgb) {
   float L = dot(rgb, LUMA);
   vec3 toned = rgb + tone.x + L * (tone.y - tone.z * L) - L;
   float L2 = dot(toned, LUMA);
   rgb = clamp(vec3(L2) + (toned - L2) * tone.w, 0.0, 1.0);
-  return mix(rgb, tinting.yzw, tinting.x);
+  // A shaded tint keeps some of the backdrop's light and dark, as colored glass does.
+  return mix(rgb, tinting.yzw * (1.0 - form.z * (1.0 - dot(rgb, LUMA))), tinting.x);
 }
 vec3 applyFinish(vec3 rgb, vec2 n, float depth, float x, vec2 local, vec2 halfSize) {
   vec2 toward = vec2(sin(light.x), -cos(light.x));
   float facing = dot(n, toward);
+  // The shoulder: shaded where the glass turns away under the light, deepest halfway in, and at the ends.
+  if (body.y > 0.0) {
+    float in01 = depth / max(min(halfSize.x, halfSize.y), 1.0);
+    float under = max(facing, 0.0) * smoothstep(0.0, 0.5, in01) * (1.0 - smoothstep(0.5, 0.94, in01));
+    float ends = (1.0 - abs(facing)) * (1.0 - smoothstep(0.16, 0.56, in01));
+    rgb *= 1.0 - body.y * (under + 0.7 * ends);
+  }
   // Bevel gleam: the surface normal tilts to the horizon across the rolled edge.
   float tilt = (1.0 - clamp(depth / max(gleam.y, 0.05), 0.0, 1.0)) * 1.5707963;
-  // Light wrap carries a corner's full light onto the sides beside it (iOS's rim lights the whole
+  // Light wrap carries a corner's full light onto the sides beside it (iOS 26's rim lit the whole
   // of the top and left sides): facing √2 times as squarely, at most fully.
   float lit = sin(tilt) * clamp(facing * (1.0 + shade.z * 0.41421356), -1.0, 1.0);
   float highlight = gleam.x * (pow(max(lit, 0.0), gleam.z) + gleam.w * pow(max(-lit, 0.0), gleam.z));
@@ -83,6 +130,10 @@ uniform vec2 outputCorner; // the drawing's bottom left corner on the surface, i
 uniform vec4 clipBox;
 uniform float inspection, frostOn, frostDecode;
 uniform vec4 shapeInset; // canvas beyond the glass shape: top, right, bottom, left
+uniform sampler2D softly; // the clear layer's own, lighter frost
+uniform float softened;  // whether it has one
+uniform vec2 softOrigin, softSpan;
+uniform vec2 edging;     // outline, its share along the top and bottom
 ${MATERIAL}
 out vec4 color;
 vec4 sampleAt(vec2 p) { return texture(backdrop, (origin + p) / sheetSize); }
@@ -96,6 +147,11 @@ vec3 seenAt(vec2 p) {
   vec3 c = frosted(p).rgb;
   return frostOn > 0.5 ? pow(max(c, vec3(0.0)), vec3(frostDecode)) : c;
 }
+// The clear layer: the backdrop itself, or its lighter frost.
+vec3 clearAt(vec2 p) {
+  if (softened < 0.5) return sampleAt(p).rgb;
+  return pow(max(texture(softly, (p - softOrigin) / softSpan).rgb, vec3(0.0)), vec3(frostDecode));
+}
 /*
  * Color from just outside the glass lights its rim, as a red button does the bar beside it (after
  * Moerat's Liquid Glass). Only surroundings brighter than what is behind the edge count, and only
@@ -106,9 +162,13 @@ vec3 ambientRim(vec3 rgb, vec2 edge, vec2 n, float depth) {
   vec3 near = 0.42 * seenAt(edge + ray * 0.34 - aside) + 0.33 * seenAt(edge + ray * 0.67 + aside);
   vec3 far = seenAt(edge + ray);
   near = max(near + 0.25 * far, 0.6 * far);
-  float chroma = max(near.r, max(near.g, near.b)) - min(near.r, min(near.g, near.b));
   vec3 more = max(near - seenAt(edge), vec3(0.0));
   float peak = max(more.r, max(more.g, more.b));
+  // Colorful both as it is and in what it adds: white beside a bluish page is neither.
+  float chroma = min(
+    max(near.r, max(near.g, near.b)) - min(near.r, min(near.g, near.b)),
+    peak - min(more.r, min(more.g, more.b))
+  );
   // Dim colors are lifted without changing their hue. Unfrosted glass keeps a gentler response:
   // nothing has smoothed the detail it samples.
   vec3 spill = more * (frostOn > 0.5 ? inversesqrt(0.05 + peak) : 0.6) * smoothstep(0.01, 0.08, chroma);
@@ -123,27 +183,58 @@ void main() {
   vec2 halfSize = (lensSize - vec2(shapeInset.y + shapeInset.w, shapeInset.x + shapeInset.z)) * 0.5;
   vec2 shapeCenter = vec2(shapeInset.w, shapeInset.x) + halfSize;
   float r = min(shape.x, min(halfSize.x, halfSize.y));
+  // The outline runs just outside the glass, which makes room for it inside the element's box.
+  float room = edging.x > 0.0 && inspection < 0.5 ? min(${OUTLINE_WIDTH}, 0.1 * min(halfSize.x, halfSize.y)) : 0.0;
+  halfSize -= room;
+  r = max(r - room, 0.0);
   vec2 local = p - shapeCenter, n;
-  float sd = roundedBox(local, halfSize, r, n);
+  float sd = roundedBox(local, halfSize, r, form.y, n);
   float aa = max(fwidth(sd), 0.001);
   float coverage = clamp(0.5 - sd / aa, 0.0, 1.0);
-  if (coverage <= 0.0) { color = vec4(0.0); return; }
+  if (coverage <= 0.0 && sd >= room) { color = vec4(0.0); return; }
   if (inspection > 0.5) { color = sampleAt(p); color.a *= coverage; return; }
   float depth = max(-sd, 0.0);
   float x = bevelShare(depth, halfSize, r);
-  float profile = pow(x, shape.y);
-  vec2 center = shapeCenter + local / shape.zw + n * (optics.x * profile);
+  float profile = bend(x);
+  vec2 straight = shapeCenter + local / shape.zw;
+  vec2 bent = straight + n * reached(profile, depth, halfSize, n);
+  float spread = optics.z * profile;
+  // With a clear layer, only that layer bends: the frost lies flat beneath it (Apple's glass).
+  float clarity = frostOn > 0.5 ? form.w : 0.0;
+  vec2 center = clarity > 0.0 ? mix(bent, straight, min(clarity * 10.0, 1.0)) : bent;
   vec4 base = frosted(center);
   vec3 rgb = base.rgb;
-  float spread = optics.z * profile;
-  if (abs(spread) > 0.02) {
+  if (abs(spread) > 0.02 && clarity <= 0.0) {
     rgb.r = frosted(center + n * spread).r;
     rgb.b = frosted(center - n * spread).b;
   }
   if (frostOn > 0.5) rgb = pow(max(rgb, vec3(0.0)), vec3(frostDecode));
+  if (clarity > 0.0) {
+    vec3 through = clearAt(bent);
+    if (abs(spread) > 0.02) {
+      through.r = clearAt(bent + n * spread).r;
+      through.b = clearAt(bent - n * spread).b;
+    }
+    rgb = mix(rgb, through, clarity);
+  }
   rgb = applyFinish(applyTone(rgb), n, depth, x, local, halfSize);
   if (shade.w > 0.0 && depth < 12.0) rgb = ambientRim(rgb, p + n * depth, n, depth);
-  color = vec4(rgb, coverage * max(base.a, tinting.x));
+  float alpha = coverage * max(base.a, tinting.x);
+  // A dark hairline where the glass meets the page, mostly along its sides. It fades on a bright
+  // page, unless frosted glass is darker than the page around it. Clear glass (a held thumb) shows the
+  // page's own color bent under its rim, so there it fades on any vivid color: a slider's blue rail
+  // turned it black.
+  float line = 0.0;
+  if (room > 0.0 && coverage < 1.0) {
+    vec3 around = sampleAt(p).rgb;
+    float page = dot(around, LUMA);
+    if (frostOn > 0.5) page *= clamp(1.0 - 2.0 * max(page - dot(rgb, LUMA), 0.0), 0.0, 1.0);
+    else page = max(around.r, max(around.g, around.b));
+    line = edging.x * (1.0 - 0.667 * page) * mix(edging.y, 1.0, n.x * n.x)
+      * clamp((room - sd) / (0.8 * room), 0.0, 1.0) * (1.0 - coverage);
+  }
+  float total = alpha + line;
+  color = vec4(total > 0.0 ? rgb * alpha / total : vec3(0.0), total);
 }`;
 
 /*
@@ -176,7 +267,7 @@ vec3 pageAt(vec2 q) { return texture(backdrop, (origin + q) / sheetSize).rgb; }
 float pillCover(vec2 q) {
   if (pillColor.a <= 0.0) return 0.0;
   vec2 n;
-  return clamp(0.5 - roundedBox(q - pill.xy, pill.zw, pillRadius, n) / px, 0.0, 1.0);
+  return clamp(0.5 - roundedBox(q - pill.xy, pill.zw, pillRadius, 0.0, n) / px, 0.0, 1.0);
 }
 vec3 decorated(vec2 q, float filled) {
   vec4 l = layerAt(q);
@@ -208,18 +299,18 @@ void main() {
   if (lensPresence > 0.0) {
     vec2 lp = p - lensBox.xy, n;
     float r = min(shape.x, min(lensBox.z, lensBox.w));
-    float ld = roundedBox(lp, lensBox.zw, r, n);
+    float ld = roundedBox(lp, lensBox.zw, r, form.y, n);
     lensCover = clamp(0.5 - ld / px, 0.0, 1.0) * lensPresence;
     if (lensShadow.x > 0.0) {
       vec2 sn;
-      float sd = roundedBox(lp - vec2(0.0, lensShadow.z), lensBox.zw, r, sn);
+      float sd = roundedBox(lp - vec2(0.0, lensShadow.z), lensBox.zw, r, form.y, sn);
       dropShade = lensShadow.x * lensPresence * (1.0 - gaussianEdge(sd / max(lensShadow.y, 0.5))) * (1.0 - lensCover);
     }
     if (lensCover > 0.0) {
       float depth = max(-ld, 0.0);
       float x = bevelShare(depth, lensBox.zw, r);
-      float profile = pow(x, shape.y);
-      vec2 q = lensBox.xy + lp / shape.zw + n * (optics.x * profile);
+      float profile = bend(x);
+      vec2 q = lensBox.xy + lp / shape.zw + n * reached(profile, depth, lensBox.zw, n);
       vec3 seen = decorated(q, 1.0);
       float spread = optics.z * profile;
       if (abs(spread) > 0.02) {
@@ -406,6 +497,15 @@ export function frostGrid(sigma: number, scale: number) {
   const own = side > 1 ? (1 - 1 / (side * side)) / 12 + 1 / 6 : 0;
   return { side, cell: side / scale, sigma: Math.sqrt(Math.max(0.01, cells * cells - own)) };
 }
+/**
+ * Backdrop pixels per CSS pixel that are enough for a material: a wide blur leaves nothing finer. A
+ * panel's glass frosts all it shows, its clear layer too, so its backdrop is painted and uploaded at
+ * a quarter of the pixels or less. (Opening a sheet uploaded 46 MB in Safari, in frames of 35 ms.)
+ */
+export function backdropDetail(m: ResolvedMaterial) {
+  if (m.inspection || m.blur < 0.3) return Infinity;
+  return (m.clarity > 0 ? Math.min(m.blur, m.clarityBlur) : m.blur) >= 4 ? 1 : Infinity;
+}
 /** How far past the glass the frost is kept in the direction the glass moves, in CSS px. */
 const FROST_AHEAD = 64;
 
@@ -500,6 +600,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
   gl.useProgram(lensPass.program);
   gl.uniform1i(lensPass.at('backdrop'), 0);
   gl.uniform1i(lensPass.at('frost'), 1);
+  gl.uniform1i(lensPass.at('softly'), 2);
   gl.useProgram(sourcePass.program);
   gl.uniform1i(sourcePass.at('backdrop'), 0);
   gl.useProgram(blurPass.program);
@@ -525,22 +626,42 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     configure(texture, ring);
     return texture;
   }
-  // Two ping-pong frost buffers with room for the region around the lens. Lenses of different sizes
-  // take turns with them, so they grow to the largest: fitted to each in turn, three lenses in
-  // motion reallocated them 350 times a second (120 ms of it in Safari).
-  const frost = [0, 1].map(() => {
-    const texture = gl.createTexture()!;
-    const buffer = gl.createFramebuffer()!;
-    return { texture, buffer, width: 0, height: 0 };
-  });
-  function sizeFrost(width: number, height: number) {
-    for (const f of frost) {
-      const wasteful = f.width * f.height > 8 * width * height;
-      if (f.width >= width && f.height >= height && !wasteful) continue;
-      if (!wasteful) {
-        width = Math.max(width, f.width);
-        height = Math.max(height, f.height);
-      }
+  // Two frosts: the glass's own, and the lighter one of a softened clear layer. Each has two buffers
+  // (the blurred cells, and the pass between) with room for the region around the lens. Lenses of
+  // different sizes take turns with them, so they grow to the largest: fitted to each in turn, three
+  // lenses in motion reallocated them 350 times a second (120 ms of it in Safari).
+  const makeFrost = () => {
+    const [cells, between] = [0, 1].map(() => {
+      const texture = gl.createTexture()!;
+      const buffer = gl.createFramebuffer()!;
+      return { texture, buffer, width: 0, height: 0 };
+    });
+    return {
+      buffers: [cells, between],
+      sigma: NaN,
+      kernel: gaussianKernel(1),
+      // What the cells hold: which backdrop and blur (`key`), and which cells of the scene's grid are
+      // good to read (left, top, right, bottom); the buffer's first cell is `x`, `y`.
+      held: undefined as { key: string; good: number[]; x: number; y: number } | undefined,
+      // Where the lens was last.
+      from: undefined as { id: number; x: number; y: number } | undefined,
+    };
+  };
+  type Frost = ReturnType<typeof makeFrost>;
+  const frost = makeFrost(),
+    softFrost = makeFrost();
+  /** The backdrop's pixels have changed: neither frost can be kept. */
+  const thaw = () => (frost.held = softFrost.held = undefined);
+  /** Room for `width` by `height` cells in a frost's buffers. */
+  function sizeFrost({ buffers }: Frost, width: number, height: number) {
+    const [now] = buffers,
+      wasteful = now.width * now.height > 8 * width * height;
+    if (!wasteful) {
+      width = Math.max(width, now.width);
+      height = Math.max(height, now.height);
+    }
+    for (const f of buffers) {
+      if (f.width === width && f.height === height) continue;
       gl.activeTexture(gl.TEXTURE1);
       configure(f.texture);
       if (halfFloat) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, width, height, 0, gl.RGBA, gl.HALF_FLOAT, null);
@@ -585,11 +706,14 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     gl.uniform4f(at('light'), (m.lightAngle * Math.PI) / 180, m.sheen, m.sheenDepth, m.adaptive);
     gl.uniform4f(at('lobes'), m.glow, m.glowSpread, m.rimLine, m.rimLineWidth);
     gl.uniform4f(at('shade'), m.innerShadow, m.innerShadowWidth, m.lightWrap, m.ambient);
+    gl.uniform4f(at('form'), m.dome, m.smoothing, m.tintShade, m.clarity);
+    gl.uniform4f(at('body'), m.elevation, m.shoulder, 0, 0);
   }
-  let kernelSigma = NaN,
-    kernel = gaussianKernel(1);
+  // The Gaussian the blur program holds.
+  let kernelSigma = NaN;
+  type FrostBuffer = Frost['buffers'][number];
   /** Blur `from` into the cells `box` (x, y, width, height) of `to`. */
-  function blur(from: (typeof frost)[number], to: (typeof frost)[number], box: number[], x: number, y: number) {
+  function blur(from: FrostBuffer, to: FrostBuffer, box: number[], x: number, y: number) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, to.buffer);
     gl.viewport(box[0], box[1], box[2], box[3]);
     gl.activeTexture(gl.TEXTURE1);
@@ -597,25 +721,21 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     gl.uniform2f(blurPass.at('axis'), x, y);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
-  // What the frost buffer holds: which backdrop and blur (`key`), and which cells of the scene's
-  // grid are good to read (left, top, right, bottom); the buffer's first cell is `x`, `y`.
-  let held: { key: string; good: number[]; x: number; y: number } | undefined,
-    frostAt: { id: number; x: number; y: number } | undefined;
   const frosts = { drawn: 0, kept: 0 };
   /**
-   * Blur the backdrop around the lens, or keep the last blur when it still covers what the lens
-   * reads. The cells belong to the scene, so while the backdrop stays the same the frost does too,
+   * Blur the backdrop around the lens by `amount` (CSS px), or keep the last blur when it still covers
+   * what the lens reads. The cells belong to the scene, so while the backdrop stays the same the frost does too,
    * wherever the glass moves: a bar over a scrolling page, or a lens being dragged, draws its frost
    * once every few frames, with some to spare in the direction it moves. Returns the frost
    * buffer's lens-space origin and extent.
    */
-  function frostPass(job: RenderJob, m: RenderJob['material']) {
+  function frostPass(into: Frost, amount: number, job: RenderJob, m: RenderJob['material']) {
     const { lens, sheet } = job;
-    const { side, cell, sigma } = frostGrid(m.blur, job.scale);
+    const { side, cell, sigma } = frostGrid(amount, job.scale);
     const least = Math.min(m.magnify, m.magnifyY || m.magnify);
     const zoom = least < 1 ? ((1 / least - 1) * Math.max(lens.width, lens.height)) / 2 : 0;
     // What the lens reads, and a cell more for its bilinear samples.
-    const reach = Math.max(Math.abs(m.refraction) + m.dispersion + zoom, m.ambient ? AMBIENT_REACH + 3 : 0) + cell;
+    const reach = Math.max(bendReach(m, lens) + zoom, m.ambient ? AMBIENT_REACH + 3 : 0) + cell;
     const reads = [
       Math.floor((lens.x - reach) / cell),
       Math.floor((lens.y - reach) / cell),
@@ -625,7 +745,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     const key = [
       job.id,
       job.revision,
-      m.blur,
+      amount,
       m.frostGamma,
       job.scale,
       sheet.x,
@@ -633,22 +753,24 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       sheet.width,
       sheet.height,
     ].join('/');
-    const still = held?.key === key;
+    const still = into.held?.key === key;
     const covers = (outer: number[], inner: number[]) =>
       outer[0] <= inner[0] && outer[1] <= inner[1] && outer[2] >= inner[2] && outer[3] >= inner[3];
     const placed = () => ({
-      x: held!.x * cell - lens.x,
-      y: held!.y * cell - lens.y,
-      width: frost[0].width * cell,
-      height: frost[0].height * cell,
+      texture: into.buffers[0].texture,
+      x: into.held!.x * cell - lens.x,
+      y: into.held!.y * cell - lens.y,
+      width: into.buffers[0].width * cell,
+      height: into.buffers[0].height * cell,
     });
-    const from = frostAt?.id === job.id ? frostAt : undefined;
-    frostAt = { id: job.id, x: lens.x, y: lens.y };
-    if (still && covers(held!.good, reads)) {
+    const from = into.from?.id === job.id ? into.from : undefined;
+    into.from = { id: job.id, x: lens.x, y: lens.y };
+    if (still && covers(into.held!.good, reads)) {
       frosts.kept++;
       return placed();
     }
-    if (sigma !== kernelSigma) kernel = gaussianKernel(sigma);
+    if (sigma !== into.sigma) into.kernel = gaussianKernel((into.sigma = sigma));
+    const { kernel } = into;
     // Cells the Gaussian reads past the ones it writes.
     const taps = Math.min(MAX_TAPS, Math.max(1, Math.ceil(sigma * 3))) + 1;
     // Every buffer has room for the cells ahead, so moving doesn't reallocate it.
@@ -682,13 +804,14 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       )
         good = further;
     }
-    sizeFrost(width, height);
+    sizeFrost(into, width, height);
+    const [cells, between] = into.buffers;
     const x = good[0] - taps,
       y = good[1] - taps,
       w = good[2] - good[0],
       h = good[3] - good[1];
     gl.useProgram(sourcePass.program);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, frost[0].buffer);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, cells.buffer);
     gl.viewport(0, 0, w + 2 * taps, h + 2 * taps);
     gl.uniform2f(sourcePass.at('sheetSize'), sheet.width, sheet.height);
     gl.uniform2f(sourcePass.at('first'), x * cell - sheet.x, y * cell - sheet.y);
@@ -704,12 +827,12 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       gl.uniform1fv(blurPass.at('offsets[0]'), kernel.offsets);
       gl.uniform1fv(blurPass.at('weights[0]'), kernel.weights);
     }
-    gl.uniform2f(blurPass.at('texels'), frost[0].width, frost[0].height);
+    gl.uniform2f(blurPass.at('texels'), cells.width, cells.height);
     if (!halfFloat) gl.uniform1f(blurPass.at('gamma'), m.frostGamma);
-    blur(frost[0], frost[1], [taps, 0, w, h + 2 * taps], 1, 0);
-    blur(frost[1], frost[0], [taps, taps, w, h], 0, 1);
+    blur(cells, between, [taps, 0, w, h + 2 * taps], 1, 0);
+    blur(between, cells, [taps, taps, w, h], 0, 1);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    held = { key, good, x, y };
+    into.held = { key, good, x, y };
     frosts.drawn++;
     return placed();
   }
@@ -729,7 +852,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.texSubImage2D(gl.TEXTURE_2D, 0, x, y, gl.RGBA, gl.UNSIGNED_BYTE, source);
-      held = undefined;
+      thaw();
       return true;
     },
     /** Store (or replace) a promoted layer's chunk. */
@@ -931,8 +1054,8 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       if (gl.isContextLost()) throw Error('WebGL context lost');
       const { lens, sheet, material: m, clip } = job;
       const outputScale = job.outputScale ?? job.scale;
-      const width = Math.max(1, Math.round(lens.width * outputScale)),
-        height = Math.max(1, Math.round(lens.height * outputScale));
+      const width = job.pixels?.width ?? Math.max(1, Math.round(lens.width * outputScale)),
+        height = job.pixels?.height ?? Math.max(1, Math.round(lens.height * outputScale));
       if (top === undefined) {
         if (surface.width !== width) surface.width = width;
         if (surface.height !== height) surface.height = height;
@@ -942,7 +1065,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       gl.activeTexture(gl.TEXTURE0);
       if (source || !texture) {
         if (!source) throw Error('Missing backdrop texture');
-        held = undefined;
+        thaw();
         texture ??= create(job.id);
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
@@ -957,7 +1080,9 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       if (!layers) return;
       composite();
       function barPass() {
-        const frosted = !m.inspection && m.blur >= 0.3 ? frostPass(job, m) : undefined;
+        const frosted = !m.inspection && m.blur >= 0.3 ? frostPass(frost, m.blur, job, m) : undefined;
+        const soft =
+          frosted && m.clarity > 0 && m.clarityBlur >= 0.3 ? frostPass(softFrost, m.clarityBlur, job, m) : undefined;
         if (layers) sizeLayer(width, height);
         gl.bindFramebuffer(gl.FRAMEBUFFER, layers ? layer.buffer : null);
         gl.viewport(0, corner, width, height);
@@ -967,11 +1092,19 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
         // Unit 1 may still hold the bar layer from the last composite. Sampling it while
         // rendering into it is a feedback loop that WebGL rejects, so bind the frost or nothing.
         gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D, frosted ? frost[0].texture : null);
+        gl.bindTexture(gl.TEXTURE_2D, frosted?.texture ?? null);
         if (frosted) {
           gl.uniform2f(at('frostOrigin'), frosted.x, frosted.y);
           gl.uniform2f(at('frostSpan'), frosted.width, frosted.height);
         }
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, soft?.texture ?? null);
+        gl.uniform1f(at('softened'), soft ? 1 : 0);
+        if (soft) {
+          gl.uniform2f(at('softOrigin'), soft.x, soft.y);
+          gl.uniform2f(at('softSpan'), soft.width, soft.height);
+        }
+        gl.uniform2f(at('edging'), m.outline, m.outlineEven);
         gl.uniform1f(at('frostOn'), frosted ? 1 : 0);
         gl.uniform1f(at('frostDecode'), halfFloat ? 1 / m.frostGamma : 1);
         gl.uniform2f(at('outputPixels'), width, height);
@@ -1045,7 +1178,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     drop,
     dispose() {
       for (const id of [...textures.keys()]) drop(id);
-      for (const f of frost) {
+      for (const f of [...frost.buffers, ...softFrost.buffers]) {
         gl.deleteFramebuffer(f.buffer);
         gl.deleteTexture(f.texture);
       }

@@ -58,7 +58,7 @@ def scroll_button_to(page, btn, y):
     page.wait_for_timeout(300)
 
 
-def stability(page, btn, label):
+def stability(page, btn, label, bars=False):
     """Open near the bottom of the viewport (the panel just fits below), then scroll and shrink."""
     height = page.viewport_size['height']
     page.click(btn)
@@ -78,7 +78,10 @@ def stability(page, btn, label):
     assert run['sides'] == ['below'], f'{label}: side flipped while scrolling {run}'
     assert run['dx'] < 0.6 and run['dy'] < 0.6, f'{label}: panel drifted from its button {run}'
     assert run['invalidations'] == 0, f'{label}: scrolling invalidated the scene {run}'
-    assert run['flowing'] <= 2, f'{label}: scrolling redrew flowing glass {run}'
+    if bars:
+        assert run['flowing'] > 10, f'{label}: the panel did not follow the bar under it {run}'
+    else:
+        assert run['flowing'] <= 2, f'{label}: scrolling redrew flowing glass {run}'
     # An iOS toolbar sliding in: the viewport shrinks by 90 px, so the panel no longer fits below.
     page.set_viewport_size({'width': 440, 'height': height - 90})
     page.wait_for_timeout(250)
@@ -207,10 +210,17 @@ with sync_playwright() as playwright:
                 page.wait_for_function("document.querySelector('.lg-menu-button .lg-menu-glass')?.dataset.glass === 'live'", timeout=15000)
                 rbtn = '#sort-menu-test'
                 menu.evaluate("(el, id) => el.id = id", rbtn[1:])
+                # The panel shows the glass under it, so over the fixed tab bar it follows the bar;
+                # away from any fixed glass (here, with the bars gone) scrolling redraws nothing.
+                stability(page, rbtn, 'GlassMenu', bars=True)
+                page.keyboard.press('Escape')
+                page.wait_for_function(SETTLED, arg=rbtn, timeout=5000)
+                page.evaluate("document.querySelectorAll('.sc-nav, .sc-tabs').forEach(e => e.style.visibility = 'hidden')")
+                page.wait_for_timeout(500)
                 stability(page, rbtn, 'GlassMenu')
                 alignment(page, rbtn, 'GlassMenu')
                 page.click(rbtn)
-                page.get_by_role('menuitem', name='Oldest').click()
+                page.get_by_role('menuitemcheckbox', name='Oldest').click()
                 page.wait_for_selector('text=Sort: Oldest')
                 print('  GlassMenu: picks, and the same placement checks')
             assert not errors, errors

@@ -1,6 +1,7 @@
 /*
- * OneGlass controls. Sizes, colors and motion follow Apple's iOS 26 controls as Kelvin Zhang's
- * Glisse measured them; the menu and tab bar follow Rida's.
+ * OneGlass controls. The switch, slider and segmented control are sized and lit after iOS 27's; the
+ * others follow Apple's iOS 26 controls as Kelvin Zhang's Glisse measured them, and the menu and
+ * tab bar Rida's.
  *
  * Colors use light-dark(), so they follow the page's `color-scheme` (set `color-scheme: light
  * dark` to follow the system). Override any token below on :root or on one control.
@@ -16,15 +17,16 @@
   --lg-separator: light-dark(rgb(60 60 67 / 0.15), rgb(235 235 245 / 0.16));
   --lg-highlight: light-dark(rgb(60 60 67 / 0.09), rgb(235 235 245 / 0.13));
   --lg-hover: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.1));
-  /* Field glass (buttons, inputs, steppers, segmented tracks): the outline and shading around it. */
+  /* Field glass (buttons, inputs, steppers, segmented tracks): its drop shadow, and an outline and
+     side shading until the glass is live and draws its own hairline. */
   --lg-field-outline: light-dark(rgb(0 0 0 / 0.06), rgb(0 0 0 / 0.2));
   --lg-field-shade: light-dark(rgb(0 0 0 / 0.07), rgb(0 0 0 / 0.2));
   --lg-field-drop: light-dark(rgb(0 0 0 / 0.06), transparent);
+  /* What a lifted thumb casts below itself. */
+  --lg-thumb-shadow: light-dark(rgb(0 0 0 / 0.13), rgb(0 0 0 / 0.36));
   --lg-ring: light-dark(rgb(0 0 0 / 0.4), rgb(255 255 255 / 0.5));
   --lg-ease: cubic-bezier(0.25, 0.1, 0.25, 1);
-  --lg-field-shadow:
-    0 0 0 0.5px var(--lg-field-outline), 1.5px 0 0 -0.5px var(--lg-field-shade),
-    -1.5px 0 0 -0.5px var(--lg-field-shade), 0 1px 3px var(--lg-field-drop);
+  --lg-field-shadow: 0 1px 3px var(--lg-field-drop);
 }
 
 .lg-foreground {
@@ -33,15 +35,15 @@
   pointer-events: none;
 }
 
-/* ---- Switch: a 62 × 26 capsule with a 36.8 × 23.2 thumb, 1.4 px from the ends ---- */
+/* ---- Switch: a 63 × 28 capsule with a 37 × 24 thumb, 2 px from the ends ---- */
 .lg-switch {
   position: relative;
   flex: none;
-  width: 62.1px;
-  height: 26px;
+  width: 63px;
+  height: 28px;
   padding: 0;
   border: 0;
-  border-radius: 13px;
+  border-radius: 14px;
   background: var(--lg-switch-off, light-dark(rgb(59 59 66 / 0.3), rgb(235 235 245 / 0.3)));
   color: inherit;
   font: inherit;
@@ -53,7 +55,7 @@
 .lg-switch::before {
   content: '';
   position: absolute;
-  inset: -9px -8px;
+  inset: -8px;
 }
 /* The green, faded in and out by the switch's spring (--lg-switch-mix, 0..1, from bindSwitch);
    `data-on` follows the thumb during a drag, `aria-checked` changes on release. */
@@ -80,28 +82,29 @@
   will-change: transform;
 }
 .lg-switch-thumb {
-  left: 1.4px;
-  top: 1.4px;
-  width: 36.8px;
-  height: 23.2px;
-  border-radius: 11.6px;
+  left: 2px;
+  top: 2px;
+  width: 37px;
+  height: 24px;
+  border-radius: 12px;
 }
-/* The thumb's shadow and, as its white face clears (--lift, from the controller), the soft volume
-   inside it, over its glass. The wrapper is excluded from the scene, so none of this is read. */
+/* The thumb's shadow: a soft one around the white thumb at rest, and, as it clears into glass
+   (--lift, from the controller), a small darker one the lens casts just below itself. The wrapper is
+   excluded from the scene, so none of this is read. */
 .lg-switch-thumb::after,
-.lg-slider-thumb::after {
-  --lg-volume: calc(0.85 * var(--lift, 0));
+.lg-slider-thumb::after,
+.lg-segmented-thumb::after {
+  --lg-down: calc(1 - var(--lift, 0));
   content: '';
   position: absolute;
-  inset: 0;
-  border-radius: inherit;
+  /* Lifted, the glass ends just inside its box: the shadow starts there too, with no gap between. */
+  inset: calc(var(--lift, 0) * 0.5px);
+  border-radius: var(--lg-corner, inherit);
   pointer-events: none;
   box-shadow:
-    0 6px 24px var(--lg-thumb-shadow, rgb(0 0 0 / 0.2)),
-    inset 0 0 0 1.5px rgb(255 255 255 / calc(0.5 * var(--lg-volume))),
-    inset 0 2px 1px rgb(255 255 255 / calc(0.45 * var(--lg-volume))),
-    inset 2px 7px 24px rgb(0 0 0 / calc(0.09 * var(--lg-volume))),
-    inset -2px -7px 24px rgb(255 255 255 / calc(0.16 * var(--lg-volume)));
+    0 0.5px 2px rgb(0 0 0 / calc(0.14 * var(--lg-down))),
+    0 3px 9px rgb(0 0 0 / calc(0.1 * var(--lg-down))),
+    0 5px 5px -1px color-mix(in srgb, var(--lg-thumb-shadow) calc(100% * var(--lift, 0)), transparent);
 }
 /* The opaque thumb, which clears into a lens as it lifts. --lift (0..1) comes from the controller. */
 .lg-thumb-surface {
@@ -111,14 +114,23 @@
   background: var(--lg-thumb, #fff);
   pointer-events: none;
 }
+/* Once the glass draws the thumb, white too, the CSS one goes: around the lifted lens it showed as a
+   pale edge, and past the corners of a selection stretched more across than down. */
+.lg-thumb-surface[data-glass='live'][data-glass-settled],
+[data-lifted] > .lg-thumb-surface[data-glass='live'] {
+  background: none;
+}
 
-/* ---- Slider: 40 px tall, a 6 px groove with an accent fill, and a 36 × 24 thumb ---- */
+/* ---- Slider: 40 px tall, a 6 px groove with an accent fill, and a 37 × 24 thumb ---- */
 .lg-slider {
   position: relative;
   display: inline-block;
   width: 200px;
   height: 40px;
   vertical-align: middle;
+  cursor: pointer;
+  touch-action: pan-y;
+  -webkit-tap-highlight-color: transparent;
 }
 .lg-slider-track,
 .lg-slider-fill {
@@ -140,7 +152,7 @@
 .lg-slider-thumb {
   left: 0;
   top: 8px;
-  width: 36px;
+  width: 37px;
   height: 24px;
   border-radius: 12px;
 }
@@ -160,11 +172,11 @@
 }
 .lg-slider input::-webkit-slider-thumb {
   appearance: none;
-  width: 36px;
+  width: 37px;
   height: 40px;
 }
 .lg-slider input::-moz-range-thumb {
-  width: 36px;
+  width: 37px;
   height: 40px;
   border: 0;
 }
@@ -197,6 +209,20 @@
 [data-glass-interactive][data-pressed]::after {
   opacity: 1;
   transition: opacity 0.08s ease-out;
+}
+
+/* ---- Field glass that isn't live yet (or can't be): an outline in place of the glass's own ---- */
+:where(
+    .lg-button:not([data-variant='filled'], [data-destructive]),
+    .lg-segmented,
+    .lg-stepper,
+    .lg-input
+  )[data-glass]:not([data-glass='live']) {
+  box-shadow:
+    0 0 0 0.5px var(--lg-field-outline),
+    1.5px 0 0 -0.5px var(--lg-field-shade),
+    -1.5px 0 0 -0.5px var(--lg-field-shade),
+    var(--lg-field-shadow);
 }
 
 /* ---- Button: field glass (or filled) capsules, 40 / 32 / 28 px tall ---- */
@@ -312,9 +338,9 @@
 }
 
 /* ---- Segmented control: a field-glass track and a sliding selection ----
-   The control itself is the track's lens, so neither glass reads the labels (which would frost
-   into a halo behind them); the selection's lens, inside it, stays under the labels even lifted,
-   as iOS's, and bends the page beneath. */
+   The control itself is the track's lens, so neither glass frosts the labels into a halo behind
+   them. The selection lies under the labels; lifted into a clear lens it's raised over them
+   (`data-lifted`), and draws them bent itself. */
 .lg-segmented {
   --lg-h: 32px;
   position: relative;
@@ -395,15 +421,8 @@
   transform-origin: center;
   will-change: transform;
 }
-.lg-segmented-thumb::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  box-shadow:
-    0 3px 8px rgb(0 0 0 / calc(0.12 * (1 - var(--lift, 0)))),
-    0 3px 1px rgb(0 0 0 / calc(0.04 * (1 - var(--lift, 0))));
+.lg-segmented-thumb[data-lifted] {
+  z-index: 3;
 }
 .lg-segment {
   position: relative;
@@ -419,8 +438,9 @@
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
-.lg-segment[aria-checked='true'] {
-  font-weight: 500;
+.lg-segmented:not([data-sliding]) .lg-segment[aria-checked='true'],
+.lg-segment[data-over] {
+  font-weight: 600;
 }
 .lg-segment:focus-visible {
   outline: 2px solid var(--lg-accent);
@@ -826,18 +846,19 @@
 .lg-menu-button > span:not(.lg-menu-glass) {
   position: relative;
 }
-.lg-menu-glass {
+.lg-menu-glass,
+.lg-panel-glass {
   position: absolute;
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
 }
 /* Glass that follows its backdrop turns the label and rows lying over it. */
-.lg-menu-glass[data-glass-scheme='light'] ~ * {
+:is(.lg-menu-glass, .lg-panel-glass)[data-glass-scheme='light'] ~ * {
   color-scheme: light;
   color: var(--lg-ink);
 }
-.lg-menu-glass[data-glass-scheme='dark'] ~ * {
+:is(.lg-menu-glass, .lg-panel-glass)[data-glass-scheme='dark'] ~ * {
   color-scheme: dark;
   color: var(--lg-ink);
 }
@@ -850,13 +871,13 @@
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
-  width: var(--lg-menu-width, 264px);
+  width: var(--lg-menu-width, 250px);
   /* No taller than the room on the side it opened on (set by anchorPopover). */
   max-height: min(59.5vh, var(--lg-popover-room, 59.5vh));
   padding: 10px;
   overflow: clip;
   border: 0;
-  border-radius: 32px;
+  border-radius: 33px;
   background: transparent;
   color: var(--lg-ink);
   box-shadow: 0 8px 48px light-dark(rgb(0 0 0 / 0.12), rgb(0 0 0 / 0.18));
@@ -929,6 +950,416 @@
 }
 @media (prefers-reduced-motion: reduce) {
   .lg-menu-button {
+    transition: none;
+  }
+}
+
+/* A second line, a checkmark, a heading and a destructive row, as in Apple's menus. */
+.lg-menu-item:has(.lg-menu-item-detail) {
+  height: auto;
+  min-height: 42px;
+  padding-block: 7px;
+}
+.lg-menu-item-label {
+  flex: 1;
+  min-width: 0;
+}
+.lg-menu-item-detail {
+  display: block;
+  font-size: 12.5px;
+  line-height: 16px;
+  opacity: 0.6;
+}
+.lg-menu-item[data-destructive] {
+  color: var(--lg-destructive-label);
+}
+.lg-menu-heading {
+  flex: none;
+  padding: 8px 18px 6px;
+  font:
+    500 12.5px/16px system-ui,
+    -apple-system,
+    sans-serif;
+  opacity: 0.55;
+}
+.lg-menu-check {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-inline: -4px -2px;
+  visibility: hidden;
+}
+:is([aria-selected='true'], [aria-checked='true']) > .lg-menu-check {
+  visibility: visible;
+}
+
+/* ---- Select (bindSelect): a field button, and the menu's panel ---- */
+.lg-select {
+  position: relative;
+  display: inline-block;
+}
+.lg-select-face {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.lg-select-value {
+  flex: 1;
+  overflow: hidden;
+  text-align: start;
+  text-overflow: ellipsis;
+}
+.lg-select-value[data-placeholder] {
+  opacity: 0.5;
+}
+.lg-select-chevrons {
+  flex: none;
+  width: 10px;
+  height: 14px;
+  opacity: 0.75;
+}
+
+/* ---- Panels: dialogs, sheets, action sheets and popovers ---- */
+.lg-panel {
+  --lg-ink: light-dark(rgb(0 0 0 / 0.96), rgb(255 255 255 / 0.96));
+  position: relative;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  outline: 0;
+  border-radius: var(--lg-panel-radius, 34px);
+  background: transparent;
+  color: var(--lg-ink);
+  box-shadow: 0 10px 50px light-dark(rgb(0 0 0 / 0.16), rgb(0 0 0 / 0.3));
+  font:
+    400 15px/20px system-ui,
+    -apple-system,
+    sans-serif;
+}
+.lg-panel[hidden] {
+  display: none;
+}
+.lg-panel[popover] {
+  position: absolute;
+  inset: auto;
+  max-height: var(--lg-popover-room, none);
+}
+.lg-panel-content {
+  position: relative;
+}
+.lg-panel-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.lg-panel-message {
+  margin: 0;
+  opacity: 0.6;
+}
+/* A capsule action: Apple's alert and action sheet buttons, a shade of the glass they lie on. */
+.lg-action {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 48px;
+  margin: 0;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 24px;
+  background: light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.13));
+  color: inherit;
+  font:
+    500 17px/22px system-ui,
+    -apple-system,
+    sans-serif;
+  text-decoration: none;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background 0.25s,
+    scale 0.35s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+.lg-action:active {
+  background: light-dark(rgb(0 0 0 / 0.2), rgb(255 255 255 / 0.24));
+  scale: 1.025;
+  transition-duration: 0.05s, 0.2s;
+}
+/* A little lighter than the fill on dark glass, where red over a colorful page is hard to read. */
+:is(.lg-action[data-role='destructive'], .lg-menu-item[data-destructive]) {
+  --lg-destructive-label: light-dark(var(--lg-destructive), color-mix(in srgb, var(--lg-destructive) 76%, white));
+}
+.lg-action[data-role='destructive'] {
+  color: var(--lg-destructive-label);
+}
+.lg-action:focus-visible {
+  outline: 2px solid var(--lg-accent);
+  outline-offset: 2px;
+}
+.lg-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* The dialog lies over the page (`bindDialog` gives it the page's height), its scrim dims it, and its
+   panel, fixed to the screen, is the glass. A dialog or backdrop fixed over the whole screen would make
+   iOS Safari cut the page off at the status bar and the toolbar. */
+.lg-dialog {
+  position: absolute;
+  inset: 0 auto auto 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border: 0;
+  outline: 0;
+  background: transparent;
+}
+.lg-dialog::backdrop {
+  display: none;
+}
+.lg-dialog-scrim {
+  position: absolute;
+  /* Above the page's top too, where the status bar is and a page pulled down shows its background. */
+  inset: -300px 0 0;
+  background: var(--lg-scrim, light-dark(rgb(0 0 0 / 0.2), rgb(0 0 0 / 0.48)));
+}
+.lg-dialog-panel {
+  position: fixed;
+  inset: 0;
+  width: min(100% - 48px, var(--lg-dialog-width, 320px));
+  height: fit-content;
+  margin: auto;
+  outline: none;
+}
+.lg-alert-text {
+  display: grid;
+  gap: 6px;
+  padding: 24px 30px 0;
+}
+.lg-alert-body {
+  padding: 14px 30px 0;
+}
+.lg-actions {
+  display: flex;
+  gap: 8px;
+  padding: 18px 16px 16px;
+}
+/* Three actions or more stack, as do ones too long to share a row. */
+.lg-actions[data-stacked] {
+  flex-direction: column;
+}
+
+/* What a sheet is held by: no height, along the bottom of the screen, and fixed there only at rest (see
+   `pin` in dialog.ts). */
+.lg-dialog-place {
+  display: contents;
+}
+.lg-dialog[data-presentation='sheet'] .lg-dialog-place {
+  display: block;
+  position: fixed;
+  inset: auto 0 0;
+  height: 0;
+}
+.lg-dialog[data-presentation='sheet'] .lg-dialog-panel {
+  --lg-panel-radius: var(--lg-sheet-radius, 38px);
+  display: flex;
+  flex-direction: column;
+  position: absolute;
+  inset: auto 0 8px;
+  width: min(100% - 16px, var(--lg-sheet-width, 640px));
+  max-height: calc(100dvh - 64px);
+}
+.lg-dialog-panel[data-detent='medium'] {
+  height: 52dvh;
+}
+.lg-dialog-panel[data-detent='large'] {
+  height: calc(100dvh - 64px);
+}
+.lg-sheet-grabber {
+  position: relative;
+  flex: none;
+  align-self: center;
+  width: 100%;
+  height: 22px;
+  cursor: grab;
+  touch-action: none;
+}
+.lg-sheet-grabber::after {
+  content: '';
+  position: absolute;
+  top: 5px;
+  left: 50%;
+  width: 58px;
+  height: 4px;
+  margin-left: -29px;
+  border-radius: 2px;
+  background: light-dark(rgb(0 0 0 / 0.3), rgb(255 255 255 / 0.35));
+}
+.lg-sheet-content {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  padding: 8px 24px 28px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: 0 0 var(--lg-panel-radius) var(--lg-panel-radius);
+}
+.lg-sheet-content > .lg-panel-title:not(:last-child) {
+  margin-bottom: 18px;
+}
+
+/* Apple's action sheet opens over the button that asked. */
+.lg-action-sheet {
+  width: var(--lg-action-sheet-width, 240px);
+  --lg-panel-radius: 35px;
+}
+.lg-action-sheet .lg-panel-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: inherit;
+  padding: 16px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.lg-action-sheet .lg-action {
+  flex: none;
+}
+.lg-action-sheet-text {
+  padding: 5px 8px 9px;
+  text-align: center;
+}
+.lg-action-sheet-text .lg-panel-title {
+  font-weight: 400;
+}
+.lg-popover {
+  width: max-content;
+  max-width: min(var(--lg-popover-width, 320px), calc(100vw - 32px));
+}
+.lg-popover .lg-panel-content {
+  padding: 18px 22px;
+}
+/* The element a trigger is given in leaves no box of its own. */
+.lg-trigger {
+  display: contents;
+}
+
+/* ---- Toolbar (bindToolbar): buttons sharing one glass capsule ---- */
+.lg-toolbar {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: fit-content;
+  height: 44px;
+  padding: 3px;
+  border-radius: 22px;
+  color: light-dark(rgb(0 0 0 / 0.9), rgb(255 255 255 / 0.95));
+}
+.lg-toolbar-button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-sizing: border-box;
+  min-width: 42px;
+  height: 38px;
+  margin: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 19px;
+  background: transparent;
+  color: inherit;
+  font:
+    500 15px/20px system-ui,
+    -apple-system,
+    sans-serif;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background 0.3s,
+    scale 0.35s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+.lg-toolbar-button > svg {
+  width: 20px;
+  height: 20px;
+}
+.lg-toolbar-button[aria-pressed='true'] {
+  color: var(--lg-accent);
+}
+@media (hover: hover) {
+  .lg-toolbar-button:hover {
+    background: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.08));
+  }
+}
+.lg-toolbar-button:active {
+  background: light-dark(rgb(0 0 0 / 0.11), rgb(255 255 255 / 0.16));
+  scale: 1.06;
+  transition-duration: 0.05s, 0.2s;
+}
+.lg-toolbar-button:disabled {
+  opacity: 0.35;
+  background: transparent;
+  cursor: default;
+}
+.lg-toolbar-button:focus-visible {
+  outline: 2px solid var(--lg-accent);
+  outline-offset: -1px;
+}
+.lg-toolbar-separator {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  margin: 0 4px;
+  background: light-dark(rgb(0 0 0 / 0.14), rgb(255 255 255 / 0.18));
+}
+
+/* ---- Page control (bindPageControl) ---- */
+.lg-pages {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: fit-content;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 13px;
+  color: light-dark(#000, #fff);
+  cursor: pointer;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: scale 0.4s cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+.lg-pages[data-pressed] {
+  scale: 1.12;
+}
+.lg-pages:focus-visible {
+  outline: 2px solid var(--lg-accent);
+  outline-offset: 3px;
+}
+.lg-page-dot {
+  width: 16px;
+  height: 26px;
+  background: radial-gradient(circle closest-side, currentcolor 3.6px, transparent 4.2px) center / 16px 16px no-repeat;
+  opacity: 0.28;
+  transition: opacity 0.2s;
+}
+.lg-page-dot[data-current] {
+  opacity: 0.9;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lg-action,
+  .lg-toolbar-button,
+  .lg-pages {
     transition: none;
   }
 }

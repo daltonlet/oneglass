@@ -93,21 +93,11 @@ export interface SpringEasing {
 }
 const easings = new Map<string, SpringEasing>();
 let linearEasing: boolean | undefined;
-/**
- * Sample a spring's path from 0 to 1 into a CSS `linear()` easing, so a Web Animation or CSS
- * transition runs the spring on the compositor instead of a script stepping it every frame.
- * Browsers without `linear()` get `fallback` over the same duration.
- */
-export function springEasing(
-  spec: SpringSpec,
-  { rest = 0.002, fallback = 'cubic-bezier(0.25, 1, 0.5, 1)' }: { rest?: number; fallback?: string } = {},
-): SpringEasing {
-  const key = `${spec.dampingRatio}/${spec.response}/${spec.clamp}/${rest}/${fallback}`;
-  const known = easings.get(key);
-  if (known) return known;
-  linearEasing ??= typeof CSS !== 'undefined' && CSS.supports('transition-timing-function', 'linear(0, 1)');
+/** A spring's path from 0 to 1, sampled 240 times a second. */
+function springPath(spec: SpringSpec, rest: number, velocity: number) {
   const spring = new Spring(0, spec, { displacement: rest, speed: rest * 10 });
   spring.to(1);
+  spring.velocity = velocity;
   const dt = 1 / 240,
     path = [0];
   let visible = 0;
@@ -116,7 +106,37 @@ export function springEasing(
     if (!visible && Math.abs(1 - spring.value) < rest * 25) visible = path.length - 1;
   }
   path.push(1);
-  const duration = ((path.length - 1) * dt) * 1000;
+  return {
+    path,
+    duration: Math.round((path.length - 1) * dt * 1000),
+    visible: Math.round((visible || path.length - 1) * dt * 1000),
+  };
+}
+/**
+ * Sample a spring's path from 0 to 1 into a CSS `linear()` easing, for a CSS transition or a Web
+ * Animation of any property. Browsers without `linear()` get `fallback` over the same duration.
+ * Safari runs animations with a `linear()` easing on the main thread: to move something, use
+ * `springTransform`, which its compositor runs.
+ */
+export function springEasing(
+  spec: SpringSpec,
+  {
+    rest = 0.002,
+    fallback = 'cubic-bezier(0.25, 1, 0.5, 1)',
+    velocity = 0,
+  }: {
+    rest?: number;
+    fallback?: string;
+    /** How fast it already moves toward the end, in whole distances a second (a flick's speed). */
+    velocity?: number;
+  } = {},
+): SpringEasing {
+  velocity = Math.round(velocity * 4) / 4;
+  const key = `${spec.dampingRatio}/${spec.response}/${spec.clamp}/${rest}/${fallback}/${velocity}`;
+  const known = easings.get(key);
+  if (known) return known;
+  linearEasing ??= typeof CSS !== 'undefined' && CSS.supports('transition-timing-function', 'linear(0, 1)');
+  const { path, duration, visible } = springPath(spec, rest, velocity);
   // About 60 evenly timed points draw the curve within a fraction of a pixel.
   const stride = Math.max(1, Math.floor(path.length / 60)),
     points: string[] = [];
@@ -124,34 +144,129 @@ export function springEasing(
   if ((path.length - 1) % stride) points.push('1');
   const result = {
     easing: linearEasing ? `linear(${points.join(', ')})` : fallback,
-    duration: Math.round(duration),
-    visible: Math.round((visible || path.length - 1) * dt * 1000),
+    duration,
+    visible,
   };
   easings.set(key, result);
   return result;
 }
 
+/** A spring between two transforms, as keyframes. */
+export interface SpringTransform {
+  /** For `element.animate`, with the default (linear) easing. */
+  keyframes: Keyframe[];
+  /** Milliseconds until the spring settles. */
+  duration: number;
+  /** Milliseconds until it first comes within 5% of the end: when it looks done. */
+  visible: number;
+}
+/** Where a transform puts and sizes an element (its rotation and skew are ignored). */
+function placeOf(transform: string) {
+  const m = new DOMMatrixReadOnly(transform === 'none' ? '' : transform);
+  return [m.e, m.f, m.a, m.d];
+}
+/**
+ * A spring from one transform to another (moves and scales, such as `translateY(40px)`,
+ * `scale(0.5)`, `none`, or a computed `matrix()`) for a Web Animation:
+ *
+ *     const { keyframes, duration } = springTransform(spring, 'scale(0.2)', 'none');
+ *     element.animate(keyframes, duration);
+ *
+ * The spring is written out as keyframes, one per 60th of a second, with straight lines between
+ * them. The compositor runs those in every browser, at the display's full rate and whatever the page
+ * is doing. (Safari doesn't run a `linear()` easing there: with it, menus and sheets moved at the
+ * page's 60 frames a second and waited for its long tasks.)
+ */
+export function springTransform(
+  spec: SpringSpec,
+  from: string,
+  to: string,
+  {
+    velocity = 0,
+  }: {
+    /** How fast it already moves toward the end, in whole distances a second (a flick's speed). */
+    velocity?: number;
+  } = {},
+): SpringTransform {
+  const { path, duration, visible } = springPath(spec, 0.002, velocity);
+  const a = placeOf(from),
+    b = placeOf(to),
+    last = path.length - 1,
+    keyframes: Keyframe[] = [];
+  for (let i = 0; ; i = Math.min(last, i + 4)) {
+    const [x, y, sx, sy] = a.map((v, n) => v + (b[n] - v) * path[i]);
+    keyframes.push({
+      offset: i / last,
+      transform: `translate(${x.toFixed(2)}px, ${y.toFixed(2)}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`,
+    });
+    if (i === last) return { keyframes, duration, visible };
+  }
+}
+
+/*
+ * One animation frame for everything OneGlass moves: controls step first, then the glass draws,
+ * once the DOM's observers have heard of the moves. With a callback each, whichever had asked first
+ * ran first, and in most frames that was the glass: a dragged thumb's lens showed the page from
+ * where the thumb had been a frame before, up to 15 px away.
+ */
+type FrameCallback = (now: number) => void;
+const moving = new Set<FrameCallback>(),
+  drawing = new Set<FrameCallback>();
+let requested = 0;
+function runAll(callbacks: Set<FrameCallback>, now: number) {
+  const due = [...callbacks];
+  callbacks.clear();
+  for (const callback of due)
+    try {
+      callback(now);
+    } catch (error) {
+      // One control's failure mustn't stop the others, nor go unseen.
+      setTimeout(() => {
+        throw error;
+      });
+    }
+}
+function requestFrame() {
+  requested ||= requestAnimationFrame((now) => {
+    requested = 0;
+    runAll(moving, now);
+    // A microtask, so mutation observers, queued by the moves above, run before it.
+    queueMicrotask(() => runAll(drawing, now));
+  });
+}
+/** Run `draw` in the next frame, or in this one if it's still moving things: after every `animator`. */
+export function afterMotion(draw: FrameCallback) {
+  drawing.add(draw);
+  requestFrame();
+}
+
 /** Drive a step function from animation frames while it reports activity. */
 export function animator(step: (dt: number, now: number) => boolean) {
-  let frame = 0,
+  let running = false,
     last = 0;
   const tick = (now: number) => {
     const dt = Math.min(Math.max((now - last) / 1000, 1 / 240), 1 / 30);
     last = now;
-    frame = step(dt, now) ? requestAnimationFrame(tick) : 0;
+    running = step(dt, now);
+    if (running) {
+      moving.add(tick);
+      requestFrame();
+    }
   };
   return {
     wake() {
-      if (frame) return;
+      if (running) return;
+      running = true;
       last = performance.now();
-      frame = requestAnimationFrame(tick);
+      moving.add(tick);
+      requestFrame();
     },
     get running() {
-      return frame !== 0;
+      return running;
     },
     dispose() {
-      cancelAnimationFrame(frame);
-      frame = 0;
+      moving.delete(tick);
+      running = false;
     },
   };
 }
@@ -171,6 +286,11 @@ export interface LiftSpec {
    * so the thumb answers in the first frame rather than easing off the mark.
    */
   kick?: { rise: number; fall: number };
+  /**
+   * The spring the glass clouds over on as the thumb comes down, apart from its size: it stays
+   * clear while the thumb lands, then turns opaque. Left unset, clearing follows the size.
+   */
+  fade?: SpringSpec;
 }
 /** Rida's tab-bar lift: rise ζ1 r0.25, fall ζ1 r0.2 (clamped). */
 export const tabLift: LiftSpec = {
@@ -188,8 +308,8 @@ export const switchLift: LiftSpec = {
 };
 
 /**
- * The lift of a control's thumb, with the numbers UiUi found in iOS's lens view (by way of
- * Moerat's Liquid Glass): a springy rise with a push at the start, held for at least 220 ms so a
+ * The lift of a switch's or slider's thumb, with the numbers UiUi found in iOS's lens view (by way
+ * of Moerat's Liquid Glass): a springy rise with a push at the start, held for at least 220 ms so a
  * tap still shows the lens, and a slow fall that dips just below rest as it lands.
  */
 export const controlLift: LiftSpec = {
@@ -198,36 +318,54 @@ export const controlLift: LiftSpec = {
   peakAt: 0,
   dwell: 220,
   kick: { rise: 0.032, fall: 0.016 },
+  fade: { dampingRatio: 1, response: 0.4 },
+};
+/** The lift of a larger lens (a segmented control's selection), from the same source: no bounce. */
+export const selectionLift: LiftSpec = {
+  rise: { dampingRatio: 1, response: 0.25 },
+  fall: { dampingRatio: 1, response: 0.25 },
+  peakAt: 0,
+  dwell: 220,
+  fade: { dampingRatio: 1, response: 0.4 },
 };
 
 /** Press-and-hold lift: resting, rising, peaked, waiting for the peak, falling. */
 export function liftMachine(spec: LiftSpec) {
-  const spring = new Spring(0, spec.rise);
+  const spring = new Spring(0, spec.rise),
+    glass = spec.fade && new Spring(0, spec.rise);
   let phase: 'resting' | 'rising' | 'peaked' | 'waiting' | 'falling' = 'resting',
     pressedAt = 0;
-  const push = (to: number, { response }: SpringSpec, seconds = 0) => {
-    spring.velocity += (to - spring.target) * ((2 * Math.PI) / response) ** 2 * seconds;
+  const push = (to: number, { response }: SpringSpec, seconds = 0, on = spring) => {
+    on.velocity += (to - on.target) * ((2 * Math.PI) / response) ** 2 * seconds;
   };
   const fall = () => {
     phase = 'falling';
     push(0, spec.fall, spec.kick?.fall);
     spring.to(0, spec.fall);
+    glass?.to(0, spec.fade);
   };
   return {
     get value() {
       return spring.value;
     },
+    /** How clear the glass is, 0 to 1, where `value` (its size) may overshoot. */
+    get clear() {
+      return Math.max(0, Math.min(1, (glass ?? spring).value));
+    },
     get phase() {
       return phase;
     },
     get active() {
-      return phase === 'rising' || phase === 'waiting' || spring.active;
+      return phase === 'rising' || phase === 'waiting' || spring.active || !!glass?.active;
     },
     press() {
       pressedAt = performance.now();
       phase = 'rising';
       push(1, spec.rise, spec.kick?.rise);
       spring.to(1, spec.rise);
+      if (!glass) return;
+      push(1, spec.rise, spec.kick?.rise, glass);
+      glass.to(1, spec.rise);
     },
     release() {
       if (phase === 'resting' || phase === 'falling') return;
@@ -237,10 +375,12 @@ export function liftMachine(spec: LiftSpec) {
     },
     snap(value: number) {
       spring.snap(value);
+      glass?.snap(value);
       phase = value > 0 ? 'peaked' : 'resting';
     },
     step(dt: number) {
       spring.step(dt);
+      glass?.step(dt);
       const peaked = spring.value >= spec.peakAt;
       if (phase === 'rising' && peaked) phase = 'peaked';
       else if (phase === 'waiting' && peaked && performance.now() - pressedAt >= spec.dwell) fall();
@@ -321,6 +461,85 @@ export function deform(spec: DeformSpec = lensDeform) {
     },
   };
 }
+
+/**
+ * How a moving lens flexes, after UiUi's reading of iOS's (by way of Moerat's Liquid Glass): it
+ * answers acceleration rather than speed. Picking up speed stretches it along the motion, slowing
+ * down squashes it, and it drifts a little behind and ahead of its place as it does, all on a loose
+ * spring, so a flick that stops short wobbles to rest. Larger lenses flex further and settle
+ * sooner. Call `step` once a frame with where the lens is and how large.
+ */
+export function lensFlex() {
+  const across = new Spring(1, { dampingRatio: 0.56, response: 0.444 }),
+    down = new Spring(1, across.spec),
+    drift = new Spring(0, across.spec, { displacement: 1e-2, speed: 1e-1 });
+  let at = NaN,
+    speed = 0,
+    gain = 0;
+  const soft = (x: number, lo: number, hi: number) => {
+    const edge = Math.max(lo, Math.min(hi, x)),
+      tail = (hi - lo) / 3;
+    return tail > 0 ? edge + tail * Math.tanh((0.55 * (x - edge)) / tail) : edge;
+  };
+  return {
+    /** Forget the motion so far: the next position is a start, not a jump. */
+    reset() {
+      at = NaN;
+      speed = gain = 0;
+      across.snap(1);
+      down.snap(1);
+      drift.snap(0);
+    },
+    get x() {
+      return across.value;
+    },
+    get y() {
+      return down.value;
+    },
+    /** How far the lens is from its place along the motion, in px. */
+    get offset() {
+      return drift.value;
+    },
+    get active() {
+      return across.active || down.active || drift.active;
+    },
+    step(dt: number, x: number, width: number, height: number) {
+      const drawn = x + drift.value;
+      if (Number.isNaN(at)) at = drawn;
+      // Smoothed as at 120 samples a second, whatever the frame rate.
+      const share = 1 - 0.7 ** (dt * 120),
+        next = at + share * (drawn - at),
+        before = Math.abs(speed);
+      speed += share * ((next - at) / dt - speed);
+      gain += share * ((Math.abs(speed) - before) / dt - gain);
+      at = next;
+      if (Math.abs(speed) < 0.5 && Math.abs(gain) < 5) speed = gain = 0;
+      const size = Math.max(0, Math.min(1, (Math.min(width, height) - 37) / 33)),
+        room = 10 + 90 * size,
+        low = 0.9 - 0.15 * size,
+        high = 1.1 + 0.05 * size,
+        push = gain / (2000 + 500 * size);
+      const widest = Math.min(high, 1 + room / width),
+        flattest = Math.max(low, 1 - room / height);
+      const sx = soft(1 + push * (widest - 1), Math.max(low, 1 - room / width), widest),
+        sy = soft(1 + push * (flattest - 1), flattest, Math.min(high, 1 + room / height));
+      const spec = { dampingRatio: 0.56 + 0.34 * size, response: 0.444 + 0.056 * size };
+      across.to(sx, spec);
+      down.to(sy, spec);
+      drift.to((((1 - sx) * width) / 2) * (speed < 0 ? -1 : 1), spec);
+      // Every spring steps, whatever the others did.
+      const moving = [across, down, drift].map((spring) => spring.step(dt));
+      return moving.includes(true) || speed !== 0 || gain !== 0;
+    },
+  };
+}
+
+/**
+ * Glass buttons a menu or action sheet has opened over (`anchorPopover`'s `cover`). They melt into the
+ * panel and grow back out of it, so the panel doesn't show them under itself, and their motion
+ * repaints nothing.
+ */
+export const covered = new Set<Element>();
 
 /**
  * Rubber band: past an edge, travel `d` maps to a displacement that approaches `limit`.

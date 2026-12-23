@@ -6,9 +6,9 @@
 It checks:
 - materials: a lens with no material is `regular` (σ16 frost), `variant` names Apple's glasses,
   a color `tint` takes the preset's own strength, and `regular`/`clear` size their rim to the glass;
-- the switch: 62.1 x 26 with a 36.8 x 23.2 thumb 1.4 px in, growing to about 51 x 32 while held;
+- the switch: 63 x 28 with a 37 x 24 thumb 2 px in, growing to about 58 x 38 while held;
   a drag past half its travel flips it, a shorter one doesn't; Space toggles it;
-- the slider: 40 px tall, a 36 x 24 thumb growing to 60 x 40 while held;
+- the slider: 40 px tall, a 37 x 24 thumb growing to about 57 x 37 while held;
 - the segmented control: click, arrow keys, a drag of the selection onto another segment, and its
   form field;
 - the stepper's limits (its buttons disable at min and max), checkbox and radio keyboards, and the
@@ -60,6 +60,11 @@ def materials(page, name):
       const blur = id => getComputedStyle(document.getElementById(id)).getPropertyValue('--glass-blur');
       return {
         bare: m.resolveMaterial({}, {dark: false}),
+        large: m.resolveMaterial({}, {dark: false, size: {width: 300, height: 200}}),
+        middle: m.resolveMaterial({}, {dark: false, size: {width: 300, height: 100}}),
+        largeOwn: m.resolveMaterial({blur: 3}, {dark: false, size: {width: 300, height: 200}}),
+        layered: m.resolveMaterial({variant: 'regular', blur: 20, clarity: 0.2}, {dark: true, size}),
+        blurred: m.resolveMaterial({variant: 'regular', blur: 20}, {dark: true, size}),
         tinted: m.resolveMaterial({variant: 'regular', tint: 'rgb(0 136 255)'}, {dark: false}),
         clearDark: m.resolveMaterial({variant: 'clear'}, {dark: true, size}),
         pressed: m.resolveMaterial({variant: 'regular', pressed: true}, {dark: false}),
@@ -67,14 +72,24 @@ def materials(page, name):
         blurs: [blur('regular'), blur('clear'), blur('field')],
       };
     }""")
-    assert out['bare']['blur'] == 16 and out['bare']['tint'] == 0.6, f'{name}: bare material isn\'t regular {out["bare"]}'
-    assert out['tinted']['tint'] == 0.86 and out['tinted']['tintRGB'][2] > 0.99, f'{name}: color tint {out["tinted"]}'
-    near(out['clearDark']['bevel'], 0.3 * 79, 0.01, f'{name}: clear bevel sized to the glass')
-    near(out['clearDark']['refraction'], -2 * 0.3 * 79, 0.01, f'{name}: clear refraction sized to the glass')
-    assert out['clearDark']['tint'] == 0.12, f'{name}: clear dark veil {out["clearDark"]["tint"]}'
-    assert out['pressed']['tint'] == 0.85, f'{name}: pressed regular {out["pressed"]["tint"]}'
+    bare, large, dark = out['bare'], out['large'], out['clearDark']
+    assert (bare['blur'], bare['lift'], bare['tint']) == (14.3, 0.518, 0), f'{name}: bare material isn\'t regular {bare}'
+    assert bare['dome'] == 1 and bare['clarity'] == 0.32 and bare['dispersion'] == 0, f'{name}: regular rim {bare}'
+    # Regular glass becomes frostier as it grows; what the material sets itself stays.
+    # A blur of your own is the blur of everything: Apple's sharp layer would leave text legible over it.
+    assert out['blurred']['blur'] == 20 and out['blurred']['clarity'] == 0, f"{name}: its own blur {out['blurred']}"
+    assert out['layered']['clarity'] == 0.2, f"{name}: a sharp layer asked for {out['layered']}"
+    assert large['blur'] == 18.5 and large['clarityBlur'] == 5 and large['gain'] == 0.59, f'{name}: large regular {large}'
+    assert out['largeOwn']['blur'] == 3, f'{name}: a set blur should win over the large glass\'s'
+    near(out['middle']['blur'], 16.4, 0.01, f'{name}: regular halfway between small and large')
+    assert (large['bevel'], large['refraction']) == (20, -60), f'{name}: the rim stops growing {large}'
+    assert out['tinted']['tint'] == 1 and out['tinted']['tintRGB'][2] > 0.99, f'{name}: color tint {out["tinted"]}'
+    assert out['tinted']['tintShade'] == 0.4, f'{name}: a color tint keeps the backdrop\'s light'
+    near(dark['bevel'], 20, 0.01, f'{name}: clear bevel sized to the glass')
+    near(dark['refraction'], -0.6 * 79, 0.01, f'{name}: clear refraction sized to the glass')
+    assert out['pressed']['tint'] == 0.4, f'{name}: pressed regular {out["pressed"]["tint"]}'
     assert out['own']['bevel'] == 5, f'{name}: a set bevel should win over the sized rim'
-    assert out['blurs'] == ['16px', '0.5px', '3px'], f'{name}: written blurs {out["blurs"]}'
+    assert out['blurs'] == ['16.98px', '1.3px', '14.3px'], f'{name}: written blurs {out["blurs"]}'
     print(f'  {name}: materials ok')
 
 
@@ -83,20 +98,20 @@ def switch(page, name):
     track = page.evaluate(BOX, '#switch-on')
     thumb = page.evaluate(BOX, '#switch .lg-switch-thumb')
     base = page.evaluate(BOX, '#switch')
-    near(track['w'], 62.1, 0.1, f'{name}: switch width')
-    near(track['h'], 26, 0.1, f'{name}: switch height')
-    near(thumb['w'], 36.8, 0.1, f'{name}: thumb width')
-    near(thumb['h'], 23.2, 0.1, f'{name}: thumb height')
-    near(thumb['x'] - base['x'], 1.4, 0.1, f'{name}: thumb inset')
-    # Held: it grows evenly to about 51 x 32.
+    near(track['w'], 63, 0.1, f'{name}: switch width')
+    near(track['h'], 28, 0.1, f'{name}: switch height')
+    near(thumb['w'], 37, 0.1, f'{name}: thumb width')
+    near(thumb['h'], 24, 0.1, f'{name}: thumb height')
+    near(thumb['x'] - base['x'], 2, 0.1, f'{name}: thumb inset')
+    # Held: it grows evenly to about 58 x 38.
     x, y = center(page, '#switch .lg-switch-thumb')
     page.mouse.move(x, y)
     page.mouse.down()
     page.wait_for_timeout(450)
     held = page.evaluate(BOX, '#switch .lg-switch-thumb')
-    near(held['w'], 51.0, 0.8, f'{name}: held thumb width')
-    near(held['h'], 32.1, 0.8, f'{name}: held thumb height')
-    # 8 px is short of half the 22.5 px travel: it stays off.
+    near(held['w'], 58, 0.8, f'{name}: held thumb width')
+    near(held['h'], 38.3, 0.8, f'{name}: held thumb height')
+    # 8 px is short of half the 22 px travel: it stays off.
     page.mouse.move(x + 8, y, steps=4)
     page.mouse.up()
     page.wait_for_timeout(500)
@@ -120,15 +135,15 @@ def slider(page, name):
     root = page.evaluate(BOX, '#slider-root')
     thumb = page.evaluate(BOX, '#slider-root .lg-slider-thumb')
     near(root['h'], 40, 0.1, f'{name}: slider height')
-    near(thumb['w'], 36, 0.1, f'{name}: slider thumb width')
+    near(thumb['w'], 37, 0.1, f'{name}: slider thumb width')
     near(thumb['h'], 24, 0.1, f'{name}: slider thumb height')
     x, y = center(page, '#slider-root .lg-slider-thumb')
     page.mouse.move(x, y)
     page.mouse.down()
     page.wait_for_timeout(450)
     held = page.evaluate(BOX, '#slider-root .lg-slider-thumb')
-    near(held['w'], 60, 1, f'{name}: held slider thumb width')
-    near(held['h'], 40, 1, f'{name}: held slider thumb height')
+    near(held['w'], 57.4, 1, f'{name}: held slider thumb width')
+    near(held['h'], 37.2, 1, f'{name}: held slider thumb height')
     page.mouse.up()
     print(f'  {name}: slider ok')
 
