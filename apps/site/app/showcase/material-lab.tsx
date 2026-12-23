@@ -1,6 +1,14 @@
 'use client';
 import { memo, useCallback, useDeferredValue, useMemo, useState } from 'react';
-import { parameters, presetGroups, presets, type GlassMaterial, type ParameterSpec, type PresetName } from 'oneglass';
+import {
+  parameters,
+  presetGroups,
+  presets,
+  resolveMaterial,
+  type GlassMaterial,
+  type ParameterSpec,
+  type PresetName,
+} from 'oneglass';
 import { Glass, GlassSlider } from 'oneglass/react';
 import { Art, type ArtKind } from './art';
 import { Code } from './code';
@@ -75,8 +83,9 @@ export function MaterialLab({ preset, onPreset }: { preset: PresetName; onPreset
   const [overrides, setOverrides] = useState<GlassMaterial>({});
   const [inspection, setInspection] = useState(false);
   const material = useMemo(() => ({ ...shapes[shape].material, ...overrides }), [shape, overrides]);
-  const shown = useMemo<GlassMaterial>(() => ({ ...presets[preset].material, ...material }), [preset, material]);
-  const value = (p: ParameterSpec) => (shown[p.key] as number | undefined) ?? p.default;
+  // What the glass makes of it: a blur of your own, for one, leaves out Apple's sharp second layer.
+  const shown = useMemo(() => resolveMaterial({ preset, ...material }, { dark: false }), [preset, material]);
+  const value = (p: ParameterSpec) => shown[p.key] as number;
   const { width, height } = shapes[shape];
   const sampled = useDeferredValue(material);
   const change = useCallback(

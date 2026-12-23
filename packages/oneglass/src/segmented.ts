@@ -1,4 +1,4 @@
-import { darkHeld, glassThumb, thumbRest, type ThumbOptions } from './controls';
+import { darkHeld, glassThumb, holdSideways, thumbRest, type ThumbOptions } from './controls';
 import type { GlassMaterial } from './material';
 import {
   animator,
@@ -197,6 +197,7 @@ export function bindSegmented(
     on,
   );
   root.addEventListener('pointerleave', () => hover(-1), on);
+  holdSideways(root, events.signal);
   root.addEventListener(
     'pointerdown',
     (e) => {

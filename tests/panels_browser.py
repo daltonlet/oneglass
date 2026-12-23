@@ -8,7 +8,7 @@ For each panel: its glass is live within a few frames of opening, moves with it 
 no full invalidation and a handful of sheets. Nothing in it makes iOS Safari cut the page off at its
 toolbars (a backdrop, or something fixed crossing the bottom edge). Then the rules of each: focus goes in and comes back,
 Escape, a press outside, the page behind stays put, a sheet follows a drag and leaves on a flick or
-past halfway, the action sheet opens over its button, and the select keeps its form field, its
+past halfway but not when a slider in it is dragged, the action sheet opens over its button, and the select keeps its form field, its
 checkmark and its keys in step. `--react` runs the showcase's own panels.
 """
 import argparse
@@ -18,7 +18,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--react')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
-parser.add_argument('--only', nargs='+', help='opening edges alert sheet anchored select bars inside')
+parser.add_argument('--only', nargs='+', help='opening edges alert sheet anchored select bars inside touch')
 parser.add_argument('--verbose', action='store_true')
 args = parser.parse_args()
 
@@ -346,6 +346,60 @@ def bars(page, name):
     print(f'  {name}: toolbar and page control ok')
 
 
+def touch(browser, name):
+    """By touch, a sheet leaves what is dragged itself alone, and anything moving sideways."""
+    context = browser.new_context(viewport={'width': 440, 'height': 900}, device_scale_factor=2, has_touch=True, is_mobile=True)
+    page = context.new_page()
+    page.goto(args.url.rstrip('/') + '/playground/panels.html?scheme=light&long')
+    page.wait_for_function("window.__panels && document.querySelector('#ask').dataset.glass === 'live'", timeout=8000)
+    fingers = context.new_cdp_session(page)
+    send = lambda type, *at: fingers.send('Input.dispatchTouchEvent', {'type': type, 'touchPoints': [{'x': x, 'y': y} for x, y in at]})
+    page.evaluate('__panels.sheet.set(true)')
+    page.wait_for_timeout(900)
+    top = lambda: page.evaluate(BOX, HOSTS['sheet'])['y']
+    level = lambda: float(page.evaluate("document.querySelector('#level input').value"))
+    # What the browser is left to do with a touch, and whether the sheet left the bottom edge to move.
+    page.evaluate("""() => {
+      window.__moves = [];
+      addEventListener('touchmove', (e) => __moves.push(e.defaultPrevented));
+      const place = document.querySelector('#sheet .lg-dialog-place');
+      window.__loose = false;
+      new MutationObserver(() => (window.__loose ||= place.style.position === 'absolute')).observe(place, { attributes: true });
+    }""")
+
+    def drag(selector, dx, dy, steps=15):
+        box, rest, most = page.evaluate(BOX, selector), top(), 0
+        page.evaluate('() => { __moves = []; __loose = false; }')
+        x, y = box['x'] + box['w'] / 2, box['y'] + box['h'] / 2
+        send('touchStart', (x, y))
+        for i in range(1, steps + 1):
+            send('touchMove', (x + dx * i, y + dy * i))
+            page.wait_for_timeout(16)
+            most = max(most, top() - rest)
+        send('touchEnd')
+        page.wait_for_timeout(600)
+        return most
+
+    before = level()
+    moved = drag('#level .lg-slider-thumb', 5, 2)
+    assert moved < 0.5, f'{name}: a slider dragged its sheet by {moved:.1f}'
+    assert level() > before + 20, f'{name}: the slider in a sheet went from {before} to {level()}'
+    # Safari takes a touch back once it drifts down, unless the control holds on to it.
+    held = page.evaluate('__moves')
+    assert held and all(held[1:]), f'{name}: a slider let go of a sideways drag {held}'
+    moved = drag('#level .lg-slider-thumb', 0, 5)
+    assert moved < 0.5, f'{name}: pulling down on a slider dragged its sheet by {moved:.1f}'
+    moved = drag('#sheet p', 6, 2)
+    assert moved < 0.5, f'{name}: a sideways swipe dragged the sheet by {moved:.1f}'
+    moved = drag('#sheet p', 1, 6, 11)
+    assert moved > 30, f'{name}: pulling down on its text should drag the sheet, not {moved:.1f}'
+    # The slider still has focus, but nothing is being typed.
+    assert page.evaluate('__loose'), f'{name}: a sheet dragged after its slider stayed fixed'
+    assert page.evaluate('__panels.sheet.open'), f'{name}: a short pull springs back'
+    context.close()
+    print(f'  {name}: a slider in a sheet moves without it')
+
+
 def react(browser, name):
     page = browser.new_page(viewport={'width': 440, 'height': 796})
     errors = []
@@ -398,6 +452,9 @@ with sync_playwright() as playwright:
         page.close()
         if not args.only or 'inside' in args.only:
             inside(browser, name)
+        # Only Chromium takes touches from a test.
+        if name == 'chromium' and (not args.only or 'touch' in args.only):
+            touch(browser, name)
         if args.react:
             react(browser, name)
         browser.close()

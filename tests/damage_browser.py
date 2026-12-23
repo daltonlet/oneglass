@@ -14,6 +14,9 @@ and sets it back, and sets `type` again, on every render (on the showcase that f
 the scene about ten times per scroll through it); a class or text set to what it was is the same.
 A real change in the same place is still seen.
 
+A theme set around a scroller (a class or an attribute on its wrapper) reaches the glass in it, and
+moving that wrapper reads nothing.
+
 And re-reads while scrolling: the flowing glass reads the page again as lenses come into view,
 skipping subtrees whose extent (recorded by the last read of the same content) misses the area.
 After scrolling through the page, every on-screen panel must match a full repaint.
@@ -47,6 +50,19 @@ NEST = """() => { const s = document.createElement('div'); s.id = 'nest';
   document.querySelector('.bench-field').prepend(s); }"""
 SCROLL_NEST = """async (by) => { const s = document.getElementById('nest');
   for (let i = 0; i < 12; i++) { s.scrollTop += by / 12; await new Promise(r => requestAnimationFrame(r)); } }"""
+# A scroller with a scene of its own, whose colors come from a theme attribute on its wrapper.
+THEMED = """() => { const t = document.createElement('div'); t.id = 'themed'; t.dataset.theme = 'light';
+  // The page's own glass leaves it out, so what's counted is the scroller's.
+  t.dataset.glassExclude = '';
+  t.innerHTML = `<style>#themed { position: fixed; z-index: 9; inset: 100px auto auto 40px; --ground: #fff; } #themed[data-theme=dark] { --ground: #111; }
+    #themed-scroller { position: relative; width: 300px; height: 200px; overflow: auto; background: var(--ground); }
+    #themed-lens { position: absolute; left: 50px; top: 50px; width: 200px; height: 80px; border-radius: 20px; }</style>
+    <div id="themed-scroller"><div style="height:600px;background:var(--ground)"></div><div id="themed-lens"></div></div>`;
+  document.body.append(t);
+  const plain = { preset: 'magnifier', refraction: 0, tint: 0, saturation: 1 };
+  __bench.engine.createScene({ root: document.querySelector('#themed-scroller') }).attachLens(document.querySelector('#themed-lens'), plain); }"""
+SHADE = """() => { const v = document.querySelector('#themed-lens canvas'), t = document.createElement('canvas'); t.width = t.height = 1;
+  const x = t.getContext('2d'); x.drawImage(v, v.width / 2 - 4, v.height / 2 - 4, 8, 8, 0, 0, 1, 1); return x.getImageData(0, 0, 1, 1).data[1]; }"""
 
 with sync_playwright() as playwright:
     for name in args.browsers:
@@ -151,6 +167,26 @@ with sync_playwright() as playwright:
             page.wait_for_timeout(600)
             seen = page.evaluate(counts)
             assert seen[0] > start[0] or seen[1] > start[1], 'a real attribute change went unseen'
+            page.close()
+            # A scroller's glass follows a theme set on an element around the scroller.
+            page = browser.new_page(viewport={'width': 1280, 'height': 860}, device_scale_factor=2)
+            page.goto(f'{args.url}/playground/bench.html?n=4')
+            page.wait_for_function('window.__bench')
+            page.evaluate('__bench.ready()')
+            page.evaluate(THEMED)
+            page.wait_for_function("document.querySelector('#themed-lens').dataset.glass === 'live'")
+            page.wait_for_timeout(400)
+            light = page.evaluate(SHADE)
+            page.evaluate("document.querySelector('#themed').dataset.theme = 'dark'")
+            page.wait_for_timeout(700)
+            dark = page.evaluate(SHADE)
+            assert light > 220 and dark < 40, f'glass in a scroller kept the old theme: {light} then {dark}'
+            reads = lambda: sum(page.evaluate('__bench.engine.stats().invalidations').values())
+            before = reads()
+            page.evaluate("""async () => { const t = document.querySelector('#themed');
+              for (let i = 0; i < 10; i++) { t.style.transform = `translateY(${i}px)`; t.dataset.theme = 'dark'; await new Promise(r => requestAnimationFrame(r)); } }""")
+            page.wait_for_timeout(200)
+            assert reads() == before, f'moving a scroller read its content again {reads() - before} times'
             page.close()
             print(f'{name} damage passed: {len(full)} panels ({", ".join(changed)} over the counter) and the fixed bar match full repaints, also over a nested scroller; re-reads while scrolling match; no-op writes cost nothing')
         finally:

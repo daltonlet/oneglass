@@ -1405,6 +1405,22 @@ export function createGlassEngine({
       characterData: true,
       characterDataOldValue: true,
     });
+    // What the content inherits from outside the root: a theme is often a class or an attribute on
+    // <html>, or on a wrapper around a scroller, and restyles everything in it.
+    const above = new MutationObserver((records) => {
+      const same = unchanged(records);
+      const cause = records.find(
+        ({ attributeName, oldValue, target }, i) =>
+          !same.has(records[i]) &&
+          !/^(aria|data-glass|data-lg)/.test(attributeName!) &&
+          (attributeName !== 'style' || looks(oldValue) !== looks((target as Element).getAttribute('style'))) &&
+          // Glass marks itself as it's pressed and lit.
+          !(target as Element).hasAttribute('data-glass-lens'),
+      );
+      if (cause) invalidate('mutation', panel && describe(cause.target));
+    });
+    for (let el = element.parentElement; el; el = el.parentElement)
+      above.observe(el, { attributes: true, attributeOldValue: true });
     /**
      * Animated content. A transition or a CSS or Web animation changes what's under the glass
      * without a DOM mutation, so the glass kept whichever frame it last read (a hover scale stuck
@@ -2302,6 +2318,7 @@ export function createGlassEngine({
         layers.dispose();
         sceneLayers.delete(layers);
         mutations.disconnect();
+        above.disconnect();
         resize.disconnect();
         for (const lens of [...parked]) lens.dispose();
         for (const entry of lenses.values()) entry.handle.dispose();

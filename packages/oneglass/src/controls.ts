@@ -30,6 +30,40 @@ export interface ThumbOptions {
   lift?: LiftSpec;
 }
 
+/**
+ * Keep a touch that moves a control sideways, wherever it drifts, as iOS's controls do. They have
+ * `touch-action: pan-y`, so a finger that starts on one can still scroll the page; but Safari also took
+ * the touch once a drag had drifted down far enough, and dropped the thumb halfway. The first few px
+ * decide: along the control it has the touch to the end, up or down it's the browser's.
+ */
+export function holdSideways(control: HTMLElement, signal: AbortSignal) {
+  let from: { x: number; y: number } | undefined,
+    held = false;
+  control.addEventListener(
+    'touchstart',
+    (e) => {
+      const { clientX: x, clientY: y } = e.touches[0];
+      from = e.touches.length === 1 ? { x, y } : undefined;
+      held = false;
+    },
+    { signal, passive: true },
+  );
+  control.addEventListener(
+    'touchmove',
+    (e) => {
+      if (!from) return;
+      const x = Math.abs(e.touches[0].clientX - from.x),
+        y = Math.abs(e.touches[0].clientY - from.y);
+      if (!held && Math.max(x, y) >= 4) {
+        if (x > y) held = true;
+        else from = undefined;
+      }
+      if (held && e.cancelable) e.preventDefault();
+    },
+    { signal, passive: false },
+  );
+}
+
 /** An opaque white thumb, as iOS's switch at rest. */
 // prettier-ignore
 export const thumbRest: GlassMaterial = {
@@ -272,6 +306,7 @@ export function bindSwitch(
   position.snap(initial ? span : 0);
   glass.place(position.value);
   glass.refresh();
+  holdSideways(button, events.signal);
   button.addEventListener(
     'pointerdown',
     (e) => {
@@ -472,6 +507,7 @@ export function bindSlider(
     },
     on,
   );
+  holdSideways(root, events.signal);
   root.addEventListener(
     'pointerdown',
     (e) => {

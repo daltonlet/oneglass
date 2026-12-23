@@ -41,7 +41,12 @@ export function useBarGlass() {
       localStorage.setItem(KEY, JSON.stringify(next));
     } catch {}
   }, []);
-  const { preset, ...material } = glass;
+  // Only what differs from the preset: left alone, a preset sizes its own rim and keeps its own frost.
+  const { preset } = glass,
+    own = from(preset);
+  const material: GlassMaterial = {};
+  for (const key of ['blur', 'refraction', 'dispersion'] as const)
+    if (glass[key] !== own[key]) material[key] = glass[key];
   return { glass, set, preset, material };
 }
 

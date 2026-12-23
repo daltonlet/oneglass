@@ -31,6 +31,9 @@ export const alertSpring: SpringSpec = { dampingRatio: 1, response: 0.275 };
 /** Apple's sheet, timed on iOS 27.2. */
 export const sheetSpring: SpringSpec = { dampingRatio: 1, response: 0.345 };
 const ALERT_FROM = 1.2;
+/** A field with the keyboard up. */
+const TYPING =
+  ':is(textarea, [contenteditable], input:not([type=range], [type=checkbox], [type=radio], [type=button], [type=submit])):focus';
 /** A drag released faster than this (px/s) sends a sheet the way it was going. */
 const FLICK = 700;
 
@@ -38,6 +41,20 @@ const scrollable = (target: Element, within: Element) => {
   for (let el: Element | null = target; el && within.contains(el); el = el.parentElement)
     if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return el;
   return null;
+};
+
+/**
+ * Whether a touch belongs to something in a sheet that is dragged itself: a control, or anything that
+ * turns the browser's own panning off to follow the finger (`touch-action: none`, as `bindDrag` does).
+ */
+const drags = (target: Element, within: Element) => {
+  if (
+    target.closest('input,textarea,select,[role=slider],[role=switch],[role=radiogroup],.lg-slider,[data-sheet-still]')
+  )
+    return true;
+  for (let el: Element | null = target; el && el !== within; el = el.parentElement)
+    if (getComputedStyle(el).touchAction === 'none') return true;
+  return false;
 };
 
 /**
@@ -92,12 +109,12 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
    * A sheet's holder is fixed to the screen only at rest. When something fixed crosses the bottom of
    * the screen, and within a second of a touch, iOS Safari cuts the page off at its toolbar and fills
    * the strip behind it with a flat color. So while it moves, the holder lies in the page instead, at
-   * the same spot; the page can't scroll meanwhile. Not while a field in it has focus: Safari would
-   * scroll the page to the field.
+   * the same spot; the page can't scroll meanwhile. Not while something is being typed in it: Safari
+   * would scroll the page to the field. (A slider has focus once it's been dragged, but no keyboard.)
    */
   const pin = (still: boolean) => {
     if (!sheet || still === !holder.style.position) return;
-    if (!still && panel.querySelector(':is(input, textarea, select, [contenteditable]):focus')) return;
+    if (!still && panel.querySelector(TYPING)) return;
     const top = holder.getBoundingClientRect().top - dialog.getBoundingClientRect().top;
     holder.style.position = still ? '' : 'absolute';
     holder.style.inset = still ? '' : `${top}px 0 auto`;
@@ -267,7 +284,7 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
   dialog.addEventListener('wheel', still, { ...on, passive: false });
 
   // ---- Dragging a sheet ----
-  let grab: { id: number; y: number; claimed: boolean; moved: boolean } | null = null,
+  let grab: { id: number; x: number; y: number; claimed: boolean; moved: boolean } | null = null,
     track: { y: number; t: number }[] = [];
   const claim = (y: number) => {
     if (!grab) return;
@@ -298,9 +315,9 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
         if (!opened || !e.isPrimary || e.button !== 0) return;
         const handle = target.closest('.lg-sheet-grabber,[data-sheet-handle]');
         // With a mouse, only the grabber drags, so text can still be selected.
-        if (!handle && (e.pointerType !== 'touch' || target.closest('input,textarea,select,[data-sheet-still]')))
-          return;
-        grab = { id: e.pointerId, y: e.clientY, claimed: !!handle, moved: false };
+        // Something that took the press for itself keeps it, a slider's thumb above all.
+        if (!handle && (e.pointerType !== 'touch' || e.defaultPrevented || drags(target, panel))) return;
+        grab = { id: e.pointerId, x: e.clientX, y: e.clientY, claimed: !!handle, moved: false };
         track = [];
         if (handle) {
           e.preventDefault();
@@ -309,13 +326,18 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
       },
       on,
     );
-    // A touch drags the sheet once it moves down with nothing above to scroll to.
+    // A touch drags the sheet once it moves down, not sideways, with nothing above to scroll to.
     panel.addEventListener(
       'touchmove',
       (e) => {
         if (!grab) return;
-        const y = e.touches[0].clientY;
+        const { clientX: x, clientY: y } = e.touches[0];
         if (!grab.claimed) {
+          const across = Math.abs(x - grab.x),
+            along = Math.abs(y - grab.y);
+          // Too short to tell which way it's going.
+          if (Math.max(across, along) < 4) return;
+          if (across >= along) return void (grab = null);
           const inner = scrollable(e.target as Element, panel);
           if (e.touches.length > 1 || (inner && (inner.scrollTop > 0 || y < grab.y))) return void (grab = null);
           claim(y);

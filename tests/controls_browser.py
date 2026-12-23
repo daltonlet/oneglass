@@ -63,6 +63,8 @@ def materials(page, name):
         large: m.resolveMaterial({}, {dark: false, size: {width: 300, height: 200}}),
         middle: m.resolveMaterial({}, {dark: false, size: {width: 300, height: 100}}),
         largeOwn: m.resolveMaterial({blur: 3}, {dark: false, size: {width: 300, height: 200}}),
+        layered: m.resolveMaterial({variant: 'regular', blur: 20, clarity: 0.2}, {dark: true, size}),
+        blurred: m.resolveMaterial({variant: 'regular', blur: 20}, {dark: true, size}),
         tinted: m.resolveMaterial({variant: 'regular', tint: 'rgb(0 136 255)'}, {dark: false}),
         clearDark: m.resolveMaterial({variant: 'clear'}, {dark: true, size}),
         pressed: m.resolveMaterial({variant: 'regular', pressed: true}, {dark: false}),
@@ -74,6 +76,9 @@ def materials(page, name):
     assert (bare['blur'], bare['lift'], bare['tint']) == (14.3, 0.518, 0), f'{name}: bare material isn\'t regular {bare}'
     assert bare['dome'] == 1 and bare['clarity'] == 0.32 and bare['dispersion'] == 0, f'{name}: regular rim {bare}'
     # Regular glass becomes frostier as it grows; what the material sets itself stays.
+    # A blur of your own is the blur of everything: Apple's sharp layer would leave text legible over it.
+    assert out['blurred']['blur'] == 20 and out['blurred']['clarity'] == 0, f"{name}: its own blur {out['blurred']}"
+    assert out['layered']['clarity'] == 0.2, f"{name}: a sharp layer asked for {out['layered']}"
     assert large['blur'] == 18.5 and large['clarityBlur'] == 5 and large['gain'] == 0.59, f'{name}: large regular {large}'
     assert out['largeOwn']['blur'] == 3, f'{name}: a set blur should win over the large glass\'s'
     near(out['middle']['blur'], 16.4, 0.01, f'{name}: regular halfway between small and large')

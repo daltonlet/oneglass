@@ -17,7 +17,7 @@ Much of what's left at the edge is place, not look: our hairline takes 0.83 px o
 
 ## What it's made of
 
-**Two layers.** Regular glass isn't one blur. It's a wide frost (σ 14 to 18) that lies flat, with a share of the backdrop bent through the rim and laid over it (`clarity`). In a button that layer is sharp, so text behind it stays faintly legible; in a panel it has a blur of its own. Clear glass is the bent layer alone, at σ 1.3.
+**Two layers.** Regular glass isn't one blur. It's a wide frost (σ 14 to 18) that lies flat, with a share of the backdrop bent through the rim and laid over it (`clarity`). In a button that layer is sharp, so text behind it stays faintly legible; in a panel it has a blur of its own. Clear glass is the bent layer alone, at σ 1.3. A material that sets its own `blur` leaves the second layer out, unless it sets `clarity` too: asked for a blur of 20, glass with words still showing through it reads as broken.
 
 | Size | Light: share, frost σ, layer σ | Dark: share, frost σ, layer σ |
 | ---- | ------------------------------ | ----------------------------- |

@@ -128,7 +128,8 @@ export interface GlassMaterial {
   /**
    * How much of the backdrop shows sharp through the frost, as in Apple's small glass, where text
    * behind a button stays faintly legible. This clear layer carries the refraction, and the frost
-   * then lies flat beneath it.
+   * then lies flat beneath it. A material that sets its own `blur` has no such layer unless it sets
+   * this too.
    * @default 0
    * @range 0–1
    */
@@ -140,8 +141,8 @@ export interface GlassMaterial {
    */
   clarityBlur?: number;
   /**
-   * Frost, as a Gaussian blur's standard deviation in CSS px. `0` is clear glass; around `10` is
-   * iOS regular glass.
+   * Frost, as a Gaussian blur's standard deviation in CSS px. `0` is clear glass; around `14` is
+   * iOS regular glass. Set, it's the blur of everything behind the glass (see `clarity`).
    * @default 1.4
    * @range 0–40
    */
@@ -930,7 +931,11 @@ export function presetFor(material: GlassMaterial, dark: boolean): GlassPreset |
   return variant ? presets[variant] : preset;
 }
 
-/** A material's own fields, with a color given as `tint` turned into a tint at the preset's strength. */
+/**
+ * A material's own fields, with a color given as `tint` turned into a tint at the preset's strength.
+ * A `blur` of its own is the blur of everything behind the glass: Apple's sharp second layer would
+ * leave text legible over any amount of it, and is left out unless asked for (`clarity`).
+ */
 function ownFields(material: GlassMaterial, preset: GlassPreset | undefined): GlassMaterial {
   const { preset: _preset, scheme: _scheme, variant: _variant, pressed: _pressed, ...own } = material;
   if (typeof own.tint === 'string') {
@@ -938,6 +943,7 @@ function ownFields(material: GlassMaterial, preset: GlassPreset | undefined): Gl
     own.tint = preset?.tintStrength ?? 0.5;
     own.tintShade ??= preset?.tintShade;
   }
+  if (own.blur !== undefined && own.clarity === undefined && own.clarityBlur === undefined) own.clarity = 0;
   return own;
 }
 

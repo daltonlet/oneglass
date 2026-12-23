@@ -695,9 +695,9 @@ Defaults apply where neither the preset nor your material sets a value. Ranges a
 | `elevation` | 0 px | 0 – 40 | How far the glass floats above the page: toward the rim it shows what lies further out, as iOS's lifted thumbs do. |
 | `dispersion` | 0.9 px | 0 – 24 | Separation of red and blue along the rim at full refraction. |
 | **Frost** | | | |
-| `blur` | 1.4 px | 0 – 40 | Gaussian frost, as a standard deviation. |
+| `blur` | 1.4 px | 0 – 40 | Gaussian frost, as a standard deviation. Set, it blurs everything behind the glass. |
 | `frostGamma` | 2.2 | 0.5 – 3 | Gamma the frost averages in: 2.2 is linear light; lower keeps dark detail. |
-| `clarity` | 0 | 0 – 1 | Share of the backdrop that shows sharp through the frost. This layer carries the bend, and the frost lies flat beneath it. |
+| `clarity` | 0 | 0 – 1 | Share of the backdrop that shows sharp through the frost. This layer carries the bend, and the frost lies flat beneath it. `regular` has one, unless you set `blur` yourself. |
 | `clarityBlur` | 0 px | 0 – 8 | Blur of that sharp layer. |
 | **Tone** | | | |
 | `lift` | 0 | −0.5 – 1 | Tone curve on luminance, keeping chroma: L′ = lift + gain·L − curve·L². |
