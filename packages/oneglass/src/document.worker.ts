@@ -1,3 +1,4 @@
+import type { BackdropReading } from './types';
 import { documentSurface, type DirectMessage, type DirectReply } from './document-surface';
 let target: ReturnType<typeof documentSurface> | undefined;
 const reply = (data: DirectReply) => self.postMessage(data);
@@ -34,7 +35,7 @@ self.onmessage = ({ data }: MessageEvent<DirectMessage>) => {
       }
     } else if (data.kind === 'drop') target.drop(data.layer, data.keys);
     else if (data.kind === 'tone') {
-      const send = (luminance: number | undefined) => reply({ kind: 'tone', luminance });
+      const send = (reading: BackdropReading | undefined) => reply({ kind: 'tone', reading });
       try {
         target.tone(send);
       } catch {

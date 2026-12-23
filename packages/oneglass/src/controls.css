@@ -192,11 +192,11 @@
     transparent
   );
   opacity: 0;
-  transition: opacity 0.22s ease-in-out;
+  transition: opacity 0.4s ease-out;
 }
 [data-glass-interactive][data-pressed]::after {
   opacity: 1;
-  transition: none;
+  transition: opacity 0.08s ease-out;
 }
 
 /* ---- Button: field glass (or filled) capsules, 40 / 32 / 28 px tall ---- */
@@ -306,6 +306,10 @@
   opacity: 1;
   transform: none;
 }
+/* Held still while it's hidden, and as it fades: glass beside it follows whatever animates. */
+.lg-button:not([data-loading]) .lg-button-spinner .lg-spinner > i {
+  animation-play-state: paused;
+}
 
 /* ---- Segmented control: a field-glass track and a sliding selection ----
    The control itself is the track's lens, so neither glass reads the labels (which would frost
@@ -351,6 +355,34 @@
   border-radius: inherit;
   background: var(--lg-segmented-track, light-dark(rgb(118 118 128 / 0.12), transparent));
   pointer-events: none;
+}
+/* A faint pill under a hovering mouse, sliding between segments (its box is set by the control). */
+.lg-segmented::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  left: 0;
+  top: 2px;
+  width: var(--lg-hover-w, 0);
+  height: calc(var(--lg-h) - 4px);
+  translate: var(--lg-hover-x, 0) 0;
+  border-radius: calc(var(--lg-h) / 2 - 2px);
+  background: light-dark(rgb(0 0 0 / 0.05), rgb(255 255 255 / 0.08));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+.lg-segmented[data-hover]::before {
+  opacity: 1;
+  transition:
+    opacity 0.2s ease,
+    translate 0.28s cubic-bezier(0.25, 1, 0.4, 1),
+    width 0.28s cubic-bezier(0.25, 1, 0.4, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .lg-segmented[data-hover]::before {
+    transition: opacity 0.2s ease;
+  }
 }
 .lg-segmented-thumb {
   position: absolute;
@@ -799,6 +831,15 @@
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
+}
+/* Glass that follows its backdrop turns the label and rows lying over it. */
+.lg-menu-glass[data-glass-scheme='light'] ~ * {
+  color-scheme: light;
+  color: var(--lg-ink);
+}
+.lg-menu-glass[data-glass-scheme='dark'] ~ * {
+  color-scheme: dark;
+  color: var(--lg-ink);
 }
 .lg-menu-panel {
   /* Shown in the top layer by the popover API and placed by anchorPopover (inline position, left

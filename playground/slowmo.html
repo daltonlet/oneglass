@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Glass studies · Slow motion</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 16px 0 32px;
+        background: #000;
+        color: #f4f6fb;
+        font:
+          15px/1.45 ui-sans-serif,
+          system-ui,
+          sans-serif;
+        -webkit-text-size-adjust: 100%;
+      }
+      main {
+        width: 400px;
+        max-width: 100%;
+        margin: 0 auto;
+      }
+      h2 {
+        margin: 18px 8px 6px;
+        font-size: 14px;
+        font-weight: 600;
+      }
+      .strip {
+        position: relative;
+        height: 28px;
+        overflow: hidden;
+      }
+      .row {
+        position: relative;
+        height: 28px;
+        background: #000;
+      }
+      .lamp {
+        position: absolute;
+        top: 2px;
+        width: 10%;
+        height: 24px;
+        border: 1px solid #000;
+        background: #1b1d22;
+        color: transparent;
+        font:
+          700 16px/22px ui-monospace,
+          monospace;
+        text-align: center;
+      }
+      .lamp.on {
+        color: #000;
+        background: #2f8bff;
+      }
+      .lamp.on.between {
+        background: #ff9a1f;
+      }
+      /* The scroller the glass follows; the card below covers all of it the glass doesn't. */
+      #scroller {
+        position: absolute;
+        inset: 0 0 auto;
+        height: 300px;
+        overflow: hidden;
+      }
+      #ladder {
+        height: 1000px;
+      }
+      #stage {
+        position: relative;
+        height: 28px;
+      }
+      #glass {
+        position: absolute;
+        inset: 0;
+      }
+      .card {
+        position: relative;
+        z-index: 2;
+        min-height: 320px;
+        padding: 14px 8px;
+        background: #000;
+      }
+      .card p {
+        margin: 0 0 10px;
+      }
+      .key {
+        padding: 0 5px;
+        border-radius: 4px;
+        color: #000;
+        font-weight: 600;
+        white-space: nowrap;
+      }
+      .blue {
+        background: #2f8bff;
+      }
+      .orange {
+        background: #ff9a1f;
+      }
+      button {
+        padding: 9px 16px;
+        border: 0;
+        border-radius: 999px;
+        background: #2a2d35;
+        color: inherit;
+        font: inherit;
+        font-weight: 600;
+      }
+      output {
+        display: block;
+        margin: 12px 0;
+        color: #b9c0ce;
+        font:
+          13px/1.5 ui-monospace,
+          monospace;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h2>Drawn by the page</h2>
+      <div class="strip" id="page"></div>
+      <h2>Drawn by the glass</h2>
+      <div id="stage">
+        <div id="scroller"><div id="ladder"></div></div>
+        <div id="glass" aria-label="glass"></div>
+      </div>
+      <div class="card">
+        <output id="readout">Starting…</output>
+        <p>
+          <span class="key blue">Blue</span> lamps are drawn on a page frame,
+          <span class="key orange">orange</span> ones between two page frames.
+        </p>
+        <p>
+          Film it at 240 fps. With page frames at 60, a screen showing every glass position moves one lamp at a time,
+          about two video frames each. One showing 60 jumps two lamps at a time, like the page.
+        </p>
+        <button type="button" id="pacer">Hidden scroller: on</button>
+      </div>
+    </main>
+    <script type="module" src="./slowmo.ts"></script>
+  </body>
+</html>

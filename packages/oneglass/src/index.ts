@@ -18,6 +18,7 @@ import {
   type RenderJob,
   type SceneRoot,
   type SourceElement,
+  type BackdropReading,
 } from './types';
 export type { GlassMaterial, LayerState, LensStartup, SceneRoot, SourceElement } from './types';
 export type { FrameReport } from './frame-meter';
@@ -286,14 +287,27 @@ interface FlowJob {
   /** The lens moved since its last frame (dragged or animated), as opposed to new content. */
   moved: boolean;
   /**
-   * For a lens in motion: render now, on the page, so the glass is presented in the same frame
-   * as the move. Undefined when that path is off or unavailable; `render` is used then.
+   * For a lens in motion: draw now, on the page, `top` pixels down the canvas such lenses share,
+   * so the glass is presented in the same frame as the move. False when it couldn't, and
+   * undefined when that path is off or unavailable; `render` is used then.
    */
-  renderSync?(): CanvasImageSource | undefined;
+  renderSync?(top: number): boolean;
+  /** The frame's size in pixels. */
+  width: number;
+  height: number;
   render(): Promise<CanvasImageSource | undefined>;
   check(): boolean;
-  finish(frame: CanvasImageSource | undefined, current: boolean): void;
+  /** Present the frame, from `top` pixels down it when it holds several lenses. */
+  finish(frame: CanvasImageSource | undefined, current: boolean, top?: number): void;
 }
+/** The tallest canvas lenses in motion are drawn on together, in pixels; more take turns. */
+const MOVER_HEIGHT = 4096;
+/**
+ * Lenses that have never been drawn wait for the next frame past this many in one, or this long into
+ * it. (Handing a sheet to the worker costs an iPhone about a millisecond on top of painting it.)
+ */
+const FIRST_PAINTS = 4,
+  FIRST_PAINT_MS = 6;
 const equalRect = (a: Rect, b: Rect) =>
   a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 const ignored = (target: Node) =>
@@ -309,6 +323,10 @@ const ignored = (target: Node) =>
  * repainted and uploaded every resident tile of the fixed bars (about 2 GB per round trip at the
  * iPhone's layout, a hitch each time on the phone).
  */
+// A style without its scroll timeline's name, which draws nothing: `scrollKeepalive` sets one on a
+// scroller as fixed glass over it starts, and the page's own glass read the panel again for it.
+const drawn = (style: string | null | undefined) =>
+  (style ?? '').replace(/(^|;)\s*scroll-timeline(-name|-axis)?\s*:[^;]*/g, '').replace(/^[\s;]+|[\s;]+$/g, '');
 function unchanged(records: MutationRecord[]): Set<MutationRecord> {
   const before = new Map<Node, Map<string, string | null>>(),
     same = new Set<MutationRecord>();
@@ -326,7 +344,8 @@ function unchanged(records: MutationRecord[]): Set<MutationRecord> {
         record.type === 'attributes'
           ? (target as Element).getAttributeNS(record.attributeNamespace, record.attributeName!)
           : target.nodeValue;
-    if (before.get(target)!.get(record.attributeName ?? '#text') === now) same.add(record);
+    const old = before.get(target)!.get(record.attributeName ?? '#text');
+    if (old === now || (record.attributeName === 'style' && drawn(old) === drawn(now))) same.add(record);
   }
   return same;
 }
@@ -334,6 +353,8 @@ function unchanged(records: MutationRecord[]): Set<MutationRecord> {
 // When the current flowing frame started: time-based state (a rubber band's animation) is read at
 // this instant, so a lens's prepare and its later check agree on where it is.
 let frameStarted = 0;
+// Lenses drawn for the first time in this frame.
+let firstPaints = 0;
 let frame = 0,
   // True while a flowing frame's prepare or check phase runs; outside it, reads are fresh.
   phasing = false,
@@ -356,17 +377,49 @@ let animatedAt = -1,
 // fallback's own fade (background color and backdrop filter on a host going live) counted as
 // motion and rendered every lens on the page thread for 0.3 s after its first frame.
 const STILL = /^(opacity|visibility|color|background|backdrop-filter|-webkit-backdrop-filter|filter|box-shadow|text-shadow|outline|border-color|border-(top|right|bottom|left)-color|fill|stroke|caret-color|accent-color|text-decoration|--)/;
-const movesAnything = (animation: Animation, effect: KeyframeEffect) => {
+// Looked up on every frame an animation runs, and reading keyframes builds them anew each time; a
+// quarter second is soon enough to notice `setKeyframes`.
+const knownProperties = new WeakMap<KeyframeEffect, { properties: string[]; until: number }>();
+const animatedProperties = (animation: Animation, effect: KeyframeEffect) => {
+  const now = performance.now(),
+    known = knownProperties.get(effect);
+  if (known && now < known.until) return known.properties;
+  const properties = readProperties(animation, effect);
+  knownProperties.set(effect, { properties, until: now + 250 });
+  return properties;
+};
+const readProperties = (animation: Animation, effect: KeyframeEffect) => {
   const transition = (animation as Animation & { transitionProperty?: string }).transitionProperty;
-  const properties = transition
+  return transition
     ? [transition]
     : effect
         .getKeyframes()
         .flatMap((frame) => Object.keys(frame))
         .filter((key) => !['offset', 'computedOffset', 'easing', 'composite'].includes(key))
         .map((key) => key.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()));
-  return properties.some((property) => !STILL.test(property));
 };
+const movesAnything = (animation: Animation, effect: KeyframeEffect) =>
+  animatedProperties(animation, effect).some((property) => !STILL.test(property));
+// These move their own element but nothing around it.
+const OWN = /^(transform|translate|rotate|scale)$/;
+/** Whether `el` can be seen at all, as far as its and its ancestors' styles go. */
+const shows = (el: Element | null) =>
+  !el ||
+  typeof el.checkVisibility !== 'function' ||
+  // Both spellings: older browsers know only the first pair.
+  el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true, opacityProperty: true, visibilityProperty: true });
+/** Whether the running animations of `target` can change the layout around it. */
+const animatesLayout = (target: Element) =>
+  target
+    .getAnimations()
+    .some(
+      (a) =>
+        a.playState === 'running' &&
+        !(
+          a.effect instanceof KeyframeEffect &&
+          animatedProperties(a, a.effect).every((property) => STILL.test(property) || OWN.test(property))
+        ),
+    );
 const frameAnimated = (): Element[] => {
   if (phasing && animatedAt === frame) return animatedTargets;
   animatedAt = frame;
@@ -612,6 +665,7 @@ export function createGlassEngine({
     frame++;
     let started = performance.now();
     frameStarted = started;
+    firstPaints = 0;
     const jobs: FlowJob[] = [];
     phasing = true;
     try {
@@ -625,17 +679,43 @@ export function createGlassEngine({
     // Glass presented before the frame's first macrotask yield shows with the element's move.
     let synchronous = true;
     setTimeout(() => (synchronous = false));
-    const presentMoved = (job: FlowJob, frame: CanvasImageSource | undefined, current: boolean) => {
-      job.finish(frame, current);
+    const presentMoved = (job: FlowJob, frame: CanvasImageSource | undefined, current: boolean, top?: number) => {
+      job.finish(frame, current, top);
       if (job.moved && frame && current && synchronous) counters.movingOnTime++;
     };
     counters.movingFrames += jobs.filter((job) => job.moved).length;
-    // Lenses in motion first, synchronously: their glass reaches the screen with their move.
-    const waiting: FlowJob[] = [];
-    for (const job of jobs) {
-      const frame = job.renderSync?.();
-      if (frame) presentMoved(job, frame, job.check());
-      else waiting.push(job);
+    // Lenses in motion first, synchronously: their glass reaches the screen with their move. All of
+    // them are drawn on one canvas, one below the other, before any is copied to its own: a WebGL
+    // draw after a copy waits for the GPU to finish the copy, so drawing and copying in turn cost
+    // Safari 5 ms a frame for three small lenses, and this costs it 0.2. (Nothing runs in between
+    // that could move a lens, so there is nothing to check before presenting.)
+    const waiting = jobs.filter((job) => !job.renderSync);
+    let moving = jobs.filter((job) => job.renderSync);
+    while (moving.length) {
+      const page = moverRenderer();
+      if (!page) {
+        waiting.push(...moving);
+        break;
+      }
+      let width = 0,
+        height = 0,
+        count = 0;
+      const tops: number[] = [];
+      for (const job of moving) {
+        if (count && height + job.height > MOVER_HEIGHT) break;
+        tops.push(height);
+        width = Math.max(width, job.width);
+        height += job.height;
+        count++;
+      }
+      sizeMover(page.canvas, width, height);
+      const batch = moving.slice(0, count);
+      moving = moving.slice(count);
+      const drawn = batch.map((job, i) => job.renderSync!(tops[i]));
+      batch.forEach((job, i) => {
+        if (drawn[i]) presentMoved(job, page.canvas, true, tops[i]);
+        else waiting.push(job);
+      });
     }
     const settled: { job: FlowJob; frame: CanvasImageSource | undefined }[] = [];
     for (const job of waiting) {
@@ -710,6 +790,16 @@ export function createGlassEngine({
       mover = null;
     }
     return mover;
+  }
+  /** Room for a batch of lenses, in steps, so a lens that grows (a menu opening) seldom resizes it. */
+  function sizeMover(canvas: HTMLCanvasElement, width: number, height: number) {
+    const wasteful = canvas.width * canvas.height > 8 * width * height;
+    if (canvas.width >= width && canvas.height >= height && !wasteful) return;
+    const room = (now: number, need: number) => Math.max(wasteful ? 0 : now, Math.ceil(need / 64) * 64);
+    const w = room(canvas.width, width),
+      h = room(canvas.height, height);
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
   }
   /**
    * Build the page-thread renderer while the page is idle, before a lens needs it: built in the
@@ -790,9 +880,15 @@ export function createGlassEngine({
         invalidate?(): void;
         damage?(rect: Rect, reason?: string): void;
         live(source: SourceElement): void;
+        /** A scroller around the lens moved it within its scene. */
+        moved?(): void;
+        /** Whether a flowing lens on screen painted from `rect`. */
+        shows?(rect: Rect): boolean;
       }
     >();
     let version = 0,
+      // The version since which page lenses are known to be where they were measured.
+      placedSince = 0,
       dead = false;
     // This scene's fixed lenses, and its promoted layers (see `promotedLayers`).
     const sceneFixed = new Set<ReturnType<typeof fixedDocumentLens>>();
@@ -892,15 +988,27 @@ export function createGlassEngine({
      * fixed or sticky content depends on the scroll position, so it is read again when that moves.
      */
     let flowingCache: { version: number; area: Rect; list: DisplayList; x: number; y: number } | undefined;
-    function flowingList(need: Rect, world: { x: number; y: number; clip: Rect }) {
+    function flowingList(need: Rect, sheet: Rect, world: { x: number; y: number; clip: Rect }) {
       const c = flowingCache;
+      // Still good for a lens when nothing has changed under its sheet since: with a spinner turning
+      // elsewhere on the page, every lens scrolling into view otherwise read the page again.
       if (
         c &&
-        c.version === version &&
+        !affected(c.version, sheet) &&
         contains(c.area, need) &&
         !(c.list.scrollSensitive && (c.x !== world.x || c.y !== world.y))
       )
         return c.list;
+      // Only animations have changed the page since that read, some under this sheet: read what the
+      // sheet shows and keep the shared list for the rest. A button beside a spinner otherwise read
+      // three screens of page on every frame.
+      if (c && animatedOnly(c.version) && contains(c.area, sheet) && !c.list.scrollSensitive) {
+        const started = performance.now();
+        const list = readScene(root, sheet, sources, { extents: extents(flowExtents) });
+        counters.readMs += performance.now() - started;
+        counters.sceneReads++;
+        return list;
+      }
       // A screen ahead each way: lenses coming into view as the page scrolls share the read.
       const ahead = Math.max(256, world.clip.height);
       const view = {
@@ -953,6 +1061,20 @@ export function createGlassEngine({
       unread = false;
       readBottom = Math.max(readBottom, area.y + area.height);
     }
+    /**
+     * Log damage at the current version. It replaces earlier damage it covers: anyone who hasn't
+     * painted since that hasn't painted since this either. A spinner damages the same box on every
+     * frame, and one entry a frame pushed everything else out of the log within a second, so
+     * every lens took the whole page as changed.
+     */
+    function logDamage(rect: Rect) {
+      for (let i = damages.length - 1; i >= 0; i--) if (contains(rect, damages[i].rect)) damages.splice(i, 1);
+      damages.push({ version, rect });
+      if (damages.length > 128) loggedFrom = damages.shift()!.version;
+    }
+    // The last change that was more than an animation repainting where it is.
+    let changedAt = 0;
+    const animatedOnly = (since: number) => changedAt <= since && fullAt <= since && loggedFrom <= since;
     /** Whether content inside `area` may have changed since `since`. */
     function affected(since: number, area: Rect) {
       if (since >= version) return false;
@@ -970,35 +1092,136 @@ export function createGlassEngine({
       counters.invalidations[reason] = (counters.invalidations[reason] ?? 0) + 1;
       note('full', reason, detail);
       version++;
-      fullAt = version;
+      placedSince = fullAt = version;
       boxes.clear();
       for (const lens of lenses.values()) lens.invalidate?.();
       // Layout or content may have moved: promoted layers are read again.
       if (layers.size()) layers.refresh();
       wake();
     }
-    function damage(rect: Rect, reason = 'mutation', detail?: string) {
+    /** Lenses `nearScreen` holds back, for the scene's own disposal. */
+    const parked = new Set<Lens>();
+    /**
+     * A fixed lens that runs only while its host is within a screen of the viewport. Away from it, the
+     * host keeps its place as a pending lens (left out of what other glass reads, showing the
+     * fallback), and the handle keeps what it was told for the next start.
+     */
+    function nearScreen(host: HTMLElement, initial: GlassMaterial, start: (material: GlassMaterial) => Lens): Lens {
+      let material = initial,
+        running: Lens | undefined,
+        disposed = false,
+        parking = 0,
+        lastScheme: 'light' | 'dark' = 'light',
+        layered: Parameters<NonNullable<Lens['layers']>>[0] | undefined,
+        glyphs: HTMLCanvasElement | OffscreenCanvas | undefined;
+      const startup: LensStartup = { attached: performance.now() };
+      const run = () => {
+        clearTimeout(parking);
+        parking = 0;
+        if (running || disposed) return;
+        parked.delete(handle);
+        hosts.delete(host);
+        running = start(material);
+        if (glyphs) running.glyphs?.(glyphs);
+        if (layered !== undefined) running.layers?.(layered);
+      };
+      const park = () => {
+        parking = 0;
+        if (disposed) return;
+        if (running) {
+          lastScheme = running.scheme();
+          const lens = running;
+          running = undefined;
+          lens.dispose();
+        }
+        // In the same task as the disposal, so the scene around the host sees no change.
+        host.setAttribute('data-glass-lens', '');
+        host.setAttribute('data-glass', 'pending');
+        hosts.set(host, { kind: 'fixed', startup });
+        parked.add(handle);
+      };
+      const watch =
+        typeof IntersectionObserver === 'function'
+          ? new IntersectionObserver(
+              (entries) => {
+                if (entries[entries.length - 1].isIntersecting) run();
+                // Not at once: a scroll that turns back would start it again.
+                else if (running && !parking) parking = window.setTimeout(park, 3000);
+              },
+              { rootMargin: '100% 0px' },
+            )
+          : undefined;
+      const handle: Lens = {
+        update(next, options) {
+          material = { ...material, ...next };
+          running?.update(next, options);
+        },
+        set(next, options) {
+          material = next;
+          running?.set(next, options);
+        },
+        invalidate: () => running?.invalidate(),
+        scheme: () => running?.scheme() ?? lastScheme,
+        tone: () => running?.tone(),
+        layers(state) {
+          layered = state;
+          running?.layers?.(state);
+        },
+        glyphs(source) {
+          glyphs = source;
+          running?.glyphs?.(source);
+        },
+        dispose() {
+          if (disposed) return;
+          disposed = true;
+          clearTimeout(parking);
+          watch?.disconnect();
+          parked.delete(handle);
+          if (running) return running.dispose();
+          hosts.delete(host);
+          host.removeAttribute('data-glass-lens');
+          host.removeAttribute('data-glass');
+        },
+      };
+      const r = host.getBoundingClientRect(),
+        height = window.innerHeight;
+      if (!watch || (r.bottom >= -height && r.top <= height * 2)) run();
+      else park();
+      watch?.observe(host);
+      return handle;
+    }
+    /**
+     * Wake the flowing lenses for damage. An animation that moves none of them matters only to
+     * those that show it: a spinner anywhere on the page otherwise had every lens look at itself on
+     * every frame. (The rest find it in the log when they next draw.)
+     */
+    function wakeFor(rect: Rect, animation: boolean) {
+      if (!animation || [...lenses.values()].some((lens) => lens.shows?.(rect))) wake();
+    }
+    /** Content changed inside `rect`. `still`: nothing outside it can have moved, nor any lens in it. */
+    function damage(rect: Rect, reason = 'mutation', detail?: string, still = reason === 'scroll') {
       counters.damages++;
       note('region', reason, detail);
       version++;
+      if (!still) placedSince = version;
+      if (!still || reason !== 'animation') changedAt = version;
       forgetExtents(rect);
-      damages.push({ version, rect });
-      if (damages.length > 128) loggedFrom = damages.shift()!.version;
+      logDamage(rect);
       for (const lens of lenses.values()) (lens.damage ?? lens.invalidate)?.call(lens, rect, reason);
-      wake();
+      wakeFor(rect, still && reason === 'animation');
     }
     /** Damage for flowing lenses only: a promoted layer moved, which fixed glass draws by itself. */
-    function damageFlowing(rect: Rect, reason = 'layer', detail?: string) {
+    function damageFlowing(rect: Rect, reason = 'layer', detail?: string, still = false) {
       if (lenses.size === sceneFixed.size) return;
       counters.damages++;
       note('region', reason, detail);
       version++;
+      if (!still) changedAt = placedSince = version;
       forgetExtents(rect);
-      damages.push({ version, rect });
-      if (damages.length > 128) loggedFrom = damages.shift()!.version;
+      logDamage(rect);
       for (const lens of lenses.values())
         if (!sceneFixed.has(lens as never)) (lens.damage ?? lens.invalidate)?.call(lens, rect);
-      wake();
+      wakeFor(rect, still);
     }
     const unite = (a: Rect | undefined, b: Rect): Rect => {
       if (!a) return b;
@@ -1156,13 +1379,15 @@ export function createGlassEngine({
      * `data-glass-exclude` are skipped. An endless animation under glass repaints it as a playing
      * video does. `stats().animatedFrames` counts frames that followed one.
      */
-    const animated = new Map<Element, { rect?: Rect; farUntil: number }>();
+    const animated = new Map<Element, { rect?: Rect; farUntil: number; still?: boolean; stillUntil: number }>();
     let animationFrame = 0;
     const timeBased = (animation: Animation) =>
       animation.playState === 'running' && animation.timeline === document.timeline;
     const follow = (target: EventTarget | null | undefined) => {
       if (dead || !(target instanceof Element) || !element.contains(target) || ignored(target)) return;
-      if (!animated.has(target)) animated.set(target, { farUntil: 0 });
+      const state = animated.get(target);
+      if (state) state.stillUntil = 0;
+      else animated.set(target, { farUntil: 0, stillUntil: 0 });
       if (!animationFrame && !document.hidden) animationFrame = requestAnimationFrame(followAnimations);
     };
     function followAnimations() {
@@ -1174,6 +1399,34 @@ export function createGlassEngine({
       const near = expand(port, Math.max(256, port.height));
       let followed = false,
         layersMoved = false;
+      // This frame's damage, joined where one box costs no more than two: a spinner's eight fading
+      // spokes were eight changes a frame, each one read, logged and told to every lens.
+      const hurts: { rect: Rect; flowingOnly: boolean; still: boolean; target: Element }[] = [];
+      const size = (r: Rect) => r.width * r.height;
+      const hurt = (box: Rect, flowingOnly: boolean, still: boolean, target: Element) => {
+        // Whole pixels, outward: scrolled by fractions, a box that stays put measures a hair apart.
+        const x = Math.floor(box.x),
+          y = Math.floor(box.y);
+        const rect = { x, y, width: Math.ceil(box.x + box.width) - x, height: Math.ceil(box.y + box.height) - y };
+        for (let i = 0; i < hurts.length; i++) {
+          const other = hurts[i],
+            both = unite(other.rect, rect);
+          if (other.flowingOnly !== flowingOnly || size(both) > size(other.rect) + size(rect)) continue;
+          hurts.splice(i, 1);
+          return hurt(both, flowingOnly, still && other.still, other.target);
+        }
+        hurts.push({ rect, flowingOnly, still, target });
+      };
+      // Whether the animation leaves every lens where it was: it changes no layout, and holds no lens.
+      const leavesLenses = (target: Element, state: { still?: boolean; stillUntil: number }) => {
+        if (state.still === undefined || now >= state.stillUntil) {
+          state.stillUntil = now + 250;
+          state.still =
+            !animatesLayout(target) &&
+            (!target.firstElementChild || ![...lenses.keys()].some((host) => target.contains(host)));
+        }
+        return state.still;
+      };
       for (const [target, state] of animated) {
         const running = target.isConnected && target.getAnimations().some(timeBased);
         // A promoted layer: fixed glass moves it by its transform instead of repainting under it.
@@ -1193,16 +1446,35 @@ export function createGlassEngine({
           }
           promoted = layers.measure(target, true);
           layersMoved ||= promoted;
-        } else if (running && promote && sceneFixed.size && layers.consider(target)) {
-          promoted = layers.measure(target, true);
-          layersMoved ||= promoted;
+        } else if (running) {
+          if (now < state.farUntil) continue;
+          const r = target.getBoundingClientRect();
+          const rect = expand({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height }, 8);
+          if (!intersects(rect, near) && !(state.rect && intersects(state.rect, near))) {
+            // Far from the screen: look again in a quarter second. (Before considering it for a
+            // layer: each try reads the page.)
+            state.farUntil = now + 250;
+            state.rect = undefined;
+            continue;
+          }
+          // Inside something hidden or fully transparent (a button's spinner while it isn't
+          // loading): nothing to see until that changes, which is a change of its own.
+          if (!shows(target.parentElement)) {
+            state.farUntil = now + 250;
+            state.rect = undefined;
+            continue;
+          }
+          // Each try reads the page twice; the rest get theirs on later frames.
+          if (promote && sceneFixed.size && performance.now() - now < 4 && layers.consider(target)) {
+            promoted = layers.measure(target, true);
+            layersMoved ||= promoted;
+          }
         }
         // Flowing glass still repaints under it.
         if (promoted && lenses.size === sceneFixed.size) {
           state.rect = undefined;
           continue;
         }
-        const hurt = promoted ? damageFlowing : damage;
         if (!running) {
           animated.delete(target);
           // Its final state.
@@ -1210,25 +1482,25 @@ export function createGlassEngine({
             const r = target.getBoundingClientRect();
             hurt(
               unite(state.rect, expand({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height }, 8)),
-              'animation',
-              panel && describe(target),
+              promoted,
+              state.still ?? false,
+              target,
             );
           }
           continue;
         }
-        if (now < state.farUntil) continue;
         const r = target.getBoundingClientRect();
         const rect = expand({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height }, 8);
-        if (!intersects(rect, near) && !(state.rect && intersects(state.rect, near))) {
-          // Far from the screen: look again in a quarter second.
-          state.farUntil = now + 250;
+        if (promoted && !intersects(rect, near) && !(state.rect && intersects(state.rect, near))) {
           state.rect = undefined;
           continue;
         }
-        hurt(unite(state.rect, rect), 'animation', panel && describe(target));
+        hurt(unite(state.rect, rect), promoted, leavesLenses(target, state), target);
         state.rect = rect;
         followed = true;
       }
+      for (const h of hurts)
+        (h.flowingOnly ? damageFlowing : damage)(h.rect, 'animation', panel && describe(h.target), h.still);
       if (followed) counters.animatedFrames++;
       if (layersMoved) for (const fixed of sceneFixed) fixed.layersMoved();
       if (animated.size) animationFrame = requestAnimationFrame(followAnimations);
@@ -1288,6 +1560,8 @@ export function createGlassEngine({
           panel && describe(event.target),
         );
         counters.nestedScrolls++;
+        // It moved the lenses inside it, and no others.
+        for (const [host, lens] of lenses) if (event.target.contains(host)) lens.moved?.();
       }
       wake();
     }
@@ -1379,41 +1653,48 @@ export function createGlassEngine({
         if (dead || host.hasAttribute('data-glass-lens')) throw Error('Lens unavailable or already attached');
         // A lens that stays put while the root, the page or an element, scrolls beneath it.
         if (lensOptions.fixed ?? isViewportFixed(host)) {
-          // Per lens and reference-counted per scroller: scenes on different roots each keep
-          // their own scroller fresh.
-          const releaseKeepalive = scrollKeepalive
-            ? holdScrollKeepalive(isPageRoot(root) ? null : root)
-            : undefined;
-          const fixed = fixedDocumentLens(
-            root,
-            host,
-            initial,
-            sources,
-            fixedOptions,
-            counters,
-            () => {
-              releaseKeepalive?.();
-              hosts.delete(host);
-              lenses.delete(host);
-              fixedLenses.delete(fixed);
-              sceneFixed.delete(fixed);
-              fixedChanged();
-              invalidate('lens');
-            },
-            Math.max(0, lensOptions.overflow ?? 0),
-            documentList,
-            reduce,
-            lensOptions.onScheme,
-            layers,
-            lensOptions,
-          );
-          fixedLenses.add(fixed);
-          sceneFixed.add(fixed);
-          fixed.relayer();
-          hosts.set(host, { kind: 'fixed', startup: fixed.startup });
-          fixedChanged();
-          lenses.set(host, fixed);
-          return pressable(fixed.handle, host, lensOptions);
+          const start = (material: GlassMaterial) => {
+            // Per lens and reference-counted per scroller: scenes on different roots each keep
+            // their own scroller fresh.
+            const releaseKeepalive = scrollKeepalive
+              ? holdScrollKeepalive(isPageRoot(root) ? null : root)
+              : undefined;
+            const fixed = fixedDocumentLens(
+              root,
+              host,
+              material,
+              sources,
+              fixedOptions,
+              counters,
+              () => {
+                releaseKeepalive?.();
+                hosts.delete(host);
+                lenses.delete(host);
+                fixedLenses.delete(fixed);
+                sceneFixed.delete(fixed);
+                fixedChanged();
+                invalidate('lens');
+              },
+              Math.max(0, lensOptions.overflow ?? 0),
+              documentList,
+              reduce,
+              lensOptions.onScheme,
+              layers,
+              lensOptions,
+            );
+            fixedLenses.add(fixed);
+            sceneFixed.add(fixed);
+            fixed.relayer();
+            hosts.set(host, { kind: 'fixed', startup: fixed.startup });
+            fixedChanged();
+            lenses.set(host, fixed);
+            return fixed.handle;
+          };
+          // Glass that stays on screen starts now. Fixed glass that scrolls away with the page (over a
+          // scroll panel) runs only near the screen: each has a worker, a WebGL context and a sampler,
+          // and six of them idle, far off screen, cost an iPhone a tenth of its frames.
+          const handle = isViewportFixed(host) ? start(initial) : nearScreen(host, initial, start);
+          return pressable(handle, host, lensOptions);
         }
         const backend = sharedBackend();
         const id = ++nextId,
@@ -1440,18 +1721,19 @@ export function createGlassEngine({
         // ImageBitmap without the copy, but measured no main-thread gain, and Chromium can't read
         // such a canvas back (drawImage gives transparent pixels), which breaks page capture.
         const ctx = canvas.getContext('2d')!;
-        function present(frame: CanvasImageSource, w: number, h: number) {
+        function present(frame: CanvasImageSource, w: number, h: number, top?: number) {
           if (canvas.width !== w) canvas.width = w;
           if (canvas.height !== h) canvas.height = h;
           ctx.globalCompositeOperation = 'copy';
-          ctx.drawImage(frame, 0, 0, w, h);
+          if (top === undefined) ctx.drawImage(frame, 0, 0, w, h);
+          else ctx.drawImage(frame, 0, top, w, h, 0, 0, w, h);
         }
         // A material transition steps here, and the lens redraws with each step.
         const look = lensMaterial(host, initial, reduce, lensOptions.onScheme, () => {
           if (!alive) return;
           restyled();
           wake();
-        });
+        }, () => measureBackdrop());
         let material = look.current,
           materialVersion = 0,
           // The host's style may have changed: re-read its radius and color scheme before drawing.
@@ -1478,27 +1760,25 @@ export function createGlassEngine({
           movedAt = -Infinity,
           // Whether the lens may move relative to the page: a positioned or transformed host (moved
           // by script or animation) from the start, an in-flow one once it has left its sheet.
-          roamed = !needsPosition || getComputedStyle(host).transform !== 'none';
+          roamed = false;
+        const wanders = !needsPosition || getComputedStyle(host).transform !== 'none';
+        let inView = false;
         const restyle = () => {
           styleDirty = true;
           placed = undefined;
+          carriedAt = -1;
           wake();
         };
         // Measured with a frame the lens renders anyway, at most every 150 ms; after a burst of
         // frames, once more with a frame of its own (`toneNext`).
         let toneNext = false;
-        const tone = toneWatch(
-          host,
-          lensOptions.tone,
-          lensOptions.onTone,
-          () => {
-            toneNext = true;
-            last = '';
-            wake();
-          },
-          restyle,
-        );
-        const feedTone = (luminance: number | undefined) => alive && tone?.feed(luminance);
+        function measureBackdrop() {
+          toneNext = true;
+          last = '';
+          wake();
+        }
+        const tone = toneWatch(host, lensOptions.tone, lensOptions.onTone, measureBackdrop, restyle, () => look);
+        const feedTone = (reading: BackdropReading | undefined) => alive && tone.feed(reading);
         const measureTone = (optics: Optics, job: RenderJob) => {
           try {
             optics.tone(job, feedTone);
@@ -1507,14 +1787,17 @@ export function createGlassEngine({
           }
         };
         /**
-         * A page lens's place in scene space, measured once per content version. Scrolling the
-         * page can't move it, and anything else that can (layout and content changes, a resize,
+         * A page lens's place in scene space, measured once per content version (but for versions
+         * that only scrolled a panel it isn't in). Scrolling the page can't move it, and anything else that can (layout and content changes, a resize,
          * its own or an ancestor's attributes, `invalidate()`) clears this, so scroll frames read
          * no layout at all: on a phone, measuring 48 lenses every frame cost more than drawing.
          * A lens under a fixed or sticky ancestor moves with the scroll and is measured each time.
          */
         let placed: { version: number; lens: Rect } | undefined,
-          pinned = false;
+          pinned = false,
+          // Whether it's under a fixed or sticky ancestor, and the version that was looked up at.
+          carried = false,
+          carriedAt = -1;
         const scrollsWithViewport = (el: HTMLElement | null) => {
           for (; el; el = el.parentElement) if (/^(fixed|sticky)$/.test(getComputedStyle(el).position)) return true;
           return false;
@@ -1524,7 +1807,7 @@ export function createGlassEngine({
         // A sibling overlay can move independently of its scene's observed subtree.
         const placement = new MutationObserver(restyle);
         for (let ancestor: HTMLElement | null = host; ancestor; ancestor = ancestor.parentElement)
-          placement.observe(ancestor, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+          placement.observe(ancestor, { attributes: true, attributeFilter: ['style', 'class', 'hidden', 'data-glass-scheme'] });
         const hide = () => {
           if (canvas.style.visibility !== 'hidden') canvas.style.visibility = 'hidden';
           last = '';
@@ -1538,7 +1821,7 @@ export function createGlassEngine({
           const stretch = beside ? (elastic?.offset(phasing ? frameStarted : performance.now()) ?? 0) : 0;
           if (stretch) world = { ...world, y: world.y - stretch };
           let lens: Rect, b: Rect;
-          if (pageScene && !pinned && placed && placed.version === version) {
+          if (pageScene && !pinned && placed && placed.version >= placedSince) {
             lens = placed.lens;
             b = { x: lens.x + world.x, y: lens.y + world.y, width: lens.width, height: lens.height };
           } else {
@@ -1558,7 +1841,11 @@ export function createGlassEngine({
               movedAt = performance.now();
             }
             if (pageScene) {
-              pinned = animated || scrollsWithViewport(host);
+              if (carriedAt < placedSince) {
+                carried = scrollsWithViewport(host);
+                carriedAt = version;
+              }
+              pinned = animated || carried;
               placed = pinned ? undefined : { version, lens };
             }
           }
@@ -1589,13 +1876,15 @@ export function createGlassEngine({
           if (!alive || dead || document.hidden) return;
           const { bounds, lens, clip, world } = measure();
           if (!bounds.width || !bounds.height || clip.width <= 0 || clip.height <= 0) {
+            inView = false;
             hide();
             return;
           }
           // Off screen: nothing to draw, and the last frame stays for when it scrolls back in.
           // (Before restyling: an off-screen lens never catches up with the content version, so
           // checking its style first re-read it on every frame.)
-          if (!intersects(bounds, frameViewport())) return;
+          inView = intersects(bounds, frameViewport());
+          if (!inView) return;
           // The host's style (radius, color scheme) is read again only when something could have
           // changed it: its own or an ancestor's attributes, or content changes over it (a theme
           // attribute on a container, say). Changes elsewhere on the page don't touch it.
@@ -1638,18 +1927,30 @@ export function createGlassEngine({
           liveOnly = false;
           if (moved || changed || shifted || scrolled) {
             // The sheet's margin saves repainting when the lens moves a little. An in-flow lens moves
-            // only with layout, which repaints anyway, so it starts with a small margin (a fifth of
-            // the area at 200 × 120) and gets the wide one once it has left its sheet.
+            // only with layout, which repaints anyway, so it starts with a small margin; a positioned
+            // or transformed one may move, but most never do, so it starts with a modest one. (80 px
+            // around each slider thumb of a settings panel painted 29 times what the glass showed.)
+            // Either gets the wide one once it has left its sheet.
             if (area && !contains(area, need)) roamed = true;
             // A lens in motion gets a wide margin, so it leaves its sheet (and repaints) less often.
-            if (moved) area = expand(need, inMotion ? 160 : roamed ? 80 : 16);
+            if (moved) area = expand(need, inMotion ? 160 : roamed ? 80 : wanders ? 32 : 16);
             scale = nextScale;
             dirtyPixels = true;
           }
           readVersion = version;
+          // First paints share a frame up to a point, then wait for the next: a panel of twenty
+          // sliders scrolling into view was painted whole in one frame, 60 to 100 ms on an iPhone.
+          // The fallback shows meanwhile, as it does until any lens is live.
+          if (dirtyPixels && !presentedLens && !inMotion) {
+            if (firstPaints >= FIRST_PAINTS || performance.now() - frameStarted > FIRST_PAINT_MS) {
+              wake();
+              return;
+            }
+            firstPaints++;
+          }
           // The shared list is read only for a lens that repaints.
           if (dirtyPixels) {
-            list = flowingList(need, world);
+            list = flowingList(need, area!, world);
             paintedX = world.x;
             paintedY = world.y;
           }
@@ -1689,19 +1990,21 @@ export function createGlassEngine({
           const job = { id, revision: texture, sheet: sheetArea, lens, clip, scale, material, tone: toneNow };
           return {
             moved: movedNow,
+            width: Math.max(1, Math.round(lens.width * scale)),
+            height: Math.max(1, Math.round(lens.height * scale)),
             renderSync:
               inMotion && backend.mode !== 'unavailable'
-                ? () => {
+                ? (top) => {
                     const page = moverRenderer();
-                    if (!page) return undefined;
+                    if (!page) return false;
                     try {
-                      page.optics.draw(job, page.uploaded.get(id) !== texture ? sheet : undefined);
+                      page.optics.draw(job, page.uploaded.get(id) !== texture ? sheet : undefined, top);
                       page.uploaded.set(id, texture);
                       if (toneNow) measureTone(page.optics, job);
-                      return page.canvas;
+                      return true;
                     } catch {
                       page.uploaded.delete(id);
-                      return undefined;
+                      return false;
                     }
                   }
                 : undefined,
@@ -1720,7 +2023,7 @@ export function createGlassEngine({
               const now = measure();
               return equalRect(lens, now.lens) && equalRect(clip, now.clip);
             },
-            finish(frame, current) {
+            finish(frame, current, top) {
               try {
                 if (!alive || dead) return;
                 if (!frame) {
@@ -1739,6 +2042,7 @@ export function createGlassEngine({
                   frame,
                   Math.max(1, Math.round(lens.width * scale)),
                   Math.max(1, Math.round(lens.height * scale)),
+                  top,
                 );
                 if (canvas.style.visibility !== 'visible') canvas.style.visibility = 'visible';
                 setState('live');
@@ -1769,12 +2073,12 @@ export function createGlassEngine({
           },
           invalidate: restyle,
           scheme: () => (look.dark ? 'dark' : 'light'),
-          tone: () => tone?.current(),
+          tone: () => tone.current(),
           dispose() {
             if (!alive) return;
             alive = false;
             look.dispose();
-            tone?.dispose();
+            tone.dispose();
             frames.delete(flow);
             lenses.delete(host);
             hosts.delete(host);
@@ -1798,6 +2102,8 @@ export function createGlassEngine({
         lenses.set(host, {
           handle,
           hide,
+          moved: () => (placed = undefined),
+          shows: (rect) => inView && !!area && intersects(area, rect),
           scroll() {
             if (area && !contains(area, expand(measure().lens, opticalReach(material, measure().lens))))
               hide();
@@ -1826,6 +2132,7 @@ export function createGlassEngine({
         sceneLayers.delete(layers);
         mutations.disconnect();
         resize.disconnect();
+        for (const lens of [...parked]) lens.dispose();
         for (const entry of lenses.values()) entry.handle.dispose();
         for (const stop of sourceStops.values()) stop();
         scenes.delete(scene);
@@ -1848,7 +2155,8 @@ export function createGlassEngine({
       /**
        * Per fixed lens while `measureFrames(true)`: cumulative draws, display frames that carried
        * new glass, and frames skipped during motion. `presented` above counts draws across all
-       * lenses, which can exceed the display rate several times over.
+       * lenses, which can exceed the display rate several times over. `positions` counts on a
+       * clock of about 120 Hz, for pages whose own frames are held at 60 (iOS Safari's default).
        */
       lenses: [...fixedLenses].flatMap((lens) => lens.frames() ?? []),
       /**

@@ -1,4 +1,4 @@
-import { createGlassEngine, createTabBar, isPresetName, presets } from 'oneglass';
+import { createGlassEngine, createTabBar, isPresetName, presets, type GlassMaterial } from 'oneglass';
 import { ridaClear } from './rida-clear';
 import { attachTuner } from './tuner';
 import { createMeter } from './meter';
@@ -36,21 +36,28 @@ function show(index: number) {
 show(0);
 
 const requested = query.get('preset');
-const material = {
-  ...(isPresetName(requested) ? presets[requested].material : ridaClear),
-  radius: 999,
-};
+// ?scheme=backdrop: Apple's regular glass, turning light or dark over alternating runs of posts.
+const backdrop = query.get('scheme') === 'backdrop';
+const material: GlassMaterial = backdrop
+  ? { preset: isPresetName(requested) ? requested : 'regular', scheme: 'backdrop', radius: 999 }
+  : { ...(isPresetName(requested) ? presets[requested].material : ridaClear), radius: 999 };
+if (backdrop) {
+  const style = document.createElement('style');
+  const run = [1, 2, 3, 4].map((i) => `.feed > :nth-child(8n + ${i + 4})`).join();
+  style.textContent = `${run} { background: #0c0d11; color: #eee; margin: 0 -16px; padding: 14px 30px; border-radius: 0; box-shadow: none }`;
+  document.head.append(style);
+}
 // A second fixed lens: each viewport-fixed lens gets its own surface and resident tiles.
 export const top = scene.attachLens(document.getElementById('topbar')!, material);
 export const bar = createTabBar(scene, document.getElementById('tabbar')!, {
   label: 'Sections',
   items: sections.map(({ label, icon }) => ({ label, icon })),
   material,
-  selectedInk: '#0a6cff',
+  selectedInk: backdrop ? undefined : '#0a6cff',
   onChange: show,
 });
 // One panel drives both fixed lenses.
-if (query.get('tuner') !== 'off')
+if (query.get('tuner') !== 'off' && !backdrop)
   attachTuner(
     engine,
     [bar.lens, top],

@@ -1,3 +1,4 @@
+import type { BackdropReading } from './types';
 import type { FrameReport } from './frame-meter';
 import {
   documentSurface,
@@ -22,8 +23,8 @@ export interface OutputEvents {
   unavailable(): void;
   /** Draw and refresh counts while measuring. */
   frames?(report: FrameReport): void;
-  /** The backdrop's luminance under the lens, answering `tone()`. */
-  tone?(luminance: number | undefined): void;
+  /** The backdrop as measured under the lens, answering `tone()`. */
+  tone?(reading: BackdropReading | undefined): void;
 }
 
 /**
@@ -105,7 +106,7 @@ export class DocumentOutput {
             this.events.frames?.(data.report);
             return;
           } else if (data.kind === 'tone') {
-            this.events.tone?.(data.luminance);
+            this.events.tone?.(data.reading);
             return;
           } else if (data.kind === 'tile') {
             this.inflight = Math.max(0, this.inflight - 1);
@@ -278,7 +279,7 @@ export class DocumentOutput {
       return;
     }
     try {
-      this.main!.tone((luminance) => this.events.tone?.(luminance));
+      this.main!.tone((reading) => this.events.tone?.(reading));
     } catch {
       /* A lost context measures nothing. */
     }

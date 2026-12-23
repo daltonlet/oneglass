@@ -12,6 +12,10 @@ import type { GlassEngine } from 'oneglass';
  * - Scroll reads: refreshes in which the page's `scrollY` had a new value. The glass can't move
  *   without one; iOS Safari tends to stall here.
  * - Page frames: refreshes the page itself didn't drop.
+ * When the page's frames run slower than about 120 Hz (iOS Safari holds them at 60 by default), two
+ * more rows per lens give rates a second on a 120 Hz clock: the positions its glass was drawn at,
+ * and the scroll positions it had to work with. The meter can't see the screen, and a 60 Hz screen
+ * shows only every other one.
  * Each splits out iOS toolbar transitions, detected from `edge` (an element anchored to the
  * bottom of the viewport) moving on screen, once any have been seen.
  */
@@ -32,7 +36,17 @@ type Pair = [good: number, bad: number];
 const pair = (): Pair => [0, 0];
 const tally = () => ({ steady: pair(), toolbar: pair() });
 type Tally = ReturnType<typeof tally>;
-type LensCounts = { frames: number; gaps: number; draws: number; interval: number };
+type LensCounts = {
+  frames: number;
+  gaps: number;
+  draws: number;
+  interval: number;
+  positions: number;
+  positionGaps: number;
+  positionInterval: number;
+  reads: number;
+  readGaps: number;
+};
 
 const share = ([good, bad]: Pair) => (good + bad ? good / (good + bad) : NaN);
 const both = (t: Tally): Pair => [t.steady[0] + t.toolbar[0], t.steady[1] + t.toolbar[1]];
@@ -338,6 +352,18 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
     now.frames - (base?.frames ?? 0),
     now.gaps - (base?.gaps ?? 0),
   ];
+  /** The page's frames leave room for more on a 120 Hz screen. */
+  const heldBack = (lens: LensCounts) => lens.positionInterval > 0 && lens.positionInterval < lens.interval * 0.75;
+  /** Rates a second on the 120 Hz clock: positions drawn and scroll positions read. */
+  const rates = (now: LensCounts, base?: LensCounts) => {
+    const rate = (good: number, bad: number) =>
+      good + bad > 0 ? Math.round(((good / (good + bad)) * 1000) / now.positionInterval) : NaN;
+    return {
+      drawn: rate(now.positions - (base?.positions ?? 0), now.positionGaps - (base?.positionGaps ?? 0)),
+      read: rate(now.reads - (base?.reads ?? 0), now.readGaps - (base?.readGaps ?? 0)),
+    };
+  };
+  const rateCell = (value: number) => `<td>${value >= 0 ? `${value}/s` : '–'}</td>`;
   const cell = (value: number, note = '') =>
     `<td data-grade="${grade(value)}">${percent(value)}${note ? `<small>${note}</small>` : ''}</td>`;
   const fps = (pair: Pair, hz: number) =>
@@ -357,6 +383,14 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
       rows.push(
         `<tr><td>Glass · ${lens.lens}</td>${cell(share(last), fps(last, hz))}${cell(share(since), fps(since, hz))}</tr>`,
       );
+      if (heldBack(lens)) {
+        const a = rates(lens, scrollBase.get(lens.lens)),
+          b = rates(lens, resetBase.get(lens.lens));
+        rows.push(
+          `<tr class="lgm-sub"><td>positions drawn</td>${rateCell(a.drawn)}${rateCell(b.drawn)}</tr>`,
+          `<tr class="lgm-sub"><td>scroll positions read</td>${rateCell(a.read)}${rateCell(b.read)}</tr>`,
+        );
+      }
     }
     if (!stats.lenses.length) rows.push('<tr><td>Glass</td><td colspan="2">no fixed lens</td></tr>');
     const line = (label: string, last: Tally, since: Tally) => {
@@ -403,7 +437,7 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
 
     const boost = document.querySelector('.lg-boost') ? 'active' : 'idle';
     const keepalive = document.querySelector('.lg-keepalive') ? 'on' : 'off';
-    env.textContent = `${stats.backend} · ${Math.round(hz)} Hz · ${stats.outputScale}× of ${devicePixelRatio}× · boost ${boost} · keepalive ${keepalive}`;
+    env.textContent = `${stats.backend} · ${Math.round(hz)} Hz page · ${stats.outputScale}× of ${devicePixelRatio}× · boost ${boost} · keepalive ${keepalive}`;
 
     const draws = stats.lenses.reduce((n, l) => n + l.draws, 0),
       moved = stats.lenses.reduce((n, l) => n + l.frames, 0);
@@ -411,6 +445,11 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
       `draw ${stats.drawMs.toFixed(2)} ms · ${moved ? (draws / moved).toFixed(1) : '–'} draws per moved frame`,
       `tiles ${stats.rasterizations} (${stats.rasterMs.toFixed(0)} ms) · scene reads ${stats.sceneReads} · starved ${stats.starved}`,
     ];
+    if (stats.lenses.some(heldBack))
+      lines.push(
+        `page frames at ${Math.round(hz)} Hz: on iOS, Safari's 60 fps feature flag, Low Power Mode or Limit Frame Rate`,
+        'positions drawn reach the screen only if it runs faster than the page; the meter can’t see that',
+      );
     if (options.layout) {
       const vv = window.visualViewport;
       lines.push(
@@ -438,7 +477,17 @@ export function createMeter(engine: GlassEngine, options: MeterOptions = {}) {
         return s >= 0 ? s * hz : Infinity;
       }),
     );
-    options.summary?.(Number.isFinite(best) && scrolled ? `Glass · ${Math.round(best)} fps` : 'Glass');
+    const drawn = Math.min(
+      ...stats.lenses
+        .filter(heldBack)
+        .map((l) => rates(l, scrollBase.get(l.lens)).drawn)
+        .filter((rate) => rate >= 0),
+    );
+    options.summary?.(
+      Number.isFinite(best) && scrolled
+        ? `Glass · ${Math.round(best)} fps${Number.isFinite(drawn) ? ` · ${drawn}/s drawn` : ''}`
+        : 'Glass',
+    );
   }
   render();
   const timer = setInterval(render, 250);

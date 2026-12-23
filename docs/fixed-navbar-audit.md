@@ -331,7 +331,43 @@ Checks, using scripted scrolls on the tab bar:
 
 Limits:
 - The meter can't see whether the compositor displayed a frame.
-- If the page's animation frames run below the display rate (Safari's "Prefer Page Rendering Updates near 60fps" setting), the meter measures against that rate.
+- "On time" is measured against the page's animation frames. iOS Safari holds those at 60 by default ("Prefer Page Rendering Updates near 60fps"), while the glass can present between them, so for such pages the meter adds two rates per lens on a 120 Hz clock: **positions drawn** and **scroll positions read** (`positions`, `reads` and their gaps in `stats().lenses`). When the two agree, the scroll input is the limit, not the drawing. On a 60 Hz screen only every other position can show.
+
+Checks of those rates (`tests/meter_browser.py`), with page frames thinned to 60 a second by a script and scroll positions supplied by the clock:
+
+| Positions given | Chrome | Safari on a Mac | iPhone 17 Pro Max |
+| --- | --- | --- | --- |
+| 60 a second | 60 | 59–60 | 60 |
+| 90 a second | 88 | 87 | not run |
+| 120 a second | 117 | 113–114 | 104–108 |
+
+Real touch scrolls on the iPhone in the same setup drew 95–102 positions a second from 95–98 read, where the page-frame figure could only say 57 fps. The script thins the page's callbacks, not WebKit's own rendering.
+
+With Safari's 60 fps flag really on (iPhone 17 Pro Max, Safari 27.3, touch scrolls sent by WebDriver, 2026-12-23), page frames ran at 59–61 Hz:
+
+| Scrolling | Positions drawn a second | Positions read a second | Page-frame figure |
+| --- | --- | --- | --- |
+| Page, two loads | 97–101, then 88 | 99–100, then 88 | 55–59 fps |
+| Element (`&scroller`), two rounds | 90, 98–99 | 96–98 | 53–54 fps |
+| Page, `&boost=off` | 99–100 | 97 | 54 fps |
+
+So the glass draws well past the page's 60, about as often as Safari hands it a new position. The display boost doesn't change how often it draws, but it does change the screen (next table). Given 120 positions a second with the page still, one run read 81–84 of them and another 111–112.
+
+**What the screen did.** Instruments' Display instrument recorded the same phone's screen updates (`display-surface-swap`) with the flag on. The page stood still and only the glass was given moving positions:
+
+| Running | Positions drawn a second | Screen updates a second |
+| --- | --- | --- |
+| Glass at 60 | 59 | 56 |
+| Glass at 120 | 112 | 60 |
+| Refresh-boost mark alone | 0 | 0 |
+| Mark + glass at 120 | 91 | 59 |
+| Mark + hidden scroller alone | 0 | 111 |
+| Mark + hidden scroller + glass at 60 | 59 | 116 |
+| Mark + hidden scroller + glass at 120 | 111 | 116 |
+
+- Drawing at 120 doesn't raise the screen's rate by itself, and neither does the refresh-boost mark. The hidden scroller of `touchDisplayBoost` does, as Rida's post says: the display goes to 120 only while something scrolls.
+- The scroller causes screen updates of its own, so this doesn't show that each one carried a new glass position. The glass drew about as many as the screen showed, which makes it likely; a slow-motion video would settle it.
+- `touchDisplayBoost` runs from a touch until about a second after it. Glass that moves with no touch and no scrolling shows at 60 with the flag on.
 
 ## Element scrollers
 

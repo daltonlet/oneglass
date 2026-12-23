@@ -162,6 +162,8 @@ export function promotedLayers(
   const skip = new Set<Element>();
   const refused = new WeakMap<Element, number>();
   const demotedTimes = new WeakMap<Element, number>();
+  // Parents of elements with too much painted after them to check: their siblings have too.
+  const crowded = new WeakMap<Element, number>();
   let ordered: PromotedLayer[] = [],
     nextId = 0;
   const reorder = () => {
@@ -285,6 +287,9 @@ export function promotedLayers(
     byElement.delete(el);
     skip.delete(el);
     backOff(el);
+    // More painted after it than a layer is checked against, which won't change soon. Eight spokes
+    // of a spinner were each promoted and demoted for it every few seconds, two page reads a time.
+    if (reason === 'reader' && el.parentElement) crowded.set(el.parentElement, performance.now() + REFUSE_MS * 16);
     counters.demotions[reason] = (counters.demotions[reason] ?? 0) + 1;
     reorder();
     changed();
@@ -327,7 +332,9 @@ export function promotedLayers(
     /** Promote `el` if it qualifies. Returns whether it is a layer now. */
     consider(el: Element) {
       if (byElement.has(el)) return true;
-      if (!(el instanceof HTMLElement) || (refused.get(el) ?? 0) > performance.now()) return false;
+      const now = performance.now();
+      if (!(el instanceof HTMLElement) || (refused.get(el) ?? 0) > now) return false;
+      if (el.parentElement && (crowded.get(el.parentElement) ?? 0) > now) return false;
       const rule = animationsRule(el);
       if (rule) return false;
       const layer = read(el);

@@ -3,7 +3,8 @@
  * fixed glass bar on top, scrolled by script at a steady speed. Reports the page's frame pacing,
  * the main-thread time glass took, and what the engine did (scene reads, rasters, uploads).
  *
- * Flags: ?n=48 (panels) · ?preset=regular (default: Rida's clear, as earlier runs) · ?mode=scroll|mutate|churn|idle · ?seconds=5 · ?speed=0.8
+ * Flags: ?n=48 (panels) · ?preset=regular (default: Rida's clear, as earlier runs) (&scheme=auto: without
+ * following its backdrop) · ?mode=scroll|mutate|churn|idle · ?seconds=5 · ?speed=0.8
  * (CSS px per ms) · ?stale=0.34 (hold back that share of scroll updates, as iOS does) · ?fixed=off
  * (no fixed bar) · ?worker=off · ?auto (run on load).
  * `mutate` also ticks one small counter in the page every 100 ms, like a live clock; `churn`
@@ -80,7 +81,7 @@ grid.style.rowGap = `${ROW - 120}px`;
 const engine: GlassEngine = createGlassEngine({ worker: params.get('worker') !== 'off' });
 const scene = engine.createScene();
 const barLens = params.get('fixed') !== 'off' ? scene.attachLens(bar, { preset: 'liquid' }) : (bar.remove(), undefined);
-for (const card of cards) scene.attachLens(card, preset ? { preset } : ridaClear);
+for (const card of cards) scene.attachLens(card, preset ? { preset, ...(params.get('scheme') === 'auto' && { scheme: 'auto' }) } : ridaClear);
 // `drag`: a 200 px magnifier moved every frame by a CSS transform, as a drag handler moves one.
 const dragged = document.createElement('div');
 dragged.className = 'bench-drag';

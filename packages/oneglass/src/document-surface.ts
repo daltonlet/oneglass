@@ -1,6 +1,6 @@
 import { frameMeter, type FrameClock, type FrameReport } from './frame-meter';
 import { makeOptics, type ComposeLayer } from './optics';
-import { expand, type LayerState, type ResolvedMaterial, type Rect } from './types';
+import { expand, type BackdropReading, type LayerState, type ResolvedMaterial, type Rect } from './types';
 
 /**
  * The resident document texture is a vertical ring of fixed-height tiles. Tile `k` covers
@@ -140,7 +140,7 @@ export type DirectReply =
   | { kind: 'drawn'; result: DrawResult; ack: boolean }
   | { kind: 'tile'; generation: number; index: number; stored: boolean }
   | { kind: 'frames'; report: FrameReport }
-  | { kind: 'tone'; luminance?: number };
+  | { kind: 'tone'; reading?: BackdropReading };
 
 export function sourceWindow(view: Pick<DocumentView, 'lens' | 'lead' | 'padding'>): Rect {
   return expand({ ...view.lens, y: view.lens.y + view.lead }, view.padding);
@@ -190,6 +190,12 @@ export function documentSurface(
     const clip = { ...view.clip, y: view.clip.y + view.lead };
     const started = performance.now();
     const ring = { x: strip.x, y: 0, width: strip.width, height: strip.slots * strip.tile };
+    // The tiles held above and below the ones the lens needs.
+    let top = first,
+      end = lastTile;
+    while (end - top + 1 < strip.slots && slots[mod(top - 1, strip.slots)] === top - 1) top--;
+    while (end - top + 1 < strip.slots && slots[mod(end + 1, strip.slots)] === end + 1) end++;
+    let painted: Rect = { x: strip.x, y: top * strip.tile, width: strip.width, height: (end - top + 1) * strip.tile };
     let sheet = ring,
       id = 0,
       // Changes whenever a tile lands, so a cached bar layer is redrawn.
@@ -218,7 +224,7 @@ export function documentSurface(
         });
       }
       if (layers.length && optics.compose(COMPOSED, region, sx, { id: 0, sheet: ring }, layers)) {
-        sheet = region;
+        sheet = painted = region;
         id = COMPOSED;
         revision = -view.sequence;
       }
@@ -230,6 +236,7 @@ export function documentSurface(
       lens,
       clip,
       scale: strip.scale,
+      painted,
       outputScale: view.outputScale,
       material: view.material,
       layers: view.layers,
@@ -266,8 +273,8 @@ export function documentSurface(
       return { stored: true, redraw: draw(view) };
     },
     draw,
-    /** The luminance of the backdrop under the lens as last drawn, with what it holds now. */
-    tone: (done: (luminance: number | undefined) => void) => (drawn ? optics.tone(drawn, done) : done(undefined)),
+    /** What the backdrop under the lens is like as last drawn, with what it holds now. */
+    tone: (done: (reading: BackdropReading | undefined) => void) => (drawn ? optics.tone(drawn, done) : done(undefined)),
     /** Store a promoted layer's chunk; redraws the last view if it was waiting for one. */
     chunk(layer: number, key: string, image: TexImageSource): DrawResult | undefined {
       optics.chunk(`${layer}:${key}`, image);
