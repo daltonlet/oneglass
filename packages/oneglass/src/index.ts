@@ -2,7 +2,7 @@ import { Backend } from './backend';
 import { makeOptics, type Optics } from './optics';
 import { fixedDocumentLens, isViewportFixed } from './fixed-document';
 import { promotedLayers, type PromotedLayers } from './promoted';
-import { geometry, isPageRoot, onImageLoad, raster, readScene, type DisplayList, type Extent } from './scene-reader';
+import { beneath, overlay, geometry, isPageRoot, onImageLoad, raster, readScene, type DisplayList, type Extent } from './scene-reader';
 import { onMediaChange, prefersReducedTransparency } from './host-style';
 import { lensMaterial, type MaterialChangeOptions } from './lens-material';
 import { chromeElastic } from './scroll-elastic';
@@ -56,7 +56,9 @@ export {
   type SwitchOptions,
   type ThumbOptions,
 } from './controls';
-export { bindMenu, type MenuOptions } from './menu';
+export { bindMenu, bindSelect, type MenuOptions, type SelectOptions } from './menu';
+export { bindPageControl, bindToolbar, type PageControlOptions } from './toolbar';
+export { alertSpring, bindDialog, sheetSpring, type DialogOptions, type GlassDialogBinding } from './dialog';
 export {
   bindSegmented,
   segmentLift,
@@ -74,9 +76,11 @@ export {
 } from './fields';
 export {
   anchorPopover,
+  bindPopover,
   popoverOpen,
   popoverClose,
   type AnchoredPopover,
+  type PopoverBindingOptions,
   type PopoverOptions,
   type PopoverSide,
 } from './popover';
@@ -101,7 +105,9 @@ export {
   softLimit,
   switchLift,
   controlLift,
+  selectionLift,
   tabLift,
+  lensFlex,
   scrollKeepalive,
   springEasing,
   touchDisplayBoost,
@@ -113,7 +119,12 @@ export {
 } from './motion';
 import { opticalReach, resolveMaterial } from './material';
 import { fallbackCss, installFallback, settleWhenLive } from './fallback-css';
-import { scrollKeepalive as holdScrollKeepalive, touchDisplayBoost as holdDisplayBoost } from './motion';
+import {
+  afterMotion,
+  covered,
+  scrollKeepalive as holdScrollKeepalive,
+  touchDisplayBoost as holdDisplayBoost,
+} from './motion';
 import { bindPress, type PressOptions } from './controls';
 import { debugPanel, debugRequested, describe, type DebugPanel, type GlassChange } from './debug';
 import { toneWatch, type BackdropTone, type ToneOptions } from './tone';
@@ -308,12 +319,15 @@ const MOVER_HEIGHT = 4096;
  */
 const FIRST_PAINTS = 4,
   FIRST_PAINT_MS = 6;
+/** Glass up to this area (CSS px) is a control's: a thumb, a selection, a button. */
+const SMALL_LENS = 12_000;
 const equalRect = (a: Rect, b: Rect) =>
   a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
-const ignored = (target: Node) =>
-  (target instanceof Element ? target : target.parentElement)?.closest(
-    '[data-glass-lens],[data-glass-exclude]',
-  );
+const ignored = (target: Node) => {
+  const el = target instanceof Element ? target : target.parentElement;
+  if (covered.size) for (const button of covered) if (button.contains(el)) return button;
+  return el?.closest('[data-glass-lens],[data-glass-exclude]');
+};
 /**
  * The attribute and text records in a batch that left their attribute or text as they found it:
  * the value before the batch's first change to it equals the value now. React 19 clears an
@@ -327,6 +341,9 @@ const ignored = (target: Node) =>
 // scroller as fixed glass over it starts, and the page's own glass read the panel again for it.
 const drawn = (style: string | null | undefined) =>
   (style ?? '').replace(/(^|;)\s*scroll-timeline(-name|-axis)?\s*:[^;]*/g, '').replace(/^[\s;]+|[\s;]+$/g, '');
+// A style without what only moves the element, or tells a control's CSS how far its thumb is lifted.
+const looks = (style: string | null | undefined) =>
+  (style ?? '').replace(/(^|;)\s*(transform|translate|rotate|scale|--lift)\s*:[^;]*/g, '').replace(/^[\s;]+|[\s;]+$/g, '');
 function unchanged(records: MutationRecord[]): Set<MutationRecord> {
   const before = new Map<Node, Map<string, string | null>>(),
     same = new Set<MutationRecord>();
@@ -564,7 +581,7 @@ export function createGlassEngine({
 }: GlassEngineOptions = {}) {
   if (fallback) installFallback();
   let nextId = 0,
-    raf = 0,
+    queued = false,
     running = false,
     again = false,
     disposed = false;
@@ -637,9 +654,12 @@ export function createGlassEngine({
       again = true;
       return;
     }
-    if (!raf)
-      raf = requestAnimationFrame(async () => {
-        raf = 0;
+    if (!queued) {
+      queued = true;
+      // After the controls have moved in this frame, so a thumb's glass is drawn where it is now.
+      afterMotion(async () => {
+        queued = false;
+        if (disposed) return;
         running = true;
         try {
           await drawFlowing();
@@ -653,6 +673,7 @@ export function createGlassEngine({
           }
         }
       });
+    }
   }
   /**
    * One frame of every flowing lens, in phases, so layout is read in batches rather than between
@@ -886,6 +907,12 @@ export function createGlassEngine({
         shows?(rect: Rect): boolean;
       }
     >();
+    /**
+     * Lenses showing what is around them inside other glass (see `beneath`), called with whatever
+     * changes in there, which is otherwise no change to the scene. Only while they show it: a
+     * control's thumb at rest is opaque.
+     */
+    const insiders = new Set<(changed: Node) => void>();
     let version = 0,
       // The version since which page lenses are known to be where they were measured.
       placedSince = 0,
@@ -988,7 +1015,7 @@ export function createGlassEngine({
      * fixed or sticky content depends on the scroll position, so it is read again when that moves.
      */
     let flowingCache: { version: number; area: Rect; list: DisplayList; x: number; y: number } | undefined;
-    function flowingList(need: Rect, sheet: Rect, world: { x: number; y: number; clip: Rect }) {
+    function flowingList(need: Rect, sheet: Rect, world: { x: number; y: number; clip: Rect }, steady = false) {
       const c = flowingCache;
       // Still good for a lens when nothing has changed under its sheet since: with a spinner turning
       // elsewhere on the page, every lens scrolling into view otherwise read the page again.
@@ -1001,10 +1028,16 @@ export function createGlassEngine({
         return c.list;
       // Only animations have changed the page since that read, some under this sheet: read what the
       // sheet shows and keep the shared list for the rest. A button beside a spinner otherwise read
-      // three screens of page on every frame.
-      if (c && animatedOnly(c.version) && contains(c.area, sheet) && !c.list.scrollSensitive) {
+      // three screens of page on every frame. So does content that changes frame after frame under
+      // one lens (`steady`), a slider's fill under its thumb.
+      if (
+        c &&
+        (animatedOnly(c.version) || (steady && !unread && fullAt <= c.version)) &&
+        contains(c.area, sheet) &&
+        !c.list.scrollSensitive
+      ) {
         const started = performance.now();
-        const list = readScene(root, sheet, sources, { extents: extents(flowExtents) });
+        const list = readScene(root, sheet, sources, { boxes, extents: extents(flowExtents) });
         counters.readMs += performance.now() - started;
         counters.sceneReads++;
         return list;
@@ -1341,6 +1374,9 @@ export function createGlassEngine({
     resize.observe(element);
     const mutations = new MutationObserver((records) => {
       const same = unchanged(records);
+      if (insiders.size)
+        for (const record of records)
+          if (!same.has(record) && ignored(record.target)) for (const tell of insiders) tell(record.target);
       const relevant = records.filter(
         (record) =>
           !same.has(record) &&
@@ -1758,6 +1794,11 @@ export function createGlassEngine({
           presentedLens: Rect | undefined,
           // When the lens last moved (relative to the scene), for `inMotion`.
           movedAt = -Infinity,
+          // When the lens last went across the page, and when up or down it.
+          acrossAt = -Infinity,
+          downAt = -Infinity,
+          // When content under the lens last made its sheet repaint, to tell a steady change.
+          changedAtFrame = -Infinity,
           // Whether the lens may move relative to the page: a positioned or transformed host (moved
           // by script or animation) from the start, an in-flow one once it has left its sheet.
           roamed = false;
@@ -1769,6 +1810,21 @@ export function createGlassEngine({
           carriedAt = -1;
           wake();
         };
+        // What the lens sits on inside other glass, looked up as it paints (the glass around it may
+        // attach after it does), and whether that has changed since.
+        let around: ReturnType<typeof beneath>,
+          aroundDirty = false,
+          // Whether the dialog or popover it's in was closed when last looked at.
+          shut = true;
+        const insider = (changed: Node) => {
+          if (!around || aroundDirty || !around.top.contains(changed) || around.holder.contains(changed)) return;
+          aroundDirty = true;
+          wake();
+        };
+        /** Nothing behind the lens shows: an opaque thumb at rest. It reads, paints and follows nothing. */
+        const opaque = () =>
+          material.tint >= 1 && !material.tintShade && !material.adaptive && !material.ambient && !material.inspection;
+        let blank = false;
         // Measured with a frame the lens renders anyway, at most every 150 ms; after a burst of
         // frames, once more with a frame of its own (`toneNext`).
         let toneNext = false;
@@ -1805,9 +1861,27 @@ export function createGlassEngine({
         const lensResize = new ResizeObserver(restyle);
         lensResize.observe(host);
         // A sibling overlay can move independently of its scene's observed subtree.
-        const placement = new MutationObserver(restyle);
+        const placement = new MutationObserver((records) => {
+          if (records.some((record) => record.attributeName === 'data-lifted')) aroundDirty = !!around;
+          // Moving it changes where it is, not how it looks: a dragged thumb read its style again on
+          // every frame.
+          if (
+            records.some(
+              ({ attributeName, oldValue, target }) =>
+                attributeName !== 'data-lifted' &&
+                (attributeName !== 'style' || looks(oldValue) !== looks((target as Element).getAttribute('style'))),
+            )
+          )
+            return restyle();
+          placed = undefined;
+          wake();
+        });
         for (let ancestor: HTMLElement | null = host; ancestor; ancestor = ancestor.parentElement)
-          placement.observe(ancestor, { attributes: true, attributeFilter: ['style', 'class', 'hidden', 'data-glass-scheme'] });
+          placement.observe(ancestor, {
+            attributes: true,
+            attributeOldValue: true,
+            attributeFilter: ['style', 'class', 'hidden', 'open', 'data-glass-scheme', 'data-lifted'],
+          });
         const hide = () => {
           if (canvas.style.visibility !== 'hidden') canvas.style.visibility = 'hidden';
           last = '';
@@ -1877,6 +1951,7 @@ export function createGlassEngine({
           const { bounds, lens, clip, world } = measure();
           if (!bounds.width || !bounds.height || clip.width <= 0 || clip.height <= 0) {
             inView = false;
+            shut = true;
             hide();
             return;
           }
@@ -1892,11 +1967,36 @@ export function createGlassEngine({
             styleDirty = false;
             if (look.restyle()) restyled();
           }
-          const padding = opticalReach(material, lens);
+          const plain = opaque() && !tone.wanted;
+          if (plain && !blank) {
+            // One clear pixel in place of the sheet, until something shows through again.
+            blank = true;
+            insiders.delete(insider);
+            around = undefined;
+            sheet.width = sheet.height = 1;
+            texture++;
+          } else if (!plain && blank) {
+            blank = false;
+            area = undefined;
+          }
+          if (blank) {
+            area = lens;
+            list = undefined;
+            dirtyPixels = false;
+          }
+          // A dialog or popover opening reads what it lies on afresh: other glass there may have changed
+          // unheard, since only this lens reads it.
+          const over = overlay(host);
+          if (over && shut) aroundDirty = true;
+          shut = false;
+          const padding = blank ? 0 : opticalReach(material, lens);
           const need = expand(lens, padding);
+          // Two pixels to a CSS pixel are plenty for a card's frost, but a control's small clear lens
+          // stands in for the text and lines under it, and has to be as sharp as they are.
+          const small = lens.width * lens.height <= SMALL_LENS;
           const nextScale = Math.min(
             window.devicePixelRatio || 1,
-            2,
+            small ? 3 : 2,
             4096 / (Math.max(need.width, need.height) + 160),
           );
           // Within one content version a re-read (to cover more of the page) holds the same
@@ -1904,18 +2004,40 @@ export function createGlassEngine({
           // list whose fixed or sticky content moved with the scroll.
           // In motion: moved within the last 300 ms (a drag or an animation, not new content).
           const stamp = performance.now();
-          if (presentedLens && !equalRect(presentedLens, lens)) movedAt = stamp;
+          if (presentedLens && !equalRect(presentedLens, lens)) {
+            movedAt = stamp;
+            // Which way it's going: a thumb on a rail needs room beside it, not above.
+            if (Math.abs(lens.x + lens.width / 2 - presentedLens.x - presentedLens.width / 2) > 0.5) acrossAt = stamp;
+            if (Math.abs(lens.y + lens.height / 2 - presentedLens.y - presentedLens.height / 2) > 0.5) downAt = stamp;
+          }
           const inMotion = stamp - movedAt < 300;
           if (inMotion) motionUntil = Math.max(motionUntil, movedAt + 300);
           const moved = !area || scale !== nextScale || !contains(area, need);
           // Damage under what the lens samples repaints now. Damage only in the sheet's margin
           // is remembered, and repaints if the lens moves within the sheet before then.
           const fresh = readVersion !== version;
-          const changed = fresh && affected(readVersion, need);
+          const changed = aroundDirty || (fresh && affected(readVersion, need));
           if (fresh && !changed && area && affected(readVersion, area)) marginStale = true;
           const shifted = marginStale && !!paintedNeed && !equalRect(need, paintedNeed);
-          // A list with fixed or sticky content painted it where the scroll position had it.
-          const scrolled = !!list?.scrollSensitive && (paintedX !== world.x || paintedY !== world.y);
+          // Fixed and sticky content was painted where the scroll position had it. What of it has passed
+          // under the glass since repaints the sheet; what is only in the margin, or was beyond it,
+          // doesn't. (A menu held open over a scrolling page repainted on every frame for a bar 100 px
+          // away.) A sticky element is anywhere between where it was and where a fixed one would be.
+          const slidX = paintedX - world.x,
+            slidY = paintedY - world.y;
+          const scrolled =
+            (slidX !== 0 || slidY !== 0) &&
+            !!list?.stuck.some((b) =>
+              intersects(
+                {
+                  x: b.x + Math.min(0, slidX),
+                  y: b.y + Math.min(0, slidY),
+                  width: b.width + Math.abs(slidX),
+                  height: b.height + Math.abs(slidY),
+                },
+                need,
+              ),
+            );
           // A lens over a playing source repaints on every frame of it, so the wide margin (which only
           // saves repaints when the lens moves) is pure cost: over the showcase's video it made each
           // sheet about 2.5 times the area the lens samples, rasterized and uploaded 30 times a
@@ -1925,15 +2047,26 @@ export function createGlassEngine({
             if (area && area.width * area.height > tight.width * tight.height * 1.2) area = tight;
           }
           liveOnly = false;
-          if (moved || changed || shifted || scrolled) {
+          let steady = false;
+          if (!blank && (moved || changed || shifted || scrolled)) {
             // The sheet's margin saves repainting when the lens moves a little. An in-flow lens moves
             // only with layout, which repaints anyway, so it starts with a small margin; a positioned
             // or transformed one may move, but most never do, so it starts with a modest one. (80 px
             // around each slider thumb of a settings panel painted 29 times what the glass showed.)
             // Either gets the wide one once it has left its sheet.
             if (area && !contains(area, need)) roamed = true;
+            // Content that changes on every frame (a slider's fill, following its thumb) repaints
+            // the sheet anyway, so a margin buys nothing: with the wide one, a dragged slider painted
+            // and uploaded 2 MB a frame for a 60 x 40 thumb.
+            steady = (changed || scrolled) && stamp - changedAtFrame < 50;
+            if (changed || scrolled) changedAtFrame = stamp;
             // A lens in motion gets a wide margin, so it leaves its sheet (and repaints) less often.
-            if (moved) area = expand(need, inMotion ? 160 : roamed ? 80 : wanders ? 32 : 16);
+            if (moved || steady) {
+              const beside = steady ? 16 : roamed && !inMotion ? 80 : wanders ? 32 : 16;
+              const mx = inMotion && !steady && stamp - acrossAt < 300 ? 160 : beside,
+                my = inMotion && !steady && stamp - downAt < 300 ? 160 : beside;
+              area = { x: need.x - mx, y: need.y - my, width: need.width + 2 * mx, height: need.height + 2 * my };
+            }
             scale = nextScale;
             dirtyPixels = true;
           }
@@ -1950,15 +2083,35 @@ export function createGlassEngine({
           }
           // The shared list is read only for a lens that repaints.
           if (dirtyPixels) {
-            list = flowingList(need, area!, world);
+            const reading = performance.now();
+            around = beneath(host);
+            if (over && !around) {
+              list = readScene(root, area!, sources, { over });
+              counters.readMs += performance.now() - reading;
+              counters.sceneReads++;
+            } else list = flowingList(need, area!, world, steady);
+            aroundDirty = false;
+            if (around) {
+              // The glass and content it sits on, over the page.
+              const started = performance.now();
+              const { top, through, holder } = around;
+              const inner = readScene(root, area!, sources, { only: top, through, below: holder });
+              counters.readMs += performance.now() - started;
+              list = { ...list, ops: [...list.ops, ...inner.ops] };
+              insiders.add(insider);
+            } else insiders.delete(insider);
             paintedX = world.x;
             paintedY = world.y;
           }
-          if (!area || !list) return;
-          if (dirtyPixels) {
+          if (!area || (!list && !blank)) return;
+          if (dirtyPixels && list) {
             // Text is measured lazily while painting.
             const measured = list.measurements,
               painting = performance.now();
+            // The first call decides where the canvas lives. In memory, WebKit hands a small one to
+            // WebGL without waiting for the GPU: 0.2 ms instead of 1 ms on every frame of a dragged
+            // thumb. Large ones paint better on the GPU, and go to the worker anyway.
+            if (small) sheet.getContext('2d', { willReadFrequently: true });
             raster(sheet, area, scale, list);
             counters.flowingRasterMs += performance.now() - painting;
             counters.uploads++;
@@ -1973,19 +2126,20 @@ export function createGlassEngine({
           const key = [
             texture,
             materialVersion,
-            lens.x,
-            lens.y,
+            // An opaque thumb looks the same wherever it is.
+            blank ? 0 : lens.x,
+            blank ? 0 : lens.y,
             lens.width,
             lens.height,
-            clip.x,
-            clip.y,
+            blank ? clip.x - lens.x : clip.x,
+            blank ? clip.y - lens.y : clip.y,
             clip.width,
             clip.height,
           ].join('/');
           if (last === key) return;
           const sheetArea = area;
           const movedNow = !!presentedLens && !equalRect(presentedLens, lens);
-          const toneNow = !!tone && (toneNext || tone.due());
+          const toneNow = toneNext || tone.due();
           toneNext = false;
           const job = { id, revision: texture, sheet: sheetArea, lens, clip, scale, material, tone: toneNow };
           return {
@@ -2050,6 +2204,8 @@ export function createGlassEngine({
                 settleWhenLive(host);
                 last = key;
                 presentedLens = lens;
+                // Glass inside this glass shows it.
+                if (insiders.size) for (const tell of insiders) tell(canvas);
                 counters.presented++;
                 counters.flowingPresented++;
               } catch {
@@ -2079,6 +2235,7 @@ export function createGlassEngine({
             alive = false;
             look.dispose();
             tone.dispose();
+            insiders.delete(insider);
             frames.delete(flow);
             lenses.delete(host);
             hosts.delete(host);
@@ -2103,10 +2260,13 @@ export function createGlassEngine({
           handle,
           hide,
           moved: () => (placed = undefined),
-          shows: (rect) => inView && !!area && intersects(area, rect),
+          shows: (rect) => inView && !blank && !!area && intersects(area, rect),
           scroll() {
-            if (area && !contains(area, expand(measure().lens, opticalReach(material, measure().lens))))
-              hide();
+            // (An opaque thumb samples nothing, so it has no sheet to leave.)
+            if (area && !blank) {
+              const { lens } = measure();
+              if (!contains(area, expand(lens, opticalReach(material, lens)))) hide();
+            }
             wake();
           },
           live(source) {
@@ -2222,7 +2382,6 @@ export function createGlassEngine({
       engineEvents.abort();
       mover?.optics.dispose();
       mover = null;
-      cancelAnimationFrame(raf);
       for (const scene of scenes) scene.dispose();
       shared?.dispose();
       releaseFixedHelpers();

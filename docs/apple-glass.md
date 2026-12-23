@@ -57,7 +57,30 @@ Up to 64 pt it's one look and from about 110 (dark) or 136 (light) another, with
 | 100          | `0 8px 16px rgb(0 0 0 / 0.05)` |
 | 150          | `0 8px 32px rgb(0 0 0 / 0.11)` |
 
+## The controls' glass
+
+Filmed in the same simulator while held, frame by frame, and fitted by eye and by measuring edges (so less exact than the glass above):
+
+| Control           | At rest                | Held           | What the lens does                                                                     |
+| ----------------- | ---------------------- | -------------- | -------------------------------------------------------------------------------------- |
+| Switch            | 63 × 28, thumb 37 × 24 | 58 × 38.3      | The track shows smaller through the thumb, and flares out again at the rim             |
+| Slider            | Thumb 37 × 24          | 57.4 × 37.2    | The rail runs straight through and flares at the rim                                   |
+| Segmented control | The segment            | 24 × 16 larger | Labels are full size in the middle and roll in at the ends, with a slight color fringe |
+
+A lifted thumb floats above the page. Toward its rim it shows what lies further out (`elevation`), and the rim's own bend (`refraction`) comes on top. On a plain page its body comes from soft shading under the lit edge (`shoulder`).
+
+What opens over the page, in points:
+
+| Panel        | Size                                          | Motion                                                    |
+| ------------ | --------------------------------------------- | --------------------------------------------------------- |
+| Alert        | 320 wide, corners about 34                    | Settles from 1.2 times its size as it fades in, ζ1 r0.275 |
+| Sheet        | 8 from the edges, grabber 58 × 4              | Slides up, ζ1 r0.345                                      |
+| Action sheet | 240 wide, corners 35, over the pressed button | Grows out of the button, as the menu does                 |
+| Menu         | 250 wide                                      | Opens over its button, which melts into it                |
+
 ## Known differences
+
+- The lifted thumbs were compared by eye against film, in light and dark; there's no number for how far apart they are.
 
 - Saturated yellows and oranges under dark glass come out more vivid than Apple's (up to 27 levels in blue).
 - Clear glass's gleam grows with the brightness behind it; ours adds the same light everywhere.

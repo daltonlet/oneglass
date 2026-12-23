@@ -1,5 +1,4 @@
 import {
-  Fragment,
   createContext,
   forwardRef,
   useCallback,
@@ -20,7 +19,6 @@ import {
 } from 'react';
 import {
   bindDrag,
-  bindMenu,
   bindSlider,
   bindSwitch,
   createTabBar,
@@ -884,158 +882,22 @@ export function GlassSlider({
     </span>
   );
 }
-
-/** An entry in a `GlassMenu`: a link (`href`) or an action (`onSelect`). */
-export interface GlassMenuItem {
-  /** The item's text. */
-  label: string;
-  /** Makes the item a link. */
-  href?: string;
-  /** Called when the item is picked (click, Enter, or release after press-and-drag). */
-  onSelect?: () => void;
-  /** Draw a separator line above this item. */
-  separator?: boolean;
-  /** Shown but not pickable. */
-  disabled?: boolean;
-  /** An icon before the label: any element, sized 20 × 20 by `.lg-menu-item-icon`. */
-  icon?: ReactNode;
-}
-
-/** Props for `GlassMenu`. */
-export interface GlassMenuProps {
-  /** The button's content: text, an icon, or both. */
-  label: ReactNode;
-  /** Accessible name for the button and panel, when `label` isn't plain text. */
-  'aria-label'?: string;
-  items: GlassMenuItem[];
-  /** Controlled open state. Pair with `onOpenChange`; omit to let the menu open itself. */
-  open?: boolean;
-  /** Called when the menu opens or closes. */
-  onOpenChange?: (open: boolean) => void;
-  /**
-   * Glass for the button and the panel: Apple's `regular` (which turns light or dark with what's
-   * behind it) by default; `liquid` shows more refraction.
-   * @default 'regular'
-   */
-  preset?: PresetName;
-  /** Parameters over the preset, for both button and panel. */
-  material?: GlassMaterial;
-  /**
-   * The side the panel opens on when it fits there; chosen once per opening, never flipped while
-   * open.
-   * @default 'below'
-   */
-  side?: 'below' | 'above';
-  /** Which edges of the button and panel line up. @default 'auto' (the panel opens inward) */
-  align?: 'start' | 'end' | 'center' | 'auto';
-  className?: string;
-}
-
-/**
- * A glass button that opens a glass menu, after the iOS 26 contents menu: a 48 px capsule and a
- * 264 px panel (32 px corners, 42 px rows) that grows from the button. The panel opens in the
- * browser's top layer, so containers with `overflow: hidden` can't clip it, on a side chosen once
- * when it opens, and the page carries it with the button as it scrolls (see `bindMenu`).
- *
- * Click to toggle, or press and drag to an item and release to pick it. Arrow keys, Home and End
- * move between items, typing jumps to one; Escape closes. Needs `oneglass/controls.css`.
- *
- * @example
- * <GlassMenu label="Sort" items={[{ label: 'Newest', onSelect: () => sort('new') }, { label: 'Help', href: '/help' }]} />
- */
-export function GlassMenu({
-  label,
-  'aria-label': ariaLabel,
-  items,
-  open,
-  onOpenChange,
-  preset = 'regular',
-  material,
-  side,
-  align,
-  className,
-}: GlassMenuProps) {
-  const id = useId(),
-    button = useRef<HTMLButtonElement>(null),
-    panel = useRef<HTMLDivElement>(null),
-    control = useRef<ReturnType<typeof bindMenu> | null>(null),
-    change = useRef(onOpenChange),
-    latest = useRef(items);
-  change.current = onOpenChange;
-  latest.current = items;
-  useClientLayoutEffect(() => {
-    const bound = bindMenu(button.current!, panel.current!, {
-      side,
-      align,
-      onOpenChange: (next) => change.current?.(next),
-    });
-    control.current = bound;
-    return () => {
-      bound.dispose();
-      control.current = null;
-    };
-  }, [side, align]);
-  useClientLayoutEffect(() => {
-    if (open !== undefined && control.current && control.current.open !== open) control.current.set(open);
-  }, [open]);
-  const name = ariaLabel ?? (typeof label === 'string' ? label : undefined);
-  // The glass lies behind its label, so it has to be asked; controls.css turns what lies over it.
-  const scheme = preset === 'regular' ? 'backdrop' : undefined;
-  return (
-    <div className={className ? `lg-menu ${className}` : 'lg-menu'}>
-      <button type="button" className="lg-menu-button" ref={button} aria-label={ariaLabel}>
-        <Glass as="span" className="lg-menu-glass" preset={preset} scheme={scheme} material={{ radius: 24, ...material }} />
-        <span data-glass-exclude>{label}</span>
-      </button>
-      <div id={id} className="lg-menu-panel" role="menu" aria-label={name} ref={panel} hidden>
-        <Glass as="span" className="lg-menu-glass" preset={preset} scheme={scheme} material={{ radius: 32, ...material }} />
-        <div className="lg-menu-content" data-glass-exclude>
-          {items.map((item, i) => (
-            <Fragment key={`${item.label}-${i}`}>
-              {item.separator && <hr className="lg-menu-separator" />}
-              {item.href ? (
-                // A disabled link loses its href, so it can't be focused or followed.
-                <a
-                  className="lg-menu-item"
-                  href={item.disabled ? undefined : item.href}
-                  aria-disabled={item.disabled || undefined}
-                  onClick={() => latest.current[i]?.onSelect?.()}
-                >
-                  {item.icon && <span className="lg-menu-item-icon">{item.icon}</span>}
-                  {item.label}
-                </a>
-              ) : (
-                <button
-                  type="button"
-                  className="lg-menu-item"
-                  disabled={item.disabled}
-                  onClick={() => latest.current[i]?.onSelect?.()}
-                >
-                  {item.icon && <span className="lg-menu-item-icon">{item.icon}</span>}
-                  {item.label}
-                </button>
-              )}
-            </Fragment>
-          ))}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 export {
   GlassButton,
   GlassCheckbox,
   GlassInput,
+  GlassPageControl,
   GlassProgress,
   GlassRadioGroup,
   GlassSearchField,
   GlassSegmentedControl,
   GlassSpinner,
   GlassStepper,
+  GlassToolbar,
   type GlassButtonProps,
   type GlassCheckboxProps,
   type GlassInputProps,
+  type GlassPageControlProps,
   type GlassProgressProps,
   type GlassRadioGroupProps,
   type GlassRadioItem,
@@ -1043,4 +905,23 @@ export {
   type GlassSegmentedControlProps,
   type GlassSpinnerProps,
   type GlassStepperProps,
+  type GlassToolbarItem,
+  type GlassToolbarProps,
 } from './controls';
+export {
+  GlassActionSheet,
+  GlassDialog,
+  GlassMenu,
+  GlassPopover,
+  GlassSelect,
+  GlassSheet,
+  type GlassAction,
+  type GlassActionSheetProps,
+  type GlassDialogProps,
+  type GlassMenuItem,
+  type GlassMenuProps,
+  type GlassPopoverProps,
+  type GlassSelectOption,
+  type GlassSelectProps,
+  type GlassSheetProps,
+} from './overlays';

@@ -48,6 +48,10 @@ export function toneWatch(
     timer = 0;
   return {
     current: () => current,
+    /** Whether anything follows the backdrop at all. */
+    get wanted() {
+      return marks || look().reads;
+    },
     /** The glass is drawing: whether to measure with this draw. Too soon, and it measures later. */
     due() {
       if (!marks && !look().reads) return false;

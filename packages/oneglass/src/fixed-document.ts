@@ -147,7 +147,10 @@ export function viewportCarrier(host: HTMLElement): HTMLElement | undefined {
   }
   return carrier;
 }
-export const isViewportFixed = (host: HTMLElement) => !!viewportCarrier(host);
+export const isViewportFixed = (host: HTMLElement) =>
+  // Glass in a dialog or popover comes and goes and has to be there on its first frame: a worker of
+  // its own would start too late. It also sits on the panel's glass, which this kind doesn't read.
+  !host.closest('dialog,[popover]') && !!viewportCarrier(host);
 
 /**
  * Where a slow scroll is now, between whole-pixel reads. Each change of a rounded `scrollY`

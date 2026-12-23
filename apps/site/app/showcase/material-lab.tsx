@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { memo, useCallback, useDeferredValue, useMemo, useState } from 'react';
 import { parameters, presetGroups, presets, type GlassMaterial, type ParameterSpec, type PresetName } from 'oneglass';
 import { Glass, GlassSlider } from 'oneglass/react';
 import { Art, type ArtKind } from './art';
@@ -30,6 +30,41 @@ function snippet(preset: PresetName, material: GlassMaterial) {
   return `<Glass\n  ${named}${props ? `\n  material={{ ${props} }}` : ''}\n/>`;
 }
 
+/** One parameter. Memoized: a drag re-renders the row it moves, not all of them. */
+const Row = memo(function Row({
+  spec,
+  value,
+  onChange,
+}: {
+  spec: ParameterSpec;
+  value: number;
+  onChange: (key: ParameterSpec['key'], value: number) => void;
+}) {
+  return (
+    <div className="lab-row">
+      <span aria-hidden="true">{spec.label}</span>
+      <GlassSlider
+        label={spec.label}
+        className="lab-slider"
+        min={spec.min}
+        max={spec.max}
+        step={spec.step}
+        value={value}
+        onChange={(next) => onChange(spec.key, next)}
+      />
+      <output>
+        {+value.toFixed(2)}
+        {spec.unit === '°' ? '°' : ''}
+      </output>
+    </div>
+  );
+});
+
+/** The code sample, rendered after the lens and the slider when a drag changes it every frame. */
+const Sample = memo(function Sample({ preset, material }: { preset: PresetName; material: GlassMaterial }) {
+  return <Code>{snippet(preset, material)}</Code>;
+});
+
 /**
  * Every `GlassMaterial` parameter as a slider, generated from the exported `parameters` table, on
  * a lens over a choice of backdrops. The code under the panel is the JSX for what you see.
@@ -43,6 +78,11 @@ export function MaterialLab({ preset, onPreset }: { preset: PresetName; onPreset
   const shown = useMemo<GlassMaterial>(() => ({ ...presets[preset].material, ...material }), [preset, material]);
   const value = (p: ParameterSpec) => (shown[p.key] as number | undefined) ?? p.default;
   const { width, height } = shapes[shape];
+  const sampled = useDeferredValue(material);
+  const change = useCallback(
+    (key: ParameterSpec['key'], next: number) => setOverrides((m) => ({ ...m, [key]: next })),
+    [],
+  );
 
   return (
     <div className="lab">
@@ -110,27 +150,12 @@ export function MaterialLab({ preset, onPreset }: { preset: PresetName; onPreset
               {parameters
                 .filter((p) => p.group === group)
                 .map((p) => (
-                  <div key={p.key} className="lab-row">
-                    <span aria-hidden="true">{p.label}</span>
-                    <GlassSlider
-                      label={p.label}
-                      className="lab-slider"
-                      min={p.min}
-                      max={p.max}
-                      step={p.step}
-                      value={value(p)}
-                      onChange={(next) => setOverrides((m) => ({ ...m, [p.key]: next }))}
-                    />
-                    <output>
-                      {+value(p).toFixed(2)}
-                      {p.unit === '°' ? '°' : ''}
-                    </output>
-                  </div>
+                  <Row key={p.key} spec={p} value={value(p)} onChange={change} />
                 ))}
             </details>
           ))}
         </div>
-        <Code>{snippet(preset, material)}</Code>
+        <Sample preset={preset} material={sampled} />
       </div>
     </div>
   );

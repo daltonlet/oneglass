@@ -1,3 +1,4 @@
+import { covered } from './motion';
 import { intersects, type Rect, type SceneRoot, type SourceElement } from './types';
 
 export type PaintContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -33,6 +34,8 @@ export interface DisplayList {
   measurements: number;
   /** A visible fixed or sticky element moves relative to the scene while it scrolls. */
   scrollSensitive: boolean;
+  /** Where the visible fixed and sticky elements were as the list was read, inside its area or not. */
+  stuck: Rect[];
   live: Set<SourceElement>;
   /** Scene-space boxes of registered live sources, used for partial invalidation. */
   liveBoxes: Map<SourceElement, Rect>;
@@ -72,7 +75,57 @@ export interface ReadOptions {
    * applies the element's opacity itself as it composites (it may be animating).
    */
   ownOpacity?: boolean;
+  /**
+   * With `only`: the glass and excluded elements around a lens that look through to what it sits
+   * on (see `beneath`). They are read, glass included, where other glass is skipped.
+   */
+  through?: ReadonlySet<Element>;
+  /**
+   * The dialog or popover the lens is in (see `overlay`). It lies over everything else, glass
+   * included, so other glass is read as it shows instead of being skipped.
+   */
+  over?: Element;
+  /** With `through`: the element holding the lens. What is stacked over it isn't behind the glass. */
+  below?: Element;
 }
+
+/**
+ * What a lens sits on when that isn't the page: a control's moving thumb inside glass or an element
+ * the scene leaves out (a card, a dialog, a segmented control's own track), or any lens among the
+ * content of a dialog or popover (a field, a button). `top` is the outermost of what's around it,
+ * `through` all of them on the way, with any glass laid behind the content as a sibling
+ * (`.lg-panel-glass`), and `holder` the thumb or the lens itself. A lens anywhere else sees the
+ * page, as glass doesn't refract the glass around it.
+ */
+export function beneath(host: Element) {
+  const marked = '[data-glass-lens],[data-glass-exclude]';
+  const inside = host.parentElement?.closest(marked);
+  if (!inside?.hasAttribute('data-glass-exclude')) return undefined;
+  // A panel in the top layer lies over whatever its button is in, so nothing further out counts.
+  const overlaid = (el: Element) => el.matches('[popover],dialog');
+  const panel = overlaid(inside),
+    holder = panel ? host : inside;
+  const through = new Set<Element>();
+  let top: Element | undefined;
+  for (let el = panel ? inside : holder.parentElement?.closest(marked); el; el = el.parentElement?.closest(marked)) {
+    through.add(el);
+    top = el;
+    if (overlaid(el)) break;
+  }
+  if (!top) return undefined;
+  let behind = false;
+  for (let el: Element | null = holder; el && el !== top; el = el.parentElement)
+    for (let before = el.previousElementSibling; before; before = before.previousElementSibling)
+      if (before.hasAttribute('data-glass-lens')) {
+        through.add(before);
+        behind = true;
+      }
+  // The panel's own glass has none behind it: it sees the page.
+  return panel && !behind ? undefined : { holder, top, through };
+}
+
+/** The top-layer element a lens is in, if any: a dialog, or a menu's or select's popover. */
+export const overlay = (host: Element) => host.parentElement?.closest('[popover],dialog') ?? undefined;
 
 /**
  * Where a subtree can paint, in scene space: a rect, `false` for nowhere (hidden or excluded), or
@@ -959,6 +1012,7 @@ export function readScene(
     ops: [],
     measurements: 0,
     scrollSensitive: false,
+    stuck: [],
     live: new Set(),
     liveBoxes: new Map(),
   };
@@ -1403,6 +1457,22 @@ export function readScene(
   const before = (el: Element, s: CSSStyleDeclaration, b: Rect) => pseudo(el, s, b, '::before');
   const after = (el: Element, s: CSSStyleDeclaration, b: Rect) => pseudo(el, s, b, '::after');
 
+  /** Glass as it was last drawn, for a lens inside it (`through`). */
+  function glassPicture(canvas: HTMLCanvasElement) {
+    const box = local(canvas.getBoundingClientRect());
+    draw(
+      box,
+      (ctx) => {
+        try {
+          ctx.drawImage(canvas, box.x, box.y, box.width, box.height);
+        } catch {
+          // A canvas drawn by a worker that this browser won't copy: the page shows through instead.
+        }
+      },
+      box,
+    );
+  }
+
   /**
    * Walks one subtree into the list and returns where it paints. Reading the whole document's
    * styles on every read cost more than the area itself (on the showcase, 1,281 elements: 3 ms
@@ -1415,10 +1485,31 @@ export function readScene(
     options.extents?.set(el, extent);
     return extent;
   }
+  const stacked = options.below?.parentElement,
+    level = (el: Element) => parseInt(getComputedStyle(el).zIndex) || 0,
+    holderLevel = options.below ? level(options.below) : 0;
+  /**
+   * Glass (or a control's moving part, excluded from other glass) that lies under the dialog or
+   * popover the lens is in. Another popover or dialog doesn't, unless this one opened from it.
+   */
+  const underneath = (el: Element) =>
+    !!options.over &&
+    (el.contains(options.over) ||
+      (!el.matches('[popover],dialog') &&
+        (el.hasAttribute('data-glass-lens') || !!el.querySelector('[data-glass-lens]'))));
   function walkInto(el: Element): Extent {
+    if (el.hasAttribute('data-glass-canvas') && el.parentElement && (options.over || options.through?.has(el.parentElement))) {
+      const canvas = el instanceof HTMLCanvasElement ? el : el.querySelector('canvas');
+      if (canvas && getComputedStyle(el).visibility !== 'hidden') glassPicture(canvas);
+      return false;
+    }
+    if (covered.size && covered.has(el)) return null;
+    if (stacked && el.parentElement === stacked && el !== options.below && level(el) > holderLevel) return false;
     if (
-      el.hasAttribute('data-glass-lens') ||
-      el.hasAttribute('data-glass-exclude') ||
+      el === options.over ||
+      ((el.hasAttribute('data-glass-lens') || el.hasAttribute('data-glass-exclude')) &&
+        !options.through?.has(el) &&
+        !underneath(el)) ||
       /^(SCRIPT|STYLE|TEMPLATE|NOSCRIPT|HEAD|IFRAME)$/i.test(el.tagName) ||
       // Inside an SVG, `svg` below draws the shapes.
       (el instanceof SVGElement && !(el instanceof SVGSVGElement))
@@ -1458,6 +1549,7 @@ export function readScene(
       el !== document.documentElement &&
       el !== document.body &&
       (s.overflowX !== 'visible' || s.overflowY !== 'visible');
+    if (moves) list.stuck.push(b);
     // A box outside the area can still cast a shadow into it.
     if (!visible && clips) {
       const reach = s.boxShadow === 'none' ? 0 : shadowReach(parseShadows(s.boxShadow));

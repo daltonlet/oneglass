@@ -21,6 +21,7 @@ uniform vec4 light;    // angle (radians), sheen, sheen depth, adaptive
 uniform vec4 lobes;    // glow, glow spread, rim line, rim line width
 uniform vec4 shade;    // inner shadow, inner shadow width, light wrap, ambient rim
 uniform vec4 form;     // dome, corner smoothing, tint shade, clarity
+uniform vec4 body;     // elevation, shoulder
 const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
 // Signed distance to a rounded box centered at the origin, with its outward normal.
 // Smoothed corners start their curve earlier (at 1, 1.53 radii from the corner, as iOS's continuous
@@ -58,6 +59,19 @@ float bevelShare(float depth, vec2 halfSize, float r) {
 float bend(float x) {
   return mix(pow(x, shape.y), 1.0 - sqrt(max(1.0 - x * x, 0.0)), form.x);
 }
+// How far along the outward normal the lens looks, given the share of the rim's bend: the bend itself,
+// and what the glass's height adds, seen from where the bend already points (after Moerat).
+// A lens several times longer than it is tall is raised across its length only: text runs flat
+// through it up to the rim at its ends.
+float reached(float profile, float depth, vec2 halfSize, vec2 n) {
+  float rim = optics.x * profile;
+  if (body.x <= 0.0) return rim;
+  float ends = halfSize.x > halfSize.y ? n.x * n.x : n.y * n.y;
+  float longer = max(halfSize.x, halfSize.y) / max(min(halfSize.x, halfSize.y), 1.0);
+  float raised = body.x * (1.0 - ends * smoothstep(1.7, 2.4, longer));
+  float t = clamp(1.0 - (depth - min(rim, 0.0)) / max(min(halfSize.x, halfSize.y), 1.0), 0.0, 1.0);
+  return rim + raised * (1.0 - sqrt(max(1.0 - t * t, 0.0)));
+}
 // Tone (after Rida): remap luminance, keep chroma, then saturate; then tint.
 vec3 applyTone(vec3 rgb) {
   float L = dot(rgb, LUMA);
@@ -70,6 +84,13 @@ vec3 applyTone(vec3 rgb) {
 vec3 applyFinish(vec3 rgb, vec2 n, float depth, float x, vec2 local, vec2 halfSize) {
   vec2 toward = vec2(sin(light.x), -cos(light.x));
   float facing = dot(n, toward);
+  // The shoulder: shaded where the glass turns away under the light, deepest halfway in, and at the ends.
+  if (body.y > 0.0) {
+    float in01 = depth / max(min(halfSize.x, halfSize.y), 1.0);
+    float under = max(facing, 0.0) * smoothstep(0.0, 0.5, in01) * (1.0 - smoothstep(0.5, 0.94, in01));
+    float ends = (1.0 - abs(facing)) * (1.0 - smoothstep(0.16, 0.56, in01));
+    rgb *= 1.0 - body.y * (under + 0.7 * ends);
+  }
   // Bevel gleam: the surface normal tilts to the horizon across the rolled edge.
   float tilt = (1.0 - clamp(depth / max(gleam.y, 0.05), 0.0, 1.0)) * 1.5707963;
   // Light wrap carries a corner's full light onto the sides beside it (iOS 26's rim lit the whole
@@ -185,7 +206,7 @@ void main() {
   float x = bevelShare(depth, halfSize, r);
   float profile = bend(x);
   vec2 straight = shapeCenter + local / shape.zw;
-  vec2 bent = straight + n * (optics.x * profile);
+  vec2 bent = straight + n * reached(profile, depth, halfSize, n);
   float spread = optics.z * profile;
   // With a clear layer, only that layer bends: the frost lies flat beneath it (Apple's glass).
   float clarity = frostOn > 0.5 ? form.w : 0.0;
@@ -294,7 +315,7 @@ void main() {
       float depth = max(-ld, 0.0);
       float x = bevelShare(depth, lensBox.zw, r);
       float profile = bend(x);
-      vec2 q = lensBox.xy + lp / shape.zw + n * (optics.x * profile);
+      vec2 q = lensBox.xy + lp / shape.zw + n * reached(profile, depth, lensBox.zw, n);
       vec3 seen = decorated(q, 1.0);
       float spread = optics.z * profile;
       if (abs(spread) > 0.02) {
@@ -665,6 +686,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     gl.uniform4f(at('lobes'), m.glow, m.glowSpread, m.rimLine, m.rimLineWidth);
     gl.uniform4f(at('shade'), m.innerShadow, m.innerShadowWidth, m.lightWrap, m.ambient);
     gl.uniform4f(at('form'), m.dome, m.smoothing, m.tintShade, m.clarity);
+    gl.uniform4f(at('body'), m.elevation, m.shoulder, 0, 0);
   }
   let kernelSigma = NaN,
     kernel = gaussianKernel(1);

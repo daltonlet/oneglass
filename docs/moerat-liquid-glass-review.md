@@ -114,21 +114,23 @@ The same three pictures (busy color, dusk, black text on white) under SwiftUI's 
 
 Its motion is plain springs, and its rows, sheets and dialogs are DOM and CSS. Only melting needs its renderer. The menu's opening springs are the ones we already use.
 
-| Borrow                       | What it does                                                                                                                | Needs                               |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ----------------------------------- |
-| Switch                       | A drag changes its mind every 25 px, in either direction; the color has a slower spring of its own (r.68 on, r.4 off)       | Nothing new                         |
-| Slider                       | A flick carries on (0.099 s of its speed); past an end the rail stretches and thins to 4 px                                 | Nothing new                         |
-| Tab bar                      | The whole bar swells and leans under a press; the lens stays up until it's within 8 px of its tab; the bar folds to one tab | Tab bar work                        |
-| Stretch                      | Follows acceleration on both axes, and drifts, where ours follows speed                                                     | `deform`                            |
-| Menu rows                    | Icons, subtitles, checkmarks, headings, a row of actions, destructive items, submenus                                       | DOM and CSS                         |
-| New controls                 | Select, dialog, action sheet, popover, toolbar, page control, expanding search                                              | DOM, CSS and our popover primitives |
-| Button melting into its menu | The two shapes join as they part                                                                                            | A second shape in the lens shader   |
+| What it does                                                                                                                      | Here                                                                                                                   |
+| --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| **Switch:** a drag changes its mind every 25 px, in either direction; the color has a slower spring of its own (r.68 on, r.4 off) | The color springs, taken. The side flips at half the travel, under the finger                                          |
+| **Slider:** a flick carries on (0.099 s of its speed); past an end the rail stretches and thins                                   | Taken                                                                                                                  |
+| **Selection:** no bounce, and the lens stays up until it's within 8 px of its place                                               | Taken for the segmented control (`selectionLift`); not yet for the tab bar                                             |
+| **Tab bar:** the whole bar swells and leans under a press, and folds to one tab                                                   | Not yet                                                                                                                |
+| **Menu rows:** icons, subtitles, checkmarks, headings, destructive items, a row of actions, submenus                              | All but the row of actions and submenus                                                                                |
+| **Controls:** select, dialog, action sheet, popover, toolbar, page control, expanding search                                      | All but expanding search, sized and timed from iOS 27.2 rather than from theirs; a sheet as well                       |
+| **Button melting into its menu:** the two shapes join as they part                                                                | iOS 27's menus open over their button, which shrinks and fades into the panel (`cover`). No second shape in the shader |
+
+The thumbs' glass is fitted to iOS 27.2 as filmed in the Simulator, not to Moerat's: see [apple-glass.md](apple-glass.md).
 
 ## Next
 
 1. **The iPhone experiment.** Their comments say WebKit copies every worker-owned canvas whenever the worker draws, and all of them when the page scrolls. `playground/canvas-cost.html` measures it. Desktop Safari 26.6 showed no cost at all: 120 fps with 12 idle canvases, still or scrolling, whoever owned them. If the phone differs, a smaller canvas for each bar would pay.
-2. **The switch, slider and tab bar behavior** above, then richer menu rows.
-3. **The missing controls,** Select and Dialog first.
+2. **The tab bar's press:** the bar swelling and leaning, and the lens staying up until it lands.
+3. **Expanding search, submenus and a menu's row of actions.**
 
 ## Not taken
 

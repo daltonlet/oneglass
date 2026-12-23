@@ -2,7 +2,7 @@ import { mixMaterial, type GlassMaterial } from './material';
 import {
   animator,
   bounces,
-  deform,
+  lensFlex,
   liftMachine,
   reducedMotion,
   rubberBand,
@@ -24,7 +24,7 @@ export interface ThumbOptions {
   rest?: GlassMaterial;
   /** Defaults to `thumbHeld` for a switch and `sliderThumbHeld` for a slider. */
   held?: GlassMaterial;
-  /** Thumb scale when fully lifted. Defaults to ×1.386 for a switch (36.8 × 23.2 → 51 × 32) and ×1.667 for a slider (36 × 24 → 60 × 40). */
+  /** Thumb scale when fully lifted. Defaults to 37 × 24 → 58 × 38.3 for a switch and 57.4 × 37.2 for a slider. */
   grow?: { x: number; y: number };
   /** @default controlLift */
   lift?: LiftSpec;
@@ -38,80 +38,91 @@ export const thumbRest: GlassMaterial = {
   specular: 0.2, specularWidth: 1.5, specularPower: 2, glint: 0.5, sheen: 0, rimLine: 0, innerShadow: 0,
 };
 /*
- * The lifted thumbs, after Glisse's switch and slider: the white face clears to a 15% (switch) or
- * 5% (slider) veil, under a fine rim lit from the upper left, as Apple's glass. Through the
- * switch's thumb the track shows smaller (0.75×) and saturated; through the slider's, larger
- * (1.15×) and bent in at the rim.
+ * The lifted thumbs, fitted to iOS 27's (filmed in the Simulator; docs/apple-glass.md): clear glass
+ * whose rim rolls what is under its edge inward, lit from above over a shaded shoulder, inside a
+ * fine dark hairline.
  */
 // prettier-ignore
-const heldRim = {
-  lightAngle: -45, specular: 0.9, specularWidth: 1.22, specularPower: 1.5, lightWrap: 1, glint: 0.6,
-  sheen: 0, rimLine: 0, innerShadow: 0,
+const heldGlass = {
+  radius: 999, dome: 1, curvature: 2.5, magnify: 1, magnifyY: 0, blur: 0,
+  lift: 0, gain: 1, curve: 0, tintColor: '#ffffff',
+  lightAngle: 0, specularWidth: 1.5, specularPower: 2, glint: 1, sheen: 0, rimLine: 0, innerShadow: 0,
+  outline: 1, outlineEven: 0.85, smoothing: 0.5,
 };
-/** The switch's lifted thumb: the track shows smaller (0.75×) and saturated 1.45×, under a 15% white veil and a bright rim. */
+/** The switch's lifted thumb: it floats, so the track shows smaller through it, flaring out again at the rim. */
 // prettier-ignore
 export const thumbHeld: GlassMaterial = {
-  ...heldRim, radius: 999, refraction: -2, bevel: 4, curvature: 3, magnify: 0.75, magnifyY: 0, dispersion: 0.5,
-  blur: 0.3, lift: 0, gain: 1, curve: 0, saturation: 1.45, tint: 0.15, tintColor: '#ffffff',
+  ...heldGlass, refraction: -11.5, bevel: 7, elevation: 19.5, dispersion: 0.15,
+  saturation: 1.1, tint: 0.08, shoulder: 0.13, specular: 0.55,
 };
-/** The slider's lifted thumb: the track shows larger (1.15×), bent in at the rim, under a 5% white veil and a bright rim. */
+/** The slider's lifted thumb: the rail runs straight through it and flares at the rim. */
 // prettier-ignore
 export const sliderThumbHeld: GlassMaterial = {
-  ...heldRim, radius: 999, refraction: -6, bevel: 6, curvature: 3, magnify: 1.15, magnifyY: 0, dispersion: 1,
-  blur: 0, lift: 0, gain: 1, curve: 0, saturation: 1.2, tint: 0.05, tintColor: '#ffffff',
+  ...heldGlass, refraction: -11, bevel: 6.7, elevation: 0, dispersion: 0.3,
+  saturation: 1.1, tint: 0.05, shoulder: 0.09, specular: 0.55,
 };
 
-/** The switch's thumb grows evenly from 36.8 × 23.2 at rest to 51 × 32.1 while held (Glisse's 0.65 → 0.9). */
-const SWITCH_GROWTH = { x: 0.9 / 0.65, y: 0.9 / 0.65 };
-/** The slider's thumb grows from 36 × 24 to 60 × 40 (Glisse's 0.6 → 1). */
-const SLIDER_GROWTH = { x: 1 / 0.6, y: 1 / 0.6 };
-/** The switch thumb's travel and its colour: overdamped (ζ1.26, r0.20; Glisse's 1000/80). */
-const SWITCH_SPRING: SpringSpec = { dampingRatio: 1.26, response: 0.2 };
+/** Held glass on a dark page: a faint gray veil, and a rim that barely catches the light. */
+export const darkHeld = (held: GlassMaterial, veil: number): GlassMaterial => ({
+  ...held, tint: veil, specular: 0.14, outlineEven: 1, shoulder: (held.shoulder ?? 0) * 1.5,
+});
+
+/** The switch's thumb grows from 37 × 24 at rest to 58 × 38.3 while held (iOS 27). */
+const SWITCH_GROWTH = { x: 58 / 37, y: 115 / 72 };
+/** The slider's thumb grows from 37 × 24 to 57.4 × 37.2. */
+const SLIDER_GROWTH = { x: 1.55, y: 1.55 };
+const switchDark = darkHeld(thumbHeld, 0.1),
+  sliderDark = darkHeld(sliderThumbHeld, 0.09);
+/** A thumb's travel once it's let go or tapped across, and the track's color each way (UiUi's). */
+const TRAVEL: SpringSpec = { dampingRatio: 1, response: 0.3 },
+  COLOR_ON: SpringSpec = { dampingRatio: 1, response: 0.68 },
+  COLOR_OFF: SpringSpec = { dampingRatio: 1, response: 0.4 };
+/** How a thumb pulls past its ends: up to 12 px, as iOS's rubber band. */
+const pull = (over: number) => rubberBand(over, 12, 0.55);
 
 /** A length from computed style, unrounded (offsetWidth rounds to whole pixels). */
 const px = (element: Element, property: 'width' | 'left') => parseFloat(getComputedStyle(element)[property]) || 0;
 
-const smoothstep = (a: number, b: number, x: number) => {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-};
-
 /** What a control can add to a thumb beyond `ThumbOptions`: sizes and looks that change. */
 export interface ThumbInternals {
-  /** The growth while held, read each frame (a segmented control's depends on its segment's size). */
-  growOf?: () => { x: number; y: number };
+  /** The growth while held, for the thumb's size (a segmented control's grows by a set length). */
+  growOf?: (width: number, height: number) => { x: number; y: number };
   /** The resting material for the lens's scheme (a segmented control's thumb is gray when dark). */
   restOf?: (dark: boolean) => GlassMaterial;
+  /** The held material for the lens's scheme, when the caller gave no `held` of its own. */
+  heldOf?: (dark: boolean) => GlassMaterial;
 }
 
 /**
- * Lift, squash, and material for a glass thumb. `place` positions it; the thumb is scaled about
- * its center, so its layout box stays put. While mostly lifted it carries `data-lifted`, so a
- * control can raise it over its labels (which its lens then draws).
+ * Lift, flex and material for a glass thumb. Set `x` and call `step` once a frame; the thumb is
+ * scaled about its center, so its layout box stays put. While its glass is clear it carries
+ * `data-lifted`, so a control can raise it over its labels (which its lens then draws).
  */
 export function glassThumb(thumb: HTMLElement, options: ThumbOptions & ThumbInternals) {
-  const rest = options.rest ?? thumbRest,
-    held = options.held ?? thumbHeld,
-    grow = options.grow ?? SWITCH_GROWTH;
+  const heldOf = options.heldOf ?? ((dark: boolean) => (dark ? switchDark : thumbHeld));
   const lift = liftMachine(options.lift ?? controlLift),
-    squash = deform();
+    flex = lensFlex();
   let x = 0,
+    width = 0,
+    height = 0,
     shownClear = -1,
     shownDark = false,
+    shownLift = '',
+    shownTransform = '',
     lifted = false;
   const lens = () => (typeof options.lens === 'function' ? options.lens() : options.lens);
+  const growth = () => options.growOf?.(width, height) ?? options.grow ?? SWITCH_GROWTH;
   function paint() {
     const l = lift.value,
-      clear = smoothstep(0.05, 0.6, l),
-      g = options.growOf?.() ?? grow;
-    // The deform shares a third of its stretch with the thumb, as in Rida's switch.
-    const s = 1 + squash.shape * 0.3;
-    const sx = (1 + (g.x - 1) * l) * s,
-      sy = (1 + (g.y - 1) * l) / s;
-    thumb.style.transform = `translateX(${x}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
-    thumb.style.setProperty('--lift', l.toFixed(3));
-    if (l > 0.3 !== lifted) {
-      lifted = l > 0.3;
+      clear = lift.clear,
+      g = growth();
+    const transform = `translateX(${(x + flex.offset).toFixed(2)}px) scale(${((1 + (g.x - 1) * l) * flex.x).toFixed(4)}, ${((1 + (g.y - 1) * l) * flex.y).toFixed(4)})`;
+    // Written only when it changes: a held thumb at rest leaves the page alone.
+    if (transform !== shownTransform) thumb.style.transform = shownTransform = transform;
+    const amount = clear.toFixed(3);
+    if (amount !== shownLift) thumb.style.setProperty('--lift', (shownLift = amount));
+    if (clear > 0.9 !== lifted) {
+      lifted = clear > 0.9;
       thumb.toggleAttribute('data-lifted', lifted);
     }
     const quantized = Math.round(clear * 200) / 200;
@@ -119,22 +130,45 @@ export function glassThumb(thumb: HTMLElement, options: ThumbOptions & ThumbInte
     const dark = target?.scheme?.() === 'dark';
     if (target && (quantized !== shownClear || dark !== shownDark)) {
       // The lift spring already eases this; a material transition on top would lag it.
-      target.update(mixMaterial(options.restOf?.(dark) ?? rest, held, quantized), { transition: false });
+      const rest = options.restOf?.(dark) ?? options.rest ?? thumbRest;
+      target.update(mixMaterial(rest, options.held ?? heldOf(dark), quantized), { transition: false });
       shownClear = quantized;
       shownDark = dark;
     }
   }
   return {
     lift,
-    squash,
+    /** Advance the lift and the flex, and draw. Returns whether anything is still moving. */
+    step(dt: number) {
+      let moving = lift.step(dt);
+      if (moving || lift.value > 0.001) {
+        const g = lift.phase === 'falling' ? { x: 1, y: 1 } : growth();
+        moving = flex.step(dt, x, width * g.x || 1, height * g.y || 1) || moving;
+      } else flex.reset();
+      paint();
+      return moving;
+    },
+    /** Read the thumb's size again and put it at `at`, with no motion. */
+    place(at: number) {
+      width = thumb.offsetWidth;
+      height = thumb.offsetHeight;
+      x = at;
+      flex.reset();
+      paint();
+    },
+    /** The thumb's width changed (a selection between segments of different widths). */
+    resize(to: number) {
+      width = to;
+    },
+    get width() {
+      return width;
+    },
     set x(value: number) {
-      squash.track(value);
       x = value;
     },
     get x() {
       return x;
     },
-    paint,
     /** Re-apply the material, for example after the lens attaches. */
     refresh() {
       shownClear = -1;
@@ -174,13 +208,14 @@ export function bindSwitch(
     ignoreClick = false;
   const events = new AbortController(),
     on = { signal: events.signal };
-  const glass = glassThumb(thumb, { grow: SWITCH_GROWTH, ...options });
-  // The thumb's travel and the track's green, both on Glisse's overdamped spring.
-  const position = new Spring(0, SWITCH_SPRING),
-    color = new Spring(initial ? 1 : 0, SWITCH_SPRING, { displacement: 1e-3, speed: 1e-2 });
-  let shownColor = -1;
-  // The thumb's inset from the track's ends comes from CSS (1.4 px), unrounded.
-  const travel = () => Math.max(1, px(button, 'width') - px(thumb, 'width') - px(thumb, 'left') * 2);
+  const glass = glassThumb(thumb, options);
+  const position = new Spring(0, TRAVEL),
+    color = new Spring(initial ? 1 : 0, COLOR_ON, { displacement: 1e-3, speed: 1e-2 });
+  let shownColor = -1,
+    span = 1;
+  // The thumb's inset from the track's ends comes from CSS, unrounded.
+  const measure = () =>
+    (span = Math.max(1, px(button, 'width') - px(thumb, 'width') - px(thumb, 'left') * 2));
   const paintColor = () => {
     const value = Math.round(Math.max(0, Math.min(1, color.value)) * 1000) / 1000;
     if (value === shownColor) return;
@@ -196,22 +231,19 @@ export function bindSwitch(
     glass.x = position.value;
     const coloring = color.step(dt);
     paintColor();
-    const lifting = glass.lift.step(dt);
-    const squashing = glass.squash.step(dt);
-    glass.paint();
-    return moving || coloring || lifting || squashing || pointer !== null;
+    return glass.step(dt) || moving || coloring;
   });
   function show(v: boolean) {
     shown = v;
     button.dataset.on = String(v);
-    color.to(v ? 1 : 0);
+    if (color.target !== Number(v)) color.to(Number(v), v ? COLOR_ON : COLOR_OFF);
   }
   function set(v: boolean, emit = false) {
     const changed = checked !== v;
     checked = v;
     show(v);
     button.setAttribute('aria-checked', String(v));
-    position.to(v ? travel() : 0);
+    if (pointer === null) position.to(v ? span : 0, TRAVEL);
     drive.wake();
     const field = fieldOf();
     if (field && field.checked !== v) {
@@ -228,9 +260,9 @@ export function bindSwitch(
   show(initial);
   color.snap(initial ? 1 : 0);
   paintColor();
-  position.snap(initial ? travel() : 0);
-  glass.x = position.value;
-  glass.squash.reset();
+  measure();
+  position.snap(initial ? span : 0);
+  glass.place(position.value);
   glass.refresh();
   button.addEventListener(
     'pointerdown',
@@ -254,15 +286,14 @@ export function bindSwitch(
     (e) => {
       if (pointer !== e.pointerId) return;
       const dx = e.clientX - startX;
-      if (Math.abs(dx) > 4) dragging = true;
-      if (!dragging) return;
-      const span = travel(),
-        raw = from + dx;
-      const clamped = Math.max(0, Math.min(span, raw));
-      // Past either end the thumb follows a twenty-second of the way (Glisse's overshoot).
-      position.to(clamped + (stretches ? (raw - clamped) / 22 : 0));
-      // The colour, and the side it lands on, flip at half the travel.
-      show(clamped > span / 2);
+      const raw = from + dx,
+        clamped = Math.max(0, Math.min(span, raw));
+      // The thumb is under the finger from the first pixel, and pulls a little way past the ends.
+      position.snap(clamped + (stretches && !reducedMotion() ? pull(raw - clamped) : 0));
+      // A small slip is still a tap.
+      if (Math.abs(dx) > 6) dragging = true;
+      // The color, and the side it lands on, flip at half the travel.
+      if (dragging) show(clamped > span / 2);
       drive.wake();
     },
     on,
@@ -292,9 +323,10 @@ export function bindSwitch(
   );
   button.addEventListener('contextmenu', (e) => pointer !== null && e.preventDefault(), on);
   const resize = new ResizeObserver(() => {
-    position.snap(checked ? travel() : 0);
-    glass.x = position.value;
-    glass.paint();
+    if (pointer !== null) return;
+    measure();
+    position.snap(checked ? span : 0);
+    glass.place(position.value);
   });
   resize.observe(button);
   return {
@@ -309,6 +341,22 @@ export function bindSwitch(
   };
 }
 
+/*
+ * A slider after iOS's, with UiUi's numbers (by way of Moerat's Liquid Glass): the thumb is under
+ * the finger, a press beside it brings it over on a spring, a flick carries on a tenth of a second's
+ * worth, and pulled past an end it takes the rail along, stretched and thinned.
+ */
+const SEEK: SpringSpec = { dampingRatio: 0.8, response: 0.4 },
+  GLIDE: SpringSpec = { dampingRatio: 1, response: 0.3 },
+  FLICK = { seconds: 0.099, least: 10 },
+  RAIL = { drift: 0.77, stretch: 0.73, thin: 4 / 6 };
+
+/**
+ * Drive a slider: `input` is a native range input, which keeps the value, the keyboard and
+ * assistive technology; `thumb` its glass thumb. Both sit in the slider's box, whose pointer
+ * presses this handles itself (see `oneglass/controls.css` for the markup). `change` is called
+ * at most once a frame.
+ */
 export function bindSlider(
   input: HTMLInputElement,
   thumb: HTMLElement,
@@ -317,95 +365,181 @@ export function bindSlider(
 ) {
   const events = new AbortController(),
     on = { signal: events.signal };
-  const glass = glassThumb(thumb, { held: sliderThumbHeld, grow: SLIDER_GROWTH, ...options });
-  // The filled part of the track ends under the thumb's center.
-  const root = input.parentElement;
-  const fill = () => root?.style.setProperty('--lg-fill', `${(follow.value + thumb.offsetWidth / 2).toFixed(1)}px`);
-  // Keyboard and programmatic changes glide (Rida's follow spring); a held thumb tracks the finger.
-  const follow = new Spring(0, { dampingRatio: 0.75, response: 0.3 });
-  let pointer: number | null = null,
-    over = 0,
-    // Whether the thumb may stretch past the ends (not under `overscroll-behavior-x: none`).
-    stretches = true;
-  const position = () => {
+  const glass = glassThumb(thumb, {
+    grow: SLIDER_GROWTH,
+    heldOf: (dark) => (dark ? sliderDark : sliderThumbHeld),
+    ...options,
+  });
+  // The slider follows the pointer itself; until now (or without scripts) the browser's own did.
+  const pointerEvents = input.style.pointerEvents;
+  input.style.pointerEvents = 'none';
+  const root = input.parentElement ?? input,
+    rails = root.querySelectorAll<HTMLElement>('.lg-slider-track, .lg-slider-fill');
+  const follow = new Spring(0, GLIDE, { displacement: 1e-2, speed: 1e-1 }),
+    over = new Spring(0, GLIDE, { displacement: 1e-2, speed: 1e-1 });
+  // How far the thumb travels, in px.
+  let rail = 0,
+    shownFill = '',
+    shownRail = '';
+  let grab:
+    | {
+        id: number;
+        /** Where the finger went down, where it is, and where the thumb was then. */
+        x: number;
+        to: number;
+        at: number;
+        /** The thumb is under the finger, rather than on its way to it. */
+        direct: boolean;
+        /** Whether the thumb may pull past the ends (not under `overscroll-behavior-x: none`). */
+        stretches: boolean;
+        value: number;
+        speed: number;
+        movedAt: number;
+      }
+    | undefined;
+  const range = () => {
     const min = Number(input.min || 0),
       max = Number(input.max || 100);
-    const fraction = (input.valueAsNumber - min) / (max - min || 1);
-    return fraction * Math.max(0, input.clientWidth - thumb.offsetWidth);
+    return { min, size: max - min || 1 };
   };
+  const rested = () => {
+    const { min, size } = range();
+    return ((input.valueAsNumber - min) / size) * rail;
+  };
+  /** Steps too small to see one by one: the thumb stays under the finger, and only the value steps. */
+  const smooth = () => input.step === 'any' || (Number(input.step || 1) / range().size) * rail < 6;
+  const setAt = (at: number) => {
+    const { min, size } = range(),
+      before = input.value;
+    // The input rounds it to a step.
+    input.value = String(min + (rail ? Math.max(0, Math.min(1, at / rail)) : 0) * size);
+    if (input.value !== before) input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  function paint() {
+    // The filled part of the rail ends under the thumb's center.
+    const fill = `${(follow.value + glass.width / 2).toFixed(1)}px`;
+    if (fill !== shownFill) root.style.setProperty('--lg-fill', (shownFill = fill));
+    const p = over.value,
+      by = Math.abs(p),
+      length = rail + glass.width || 1;
+    const transform =
+      by < 0.01
+        ? ''
+        : `translateX(${(p * RAIL.drift).toFixed(2)}px) scale(${(1 + (by * RAIL.stretch) / length).toFixed(4)}, ${(1 - (by / 12) * RAIL.thin).toFixed(4)})`;
+    if (transform !== shownRail) {
+      shownRail = transform;
+      for (const part of rails) {
+        part.style.transformOrigin = transform && `${length / 2}px 50%`;
+        part.style.transform = transform;
+      }
+    }
+  }
   const drive = animator((dt) => {
-    const target = position() + rubberBand(over, 6, 0.12);
-    if (pointer !== null || reducedMotion()) follow.snap(target);
-    else follow.to(target);
-    const moving = follow.step(dt);
-    glass.x = follow.value;
-    fill();
-    const lifting = glass.lift.step(dt);
-    const squashing = glass.squash.step(dt);
-    glass.paint();
-    return moving || lifting || squashing || pointer !== null;
+    const reduced = reducedMotion();
+    if (grab) {
+      const raw = grab.at + grab.to - grab.x,
+        clamped = Math.max(0, Math.min(rail, raw));
+      setAt(clamped);
+      const target = smooth() ? clamped : rested();
+      if (Math.abs(follow.value - target) < 1) grab.direct = true;
+      if (reduced || (grab.direct && smooth())) follow.snap(target);
+      else follow.to(target, SEEK);
+      over.snap(grab.stretches && !reduced ? pull(raw - clamped) : 0);
+    } else {
+      if (reduced) follow.snap(rested());
+      else follow.to(rested(), follow.spec);
+      over.to(0);
+    }
+    const moving = [follow.step(dt), over.step(dt)].includes(true);
+    glass.x = follow.value + over.value * (RAIL.drift + RAIL.stretch / 2);
+    paint();
+    return glass.step(dt) || moving;
   });
   input.addEventListener(
     'input',
     () => {
+      if (!grab) follow.spec = GLIDE;
       drive.wake();
       change(input.valueAsNumber);
     },
     on,
   );
-  input.addEventListener(
+  root.addEventListener(
     'pointerdown',
     (e) => {
-      if (!e.isPrimary || e.button !== 0 || input.disabled) return;
-      pointer = e.pointerId;
-      stretches = bounces(input, 'x') && bounces(root, 'x');
+      if (!e.isPrimary || e.button !== 0 || input.disabled || grab) return;
+      const at = e.clientX - root.getBoundingClientRect().left - glass.width / 2;
+      const onThumb = Math.abs(at - follow.value) <= Math.max(24, glass.width / 2);
+      grab = {
+        id: e.pointerId,
+        x: e.clientX,
+        to: e.clientX,
+        // Taking the thumb by its edge doesn't move it; a press beside it does.
+        at: onThumb ? follow.value : at,
+        direct: onThumb,
+        stretches: bounces(input, 'x') && bounces(root, 'x'),
+        value: input.valueAsNumber,
+        speed: 0,
+        movedAt: performance.now(),
+      };
+      root.setPointerCapture(grab.id);
+      // The browser would focus whatever is under the finger instead, and may start a selection.
+      e.preventDefault();
+      input.focus({ preventScroll: true, focusVisible: false } as FocusOptions);
       if (!reducedMotion()) glass.lift.press();
       drive.wake();
     },
     on,
   );
-  input.addEventListener(
+  root.addEventListener(
     'pointermove',
     (e) => {
-      if (pointer !== e.pointerId) return;
-      // Past either end the thumb follows a little way on a rubber band.
-      const box = input.getBoundingClientRect(),
-        half = thumb.offsetWidth / 2;
-      const lo = box.left + half,
-        hi = box.right - half;
-      over = !stretches ? 0 : e.clientX < lo ? e.clientX - lo : e.clientX > hi ? e.clientX - hi : 0;
+      if (grab?.id !== e.pointerId) return;
+      const now = performance.now(),
+        seconds = (now - grab.movedAt) / 1000;
+      if (seconds > 0.001) {
+        grab.speed += 0.4 * ((e.clientX - grab.to) / seconds - grab.speed);
+        grab.movedAt = now;
+      }
+      grab.to = e.clientX;
       drive.wake();
     },
     on,
   );
   const release = (e: PointerEvent) => {
-    if (pointer !== e.pointerId) return;
-    pointer = null;
-    over = 0;
+    if (grab?.id !== e.pointerId) return;
+    const { speed, movedAt, value, x, to, at, direct } = grab;
+    const flick = speed * FLICK.seconds;
+    grab = undefined;
+    const moving = e.type === 'pointerup' && direct && performance.now() - movedAt < 50 && Math.abs(flick) >= FLICK.least;
+    setAt(at + to - x + (moving && !reducedMotion() ? flick : 0));
+    follow.spec = moving ? { dampingRatio: 1, response: 0.4 } : follow.spec === SEEK ? SEEK : GLIDE;
+    if (input.valueAsNumber !== value) input.dispatchEvent(new Event('change', { bubbles: true }));
     glass.lift.release();
     drive.wake();
   };
   for (const name of ['pointerup', 'pointercancel', 'lostpointercapture'] as const)
-    input.addEventListener(name, release, on);
-  const resize = new ResizeObserver(() => {
-    follow.snap(position());
-    glass.x = follow.value;
-    fill();
-    glass.paint();
-  });
+    root.addEventListener(name, release, on);
+  const place = () => {
+    rail = Math.max(0, input.clientWidth - thumb.offsetWidth);
+    follow.snap(rested());
+    over.snap(0);
+    glass.place(follow.value);
+    paint();
+  };
+  const resize = new ResizeObserver(() => !grab && place());
   resize.observe(input);
-  follow.snap(position());
-  glass.x = follow.value;
-  fill();
-  glass.squash.reset();
+  place();
   glass.refresh();
   return {
     set(value: number) {
       input.value = String(value);
+      if (!grab) follow.spec = GLIDE;
       drive.wake();
     },
     refresh: glass.refresh,
     dispose() {
+      input.style.pointerEvents = pointerEvents;
       resize.disconnect();
       events.abort();
       drive.dispose();

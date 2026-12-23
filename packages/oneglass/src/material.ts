@@ -88,6 +88,14 @@ export interface GlassMaterial {
   // ---- Refraction ----
 
   /**
+   * How far the glass floats above the page, as iOS's lifted thumbs do: toward the rim it shows
+   * what lies up to this many px further out, so things seen through it look smaller there and
+   * full size in the middle. The rim's own bend (`refraction`) comes on top.
+   * @default 0
+   * @range 0–40
+   */
+  elevation?: number;
+  /**
    * Largest displacement at the rim, in CSS px. Negative samples inward, magnifying the edge into
    * a rolled lip (the iOS look). Positive samples outward, drawing content in before it arrives
    * under the glass.
@@ -288,6 +296,13 @@ export interface GlassMaterial {
    */
   outlineEven?: number;
   /**
+   * Soft shading just inside the lit edge, where the glass curves away under the light, and a
+   * little at its ends: what gives a clear lens its body on a plain background.
+   * @default 0
+   * @range 0–0.5
+   */
+  shoulder?: number;
+  /**
    * Darkening of the rim facing away from the light.
    * @default 0
    * @range 0–1
@@ -363,6 +378,7 @@ export const parameters: ParameterSpec[] = [
   spec('dome', 'Dome', 'Shape', 0, [0, 1, 0.01], [0, 1]),
   spec('smoothing', 'Smoothing', 'Shape', 0, [0, 1, 0.01], [0, 1]),
   spec('refraction', 'Refraction', 'Refraction', 11, [-80, 120, 0.5], [-256, 256], 'px'),
+  spec('elevation', 'Elevation', 'Refraction', 0, [0, 40, 0.5], [0, 128], 'px'),
   spec('magnify', 'Magnify', 'Refraction', 1, [0.5, 2, 0.01], [0.1, 4]),
   spec('magnifyY', 'Magnify Y', 'Refraction', 0, [0, 2, 0.01], [0, 4]),
   spec('dispersion', 'Dispersion', 'Refraction', 0.9, [0, 24, 0.1], [0, 64], 'px'),
@@ -390,6 +406,7 @@ export const parameters: ParameterSpec[] = [
   spec('rimLineWidth', 'Rim width', 'Light', 1, [0.25, 6, 0.05], [0.05, 32], 'px'),
   spec('outline', 'Outline', 'Light', 0, [0, 1, 0.01], [0, 1]),
   spec('outlineEven', 'Outline top', 'Light', 0, [0, 1, 0.01], [0, 1]),
+  spec('shoulder', 'Shoulder', 'Light', 0, [0, 0.5, 0.005], [0, 1]),
   spec('innerShadow', 'Inner shadow', 'Light', 0, [0, 1, 0.01], [0, 1]),
   spec('innerShadowWidth', 'Shadow width', 'Light', 8, [1, 48, 0.5], [0.5, 256], 'px'),
   spec('adaptive', 'Adaptive', 'Light', 0, [0, 1, 0.01], [0, 1]),
@@ -512,11 +529,28 @@ export function normalize(material: GlassMaterial): ResolvedMaterial {
 /** How far outside the glass the rim gathers color (`ambient`), in CSS px. */
 export const AMBIENT_REACH = 24;
 /**
+ * How far outside the glass an elevated lens looks (the shader's own sums, at a few depths): the
+ * rim's inward bend and the glass's thickness take most of the elevation back.
+ */
+function elevatedReach(m: ResolvedMaterial, half: number) {
+  const dome = (t: number) => 1 - Math.sqrt(Math.max(0, 1 - Math.max(0, 1 - t) ** 2)),
+    bevel = Math.max(1, Math.min(m.bevel || half, half));
+  let reach = 0;
+  for (let i = 0; i <= 16; i++) {
+    const depth = (half * i * i) / 256,
+      share = 1 - Math.min(1, depth / bevel);
+    const rim = m.refraction * ((1 - m.dome) * share ** m.curvature + m.dome * dome(depth / bevel));
+    reach = Math.max(reach, rim + m.elevation * dome((depth - Math.min(0, rim)) / half) - depth);
+  }
+  return reach + 1;
+}
+/**
  * How far outside the lens its bend looks. Glass that samples inward (negative refraction) stays
  * within itself, unless it reaches out past its other side.
  */
 export function bendReach(m: ResolvedMaterial, size?: { width: number; height: number }) {
   const bend = Math.abs(m.refraction);
+  if (m.elevation > 0 && size) return m.dispersion + elevatedReach(m, Math.min(size.width, size.height) / 2);
   if (m.refraction >= 0 || !size) return bend + m.dispersion;
   return Math.max(0, m.dispersion - bend, bend + m.dispersion - Math.min(size.width, size.height));
 }

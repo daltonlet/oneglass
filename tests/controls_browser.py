@@ -6,9 +6,9 @@
 It checks:
 - materials: a lens with no material is `regular` (σ16 frost), `variant` names Apple's glasses,
   a color `tint` takes the preset's own strength, and `regular`/`clear` size their rim to the glass;
-- the switch: 62.1 x 26 with a 36.8 x 23.2 thumb 1.4 px in, growing to about 51 x 32 while held;
+- the switch: 63 x 28 with a 37 x 24 thumb 2 px in, growing to about 58 x 38 while held;
   a drag past half its travel flips it, a shorter one doesn't; Space toggles it;
-- the slider: 40 px tall, a 36 x 24 thumb growing to 60 x 40 while held;
+- the slider: 40 px tall, a 37 x 24 thumb growing to about 57 x 37 while held;
 - the segmented control: click, arrow keys, a drag of the selection onto another segment, and its
   form field;
 - the stepper's limits (its buttons disable at min and max), checkbox and radio keyboards, and the
@@ -93,20 +93,20 @@ def switch(page, name):
     track = page.evaluate(BOX, '#switch-on')
     thumb = page.evaluate(BOX, '#switch .lg-switch-thumb')
     base = page.evaluate(BOX, '#switch')
-    near(track['w'], 62.1, 0.1, f'{name}: switch width')
-    near(track['h'], 26, 0.1, f'{name}: switch height')
-    near(thumb['w'], 36.8, 0.1, f'{name}: thumb width')
-    near(thumb['h'], 23.2, 0.1, f'{name}: thumb height')
-    near(thumb['x'] - base['x'], 1.4, 0.1, f'{name}: thumb inset')
-    # Held: it grows evenly to about 51 x 32.
+    near(track['w'], 63, 0.1, f'{name}: switch width')
+    near(track['h'], 28, 0.1, f'{name}: switch height')
+    near(thumb['w'], 37, 0.1, f'{name}: thumb width')
+    near(thumb['h'], 24, 0.1, f'{name}: thumb height')
+    near(thumb['x'] - base['x'], 2, 0.1, f'{name}: thumb inset')
+    # Held: it grows evenly to about 58 x 38.
     x, y = center(page, '#switch .lg-switch-thumb')
     page.mouse.move(x, y)
     page.mouse.down()
     page.wait_for_timeout(450)
     held = page.evaluate(BOX, '#switch .lg-switch-thumb')
-    near(held['w'], 51.0, 0.8, f'{name}: held thumb width')
-    near(held['h'], 32.1, 0.8, f'{name}: held thumb height')
-    # 8 px is short of half the 22.5 px travel: it stays off.
+    near(held['w'], 58, 0.8, f'{name}: held thumb width')
+    near(held['h'], 38.3, 0.8, f'{name}: held thumb height')
+    # 8 px is short of half the 22 px travel: it stays off.
     page.mouse.move(x + 8, y, steps=4)
     page.mouse.up()
     page.wait_for_timeout(500)
@@ -130,15 +130,15 @@ def slider(page, name):
     root = page.evaluate(BOX, '#slider-root')
     thumb = page.evaluate(BOX, '#slider-root .lg-slider-thumb')
     near(root['h'], 40, 0.1, f'{name}: slider height')
-    near(thumb['w'], 36, 0.1, f'{name}: slider thumb width')
+    near(thumb['w'], 37, 0.1, f'{name}: slider thumb width')
     near(thumb['h'], 24, 0.1, f'{name}: slider thumb height')
     x, y = center(page, '#slider-root .lg-slider-thumb')
     page.mouse.move(x, y)
     page.mouse.down()
     page.wait_for_timeout(450)
     held = page.evaluate(BOX, '#slider-root .lg-slider-thumb')
-    near(held['w'], 60, 1, f'{name}: held slider thumb width')
-    near(held['h'], 40, 1, f'{name}: held slider thumb height')
+    near(held['w'], 57.4, 1, f'{name}: held slider thumb width')
+    near(held['h'], 37.2, 1, f'{name}: held slider thumb height')
     page.mouse.up()
     print(f'  {name}: slider ok')
 
