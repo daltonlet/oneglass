@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.2
+
+Menus and selects stay in place while the page scrolls or a phone's keyboard comes up, and show the bar they open from. No API changes.
 
 ### Fixed
 

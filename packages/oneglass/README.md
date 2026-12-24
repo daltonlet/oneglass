@@ -349,7 +349,7 @@ Restyle them with custom properties:
 | `--lg-panel-radius`, `--lg-sheet-radius` | `34px`, `38px` |
 | `--lg-scrim` | `rgb(0 0 0 / 0.2)` / `rgb(0 0 0 / 0.48)` (the page behind a dialog or sheet) |
 
-Without React, `bindSwitch`, `bindSlider`, `bindSegmented`, `bindStepper`, `bindInput`, `bindPress`, `bindToolbar`, `bindPageControl` and `bindMenu` attach the same behavior to your own markup (`playground/controls.html` builds every control this way). `bindSwitch` takes a `field` option (a checkbox, or a getter for one) for forms; `bindMenu` returns `set(open)`, an `open` getter and the `side` it opened on, and skips items that are `disabled` or `aria-disabled="true"`.
+Without React, `bindSwitch`, `bindSlider`, `bindSegmented`, `bindStepper`, `bindInput`, `bindPress`, `bindToolbar`, `bindPageControl` and `bindMenu` attach the same behavior to your own markup (`playground/controls.html` builds every control this way). `bindSwitch` takes a `field` option (a checkbox, or a getter for one) for forms; `bindMenu` returns `set(open)`, an `open` getter and the `side` it opened on, and skips items that are `disabled`, `aria-disabled="true"` or `hidden`. A panel can hold a search field over its items: set `hidden` on the ones that don't match, and the panel keeps itself above a phone's keyboard (`playground/search.html`).
 
 The menu is built from three primitives, exported for your own selects, listboxes and popovers:
 
