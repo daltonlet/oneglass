@@ -1,5 +1,6 @@
 import { covered, reducedMotion, springEasing, springTransform, type SpringSpec } from './motion';
 import { addPageRules } from './page-rules';
+import { fixedOrigin, typingIn, visibleArea } from './viewport';
 
 export type PopoverSide = 'below' | 'above';
 
@@ -49,6 +50,13 @@ export interface PopoverOptions {
   onOpenChange?: (open: boolean) => void;
 }
 
+/** The least height a surface keeps while something is typed into it: a field and four rows. */
+const TYPING_ROOM = 240;
+/** How long (ms) after a keyboard comes up the browser may still scroll the page for the field. */
+const KEYBOARD_SCROLL_MS = 500;
+/** More than a phone browser's toolbars change the height by as they slide away. A keyboard takes more. */
+const TOOLBARS = 150;
+
 /** Rida's contents menu springs. */
 export const popoverOpen: SpringSpec = { dampingRatio: 0.75, response: 0.35 };
 export const popoverClose: SpringSpec = { dampingRatio: 0.8, response: 0.49 };
@@ -78,14 +86,16 @@ const hideBackdrops = () =>
  * A surface (a menu panel, a select's list, a tooltip) that opens beside an anchor element, in
  * the browser's top layer (the `popover` attribute), so no container clips it.
  *
- * The side and alignment are chosen once, at open, and kept until the surface closes: an iOS
- * toolbar sliding or the page scrolling never flips them. The anchor is measured without its own
- * transform, so a pressed button's scale doesn't shift the surface as it springs back. Over a scrolling page the surface is placed in document
- * coordinates (`position: absolute` in the top layer, whose containing block scrolls with the
- * page), so the browser carries it with its anchor on the compositor, and scrolling runs no
- * script and moves nothing the glass engine needs to redraw. An anchor under a fixed element
- * gets a fixed surface; one in an element scroller or under a sticky element is followed on
- * scroll. The surface is `data-glass-exclude`: glass under it doesn't read it, so moving or
+ * The side and alignment are chosen once, at open, and kept until the surface closes: an iOS toolbar
+ * sliding or the page scrolling never flips them. The anchor is measured without its own transform, so
+ * a pressed button's scale doesn't shift the surface as it springs back. Over a scrolling page the
+ * surface is placed in document coordinates (`position: absolute` in the top layer, whose containing
+ * block scrolls with the page), so the browser carries it with its anchor on the compositor, and
+ * scrolling runs no script and moves nothing the glass engine needs to redraw. An anchor under a fixed
+ * element gets a fixed surface, and so does one in a sticky header for as long as that is stuck; one
+ * in an element scroller is followed on scroll. While a field in the surface has focus, the surface
+ * stays inside what a phone's keyboard leaves of the screen, and the field stays put as the content
+ * under it changes. The surface is `data-glass-exclude`: glass under it doesn't read it, so moving or
  * animating it repaints nothing.
  *
  * Opening and closing run as Web Animations of `transform` and `opacity` on the compositor,
@@ -110,11 +120,22 @@ export function anchorPopover(
     // open with the side.
     startAligned = true,
     // How the surface follows its anchor: carried by the page (`page`) or fixed to the viewport
-    // (`fixed`), and whether page scrolls move it anyway (a sticky anchor, or no top layer).
+    // (`fixed`), and whether page scrolls move it anyway (no top layer).
     mode: 'page' | 'fixed' = 'page',
     followPage = false,
+    // The sticky element the anchor is in: the page carries it until it's stuck.
+    sticky: HTMLElement | undefined,
+    // The anchor's distance from the top of the screen when the surface opened, and that screen's size.
+    openedAt = 0,
+    openedIn = { width: 0, height: 0 },
     width = 0,
     height = 0,
+    // The height left for the surface, the tallest it has been since it opened, and whether it was
+    // last fitted for typing.
+    room = 0,
+    tallest = 0,
+    fitted = false,
+    keyboardAt = -Infinity,
     motion: Animation[] = [],
     // The anchor, melting away under a surface that covers it.
     melt: Animation | undefined;
@@ -122,26 +143,33 @@ export function anchorPopover(
   function context() {
     mode = topLayer ? 'page' : 'fixed';
     followPage = !topLayer;
+    sticky = undefined;
     for (let el: HTMLElement | null = anchor; el && el !== document.body; el = el.parentElement) {
       const position = getComputedStyle(el).position;
       if (position === 'fixed') {
         mode = 'fixed';
         followPage = false;
+        sticky = undefined;
         break;
       }
-      if (position === 'sticky') followPage = true;
+      if (position === 'sticky') sticky = el;
     }
   }
 
-  /** The part of the layout viewport that is on screen (the visual viewport). */
-  function visible() {
-    const vv = window.visualViewport;
-    return {
-      left: vv?.offsetLeft ?? 0,
-      top: vv?.offsetTop ?? 0,
-      width: vv?.width ?? document.documentElement.clientWidth,
-      height: vv?.height ?? innerHeight,
-    };
+  /**
+   * Whether the sticky element is held at its edge of the screen. The browser moves the page before the
+   * page hears of it (on iOS a frame or two later), so a surface the page carried and a script put back
+   * was always that far off: it trembled beside its header, most as the scroll turned around.
+   */
+  function stuck() {
+    if (!sticky) return false;
+    const s = getComputedStyle(sticky),
+      r = sticky.getBoundingClientRect(),
+      edge = fixedOrigin().y;
+    return (
+      Math.abs(r.top - edge - parseFloat(s.top)) < 1 ||
+      Math.abs(edge + document.documentElement.clientHeight - r.bottom - parseFloat(s.bottom)) < 1
+    );
   }
 
   /**
@@ -173,14 +201,27 @@ export function anchorPopover(
     return { left: x, top: y, right: x + width, bottom: y + height, width, height };
   }
 
-  /** Place beside the anchor; `choose` picks the side and alignment (only at open). */
-  function place(choose = false) {
+  /**
+   * Place beside the anchor; `choose` picks the side and alignment (only at open). `fit` works out the
+   * room again: not for a surface that only changed size, whose observer would then change it back.
+   */
+  function place(choose = false, fit = true) {
     const b = anchorBox(),
-      view = visible();
+      view = visibleArea();
     const align = options.align ?? 'auto',
       gap = cover ? -b.height : (options.gap ?? 8);
-    const below = view.top + view.height - inset - (b.bottom + gap),
-      above = b.top - gap - (view.top + inset);
+    const typing = typingIn(surface);
+    if (choose || view.width !== openedIn.width || Math.abs(view.height - openedIn.height) > TOOLBARS) {
+      openedAt = b.top - view.y;
+      openedIn = view;
+    }
+    if (sticky && topLayer) mode = stuck() ? 'fixed' : 'page';
+    // The room there is with the anchor where it was at open, wherever the page has carried both since.
+    // (Safari's toolbars slide as the page scrolls. A list whose button had come near the top by then
+    // was cut down to two rows.)
+    const at = typing || mode === 'fixed' ? b.top - view.y : openedAt,
+      below = view.height - inset - (at + b.height + gap),
+      above = at - gap - inset;
     if (choose) {
       surface.style.removeProperty('--lg-popover-room');
       const natural = surface.offsetHeight,
@@ -196,30 +237,43 @@ export function anchorPopover(
               ? 'below'
               : 'above';
       surface.dataset.side = side;
-      startAligned = align === 'start' || (align === 'auto' && b.left + b.width / 2 <= view.left + view.width / 2);
+      startAligned = align === 'start' || (align === 'auto' && b.left + b.width / 2 <= view.x + view.width / 2);
+      tallest = 0;
     }
-    const room = Math.floor(side === 'below' ? below : above);
-    surface.style.setProperty('--lg-popover-room', `${Math.max(120, room)}px`);
+    if (fit) {
+      room = Math.max(120, side === 'below' ? below : above);
+      // The keyboard may have come up over the anchor: then the surface moves up, off the keyboard.
+      if (typing) room = Math.min(view.height - 2 * inset, Math.max(TYPING_ROOM, room));
+      room = Math.floor(room);
+      fitted = typing;
+      surface.style.setProperty('--lg-popover-room', `${room}px`);
+    }
     width = surface.offsetWidth;
     height = surface.offsetHeight;
+    tallest = Math.max(tallest, height);
     let left = align === 'center' ? b.left + (b.width - width) / 2 : startAligned ? b.left : b.right - width;
-    left = Math.max(view.left + inset, Math.min(view.left + view.width - inset - width, left));
-    const top = side === 'below' ? b.bottom + gap : b.top - gap - height;
+    left = Math.max(view.x + inset, Math.min(view.x + view.width - inset - width, left));
+    // While typing, placed as if everything were still in it, and on screen whole: the field stays put
+    // as the list under it shrinks.
+    const tall = typing ? Math.min(tallest, room) : height;
+    let top = side === 'below' ? b.bottom + gap : b.top - gap - tall;
+    if (typing) top = Math.max(view.y + inset, Math.min(top, view.y + view.height - inset - tall));
     // In the page's coordinates, unless the surface is fixed to the viewport.
-    const x = mode === 'page' ? scrollX : 0,
-      y = mode === 'page' ? scrollY : 0;
+    const origin = mode === 'page' ? { x: -scrollX, y: -scrollY } : fixedOrigin();
     const style = surface.style;
     style.position = mode === 'page' ? 'absolute' : 'fixed';
     style.inset = 'auto';
     style.margin = '0';
-    style.left = `${Math.round(left + x)}px`;
-    style.top = `${Math.round(top + y)}px`;
+    style.left = `${Math.round(left - origin.x)}px`;
+    style.top = `${Math.round(top - origin.y)}px`;
     // Growth starts from the anchor's center.
     const ox = Math.max(0, Math.min(width, b.left + b.width / 2 - left)),
       oy = Math.max(0, Math.min(height, b.top + b.height / 2 - top));
     style.transformOrigin = `${ox}px ${oy}px`;
     if (options.content) options.content.style.transformOrigin = `${ox}px ${oy}px`;
   }
+
+  const keyboardMoving = () => performance.now() - keyboardAt < KEYBOARD_SCROLL_MS;
 
   const seedScale = () =>
     seed > 0 && width && height
@@ -391,8 +445,8 @@ export function anchorPopover(
     },
     on,
   );
-  // Scrolls that move the anchor without carrying the surface: an element scroller around it,
-  // a sticky ancestor, or the page when the surface couldn't go in the top layer.
+  // Scrolls that move the anchor without carrying the surface: an element scroller around it, the page
+  // when the surface couldn't go in the top layer, or a sticky ancestor becoming stuck or coming loose.
   let pending = 0;
   document.addEventListener(
     'scroll',
@@ -400,10 +454,12 @@ export function anchorPopover(
       if (!opened || pending) return;
       const target = e.target;
       const page = target === document || target === document.documentElement || target === document.body;
-      if (page ? !followPage : !(target instanceof Element && target.contains(anchor))) return;
+      const follow = followPage || !!sticky || keyboardMoving();
+      if (page ? !follow : !(target instanceof Element && target.contains(anchor))) return;
       pending = requestAnimationFrame(() => {
         pending = 0;
         if (!opened) return;
+        if (page && mode === 'fixed' && !keyboardMoving() && stuck()) return;
         // Scrolled out of its scroller's view: close rather than float over other content.
         if (!page && target instanceof Element) {
           const port = target.getBoundingClientRect(),
@@ -416,10 +472,24 @@ export function anchorPopover(
     },
     { ...on, capture: true, passive: true },
   );
-  // A resized window or content re-places the surface, on the side it opened on.
+  // A resized window or content re-places the surface, on the side it opened on. So does a phone's
+  // keyboard coming or going, which only the visual viewport hears about; pinching the page larger
+  // doesn't.
   const replace = () => opened && place();
   window.addEventListener('resize', replace, on);
-  const resize = new ResizeObserver(replace);
+  // (iOS scrolls the page, Chrome only the visual viewport.)
+  const vv = window.visualViewport;
+  vv?.addEventListener('scroll', () => keyboardMoving() && replace(), on);
+  vv?.addEventListener(
+    'resize',
+    () => {
+      const typing = typingIn(surface);
+      if (typing) keyboardAt = performance.now();
+      if (typing || fitted || Math.abs(vv.scale - 1) < 0.01) replace();
+    },
+    on,
+  );
+  const resize = new ResizeObserver(() => opened && place(false, false));
   resize.observe(surface);
 
   surface.hidden = true;

@@ -6,6 +6,12 @@
 
 - A menu opened from a header or other bar with a positive `z-index` shows that bar through its glass again. Since 0.4.1 it showed the page without it.
 - The same for any sheet, popover or menu over a bar with something `fixed` or `sticky` inside it.
+- A menu opened from a sticky header no longer trembles as the page scrolls under it, most visibly on iOS as the scroll changed direction.
+- A menu or select left open while its button scrolled toward the top of the screen could shrink to about two rows when Safari's toolbars slid away. It keeps its height now.
+- A menu, select or popover with a text field in it fits itself above a phone's keyboard, with the field and the first rows showing, and goes back to its button when the keyboard closes. Its last rows used to sit behind the keyboard. The field stays where it is as the list under it gets shorter.
+- Typing in a field inside a menu or select went to the list, which jumped to the row starting with that letter. Now the field keeps what's typed, and the arrow keys lead from it into the rows.
+- `hidden` on a `.lg-menu-item` hides it, and the arrow keys skip it.
+- In iOS Safari, glass near the top of the screen could stop updating while the keyboard was up and the page had scrolled for it.
 
 ## 0.4.1
 

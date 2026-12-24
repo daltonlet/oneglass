@@ -3,8 +3,9 @@
  * a glass bar, buttons that scroll under both, a sheet with glass fields and selects in it, and a
  * menu that opens from the header, over it.
  * Modeled on a real page where scrolling, and the sheet over a moving page, lagged
- * (docs/performance.md, "Bars and panels"). `?worker=off`, `?debug`. tests/bars_browser.py runs on
- * this page.
+ * (docs/performance.md, "Bars and panels"). `?worker=off`, `?debug`; `?inline` puts a select and a
+ * menu in the page's third band, to scroll with it under both bars. tests/bars_browser.py runs on this
+ * page.
  */
 import { bindDialog, bindMenu, bindSelect, createGlassEngine, type Lens, type PresetName } from 'oneglass';
 
@@ -28,9 +29,10 @@ const SELECTS = {
 } as const;
 const mark = (path: string, size: string, name: string) =>
   `<svg class="${name}" viewBox="0 0 ${size}" fill="none"><path d="${path}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>`;
-document.getElementById('selects')!.innerHTML = Object.entries(SELECTS)
-  .map(
-    ([id, [label, , options]]) => `<div class="field"><span>${label}</span><div class="lg-select">
+const select = ([id, [label, , options]]: [
+  string,
+  readonly [string, string, Record<string, string>],
+]) => `<div class="field"><span>${label}</span><div class="lg-select">
       <button class="lg-button" id="${id}" type="button" aria-label="${label}" data-lens="field"><span><span class="lg-select-face">
         <span class="lg-select-value" data-select-value></span>
         ${mark('M1.6 5 5 1.6 8.4 5M1.6 9 5 12.4 8.4 9', '10 14', 'lg-select-chevrons')}
@@ -44,9 +46,20 @@ document.getElementById('selects')!.innerHTML = Object.entries(SELECTS)
           )
           .join('')}</div>
       </div>
-    </div></div>`,
-  )
-  .join('');
+    </div></div>`;
+document.getElementById('selects')!.innerHTML = Object.entries(SELECTS).map(select).join('');
+const inline = params.has('inline');
+if (inline)
+  document.querySelector('.band:nth-child(3)')!.insertAdjacentHTML(
+    'beforeend',
+    `${select(['fruit', ['Fruit', 'fig', { apple: 'Apple', fig: 'Fig', pear: 'Pear', plum: 'Plum' }]])}
+    <div class="lg-menu"><button class="lg-menu-button" id="act" aria-label="Actions">
+      <span class="lg-menu-glass" data-lens="backdrop"></span><span data-glass-exclude>⋯</span></button>
+      <div class="lg-menu-panel" id="act-panel" hidden><span class="lg-menu-glass" id="act-glass" data-lens="backdrop"></span>
+        <div class="lg-menu-content" data-glass-exclude>${['Open', 'Share', 'Delete']
+          .map((text) => `<button class="lg-menu-item" type="button">${text}</button>`)
+          .join('')}</div></div></div>`,
+  );
 
 const engine = createGlassEngine({ worker: params.get('worker') !== 'off', debug: params.has('debug') }),
   scene = engine.createScene({ root: document });
@@ -70,8 +83,16 @@ const selects = Object.fromEntries(
     bindSelect(document.getElementById(id) as HTMLButtonElement, document.getElementById(`${id}-options`)!, { value }),
   ]),
 );
+if (inline) {
+  selects.fruit = bindSelect(
+    document.getElementById('fruit') as HTMLButtonElement,
+    document.getElementById('fruit-options')!,
+    { value: 'fig' },
+  );
+  bindMenu(document.getElementById('act') as HTMLButtonElement, document.getElementById('act-panel')!);
+}
 
-for (const button of document.querySelectorAll('.band .lg-button'))
+for (const button of document.querySelectorAll('.band > .lg-button'))
   button.addEventListener('click', () => sheet.set(true));
 // "One" sets the page moving under the open sheet, to and fro, until pressed again.
 let from: number | undefined;

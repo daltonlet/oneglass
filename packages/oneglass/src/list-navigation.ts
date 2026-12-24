@@ -1,3 +1,5 @@
+import { isField, typingIn } from './viewport';
+
 /**
  * The items of a list: links and buttons, less disabled ones (`disabled`, or
  * `aria-disabled="true"`), and anything marked `role="option"` or `role="menuitem"` that isn't
@@ -44,8 +46,9 @@ export interface ListNavigation {
  * Focus roves: items get `tabindex="-1"`, the arrow keys move focus (skipping disabled items),
  * Home and End jump, and typing jumps to an item by its text. Moving the pointer over an item
  * highlights it and, when focus is already in the list, focuses it, so the keyboard carries on
- * from there. Feeds `key()` the key events it should answer; it listens for pointer and focus
- * events itself. The base for menus, selects and listboxes.
+ * from there. A search field in the list keeps focus and what's typed; the arrow keys lead from it into
+ * the items. Feeds `key()` the key events it should answer; it listens for pointer and focus events
+ * itself. The base for menus, selects and listboxes.
  */
 export function listNavigation(list: HTMLElement, options: ListNavigationOptions = {}): ListNavigation {
   const selector = options.items ?? LIST_ITEMS,
@@ -55,8 +58,10 @@ export function listNavigation(list: HTMLElement, options: ListNavigationOptions
   let active: HTMLElement | null = null,
     typed = '',
     typedAt = 0;
-  const items = () => Array.from(list.querySelectorAll<HTMLElement>(selector));
-  for (const item of items()) item.tabIndex = -1;
+  const every = () => Array.from(list.querySelectorAll<HTMLElement>(selector));
+  // (A search field over the list may hide the rows that don't match.)
+  const items = () => every().filter((item) => !item.hidden);
+  for (const item of every()) item.tabIndex = -1;
 
   function highlight(item: HTMLElement | null) {
     if (item === active && (!item || 'active' in item.dataset)) return;
@@ -92,6 +97,8 @@ export function listNavigation(list: HTMLElement, options: ListNavigationOptions
   }
   function key(e: KeyboardEvent) {
     if (e.altKey || e.ctrlKey || e.metaKey) return false;
+    // In a field over the list, only the keys that lead into the list are its own.
+    if (isField(e.target) && !/^(Arrow|Page)(Up|Down)$/.test(e.key)) return false;
     const move =
       e.key === 'ArrowDown'
         ? 'next'
@@ -138,7 +145,7 @@ export function listNavigation(list: HTMLElement, options: ListNavigationOptions
       // Over a separator or a disabled item, nothing is highlighted.
       if (item === active) return;
       highlight(item);
-      if (item && list.contains(document.activeElement)) item.focus({ preventScroll: true });
+      if (item && list.contains(document.activeElement) && !typingIn(list)) item.focus({ preventScroll: true });
     },
     on,
   );
@@ -153,7 +160,7 @@ export function listNavigation(list: HTMLElement, options: ListNavigationOptions
   );
   // Items added later rove too.
   const added = new MutationObserver(() => {
-    for (const item of items()) if (item.tabIndex !== -1) item.tabIndex = -1;
+    for (const item of every()) if (item.tabIndex !== -1) item.tabIndex = -1;
     if (active && !active.isConnected) highlight(null);
   });
   added.observe(list, { childList: true, subtree: true });

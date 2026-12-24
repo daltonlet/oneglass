@@ -949,6 +949,10 @@
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
 }
+/* Rows a search field filters out. */
+.lg-menu-item[hidden] {
+  display: none;
+}
 /* One highlight, set by bindMenu: the item under the pointer or the focused one. It moves at once,
    as in iOS, rather than cross-fading between rows. */
 .lg-menu-item[data-active] {
