@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
+
+Glass in sheets, and around headers and tab bars, no longer repaints when nothing under it has changed. No API changes, and glass at rest looks as it did in 0.4.0.
 
 ### Faster
 

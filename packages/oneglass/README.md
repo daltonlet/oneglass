@@ -768,6 +768,7 @@ Turn on `inspection` to see exactly what a lens sampled.
 
 - Flowing lenses draw only while on screen, and only when they or their backdrop change; scrolling the page never redraws them. Fixed lenses send only a scroll position per frame while scrolling.
 - A DOM change repaints only the glass over it. When a change stays inside a box that keeps its size (a live counter, a clock, a re-rendered card), lenses and tiles elsewhere keep their pixels; a change that moves layout repaints everything, as it must. Scrolling a panel nested in the page repaints only the glass over that panel.
+- A header or tab bar (`fixed` or `sticky`, with a positive `z-index`) is painted once and laid over the page's picture, so a sheet over a scrolling page, or a button passing under the bar, doesn't repaint for it. Glass inside a sheet or dialog draws from the panel's own glass on the GPU.
 - Many flowing lenses share one read of the page per change, and do their layout reads together each frame, not between each other's writes.
 - Text is measured lazily, as tiles that contain it are first painted, so very long pages read only what comes near a lens.
 - Lower `maxOutputScale` to 2 for frosted glass on 3× phones, and `textureBudget` on memory-constrained devices.
