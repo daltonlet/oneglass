@@ -1,4 +1,5 @@
 import { reducedMotion, rubberBand, springTransform, type SpringSpec } from './motion';
+import { typingIn } from './viewport';
 
 /** Options for `bindDialog`. */
 export interface DialogOptions {
@@ -31,9 +32,6 @@ export const alertSpring: SpringSpec = { dampingRatio: 1, response: 0.275 };
 /** Apple's sheet, timed on iOS 27.2. */
 export const sheetSpring: SpringSpec = { dampingRatio: 1, response: 0.345 };
 const ALERT_FROM = 1.2;
-/** A field with the keyboard up. */
-const TYPING =
-  ':is(textarea, [contenteditable], input:not([type=range], [type=checkbox], [type=radio], [type=button], [type=submit])):focus';
 /** A drag released faster than this (px/s) sends a sheet the way it was going. */
 const FLICK = 700;
 
@@ -117,7 +115,7 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
     settling = 0;
   const pin = (still: boolean) => {
     if (!sheet || still === !holder.style.position) return;
-    if (!still && panel.querySelector(TYPING)) return;
+    if (!still && typingIn(panel)) return;
     level = holder.getBoundingClientRect().top;
     holder.style.position = still ? '' : 'absolute';
     holder.style.inset = '';

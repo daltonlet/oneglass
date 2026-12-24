@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>OneGlass lists with a search field</title>
+    <link rel="stylesheet" href="/packages/oneglass/src/controls.css" />
+    <script type="importmap">
+      { "imports": { "oneglass": "/packages/oneglass/src/index.ts" } }
+    </script>
+    <style>
+      :root {
+        color-scheme: light;
+        font:
+          16px/22px system-ui,
+          sans-serif;
+      }
+      body {
+        margin: 0;
+        background: linear-gradient(#ffe3c2, #c8e6ff 50%, #ffd3e2) no-repeat;
+      }
+      main {
+        max-width: 400px;
+        margin: auto;
+        padding: 20px;
+      }
+      p {
+        margin: 0 0 22px;
+      }
+      .place {
+        display: flex;
+        gap: 12px;
+        margin: 0 0 22px;
+      }
+      /* Low enough in the sheet that the keyboard comes up over it. */
+      #form {
+        margin-top: 330px;
+      }
+      /* The field stays put; the rows under it scroll. */
+      .search {
+        flex: none;
+        box-sizing: border-box;
+        width: 100%;
+        height: 40px;
+        margin: 0 0 6px;
+        padding: 0 14px;
+        border: 0;
+        border-radius: 20px;
+        outline: 0;
+        background: rgb(118 118 128 / 0.16);
+        color: inherit;
+        /* iOS Safari zooms the page in on a field with smaller text. */
+        font:
+          16px system-ui,
+          sans-serif;
+        position: relative;
+      }
+    </style>
+  </head>
+  <body>
+    <main id="page"></main>
+    <dialog class="lg-dialog" id="sheet" aria-label="A form">
+      <div class="lg-panel lg-dialog-panel" data-detent="large">
+        <span class="lg-panel-glass" data-lens="backdrop"></span>
+        <div class="lg-sheet-grabber"></div>
+        <div class="lg-sheet-content">
+          <h2 class="lg-panel-title">A form</h2>
+          <div class="place" id="form"></div>
+        </div>
+      </div>
+    </dialog>
+    <script type="module" src="/playground/search.ts"></script>
+  </body>
+</html>

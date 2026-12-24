@@ -21,7 +21,10 @@ sheet woke each other for as long as it was open. So:
 - order: a bar behind the glass still shows in it (the sheet's, over the header), and one that covers
   it doesn't;
 - menu: a menu opened from a bar shows that bar, as it does with the bar painted into the page (no
-  `z-index`), and so does a sheet over a bar with something fixed in it.
+  `z-index`), and so does a sheet over a bar with something fixed in it;
+- ride: a menu opened from the header stays with it as the page scrolls, without a script putting it
+  back (which on iOS came a frame or two late: it trembled), also from before the header is stuck to
+  after; and a list in the page keeps its height as the page carries it and a phone's toolbars slide.
 """
 import argparse
 from playwright.sync_api import sync_playwright
@@ -30,7 +33,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
 parser.add_argument('--channel')
-parser.add_argument('--only', nargs='+', help='still scroll drift same select tap changes order menu')
+parser.add_argument('--only', nargs='+', help='still scroll drift same select tap changes order menu ride')
 parser.add_argument('--verbose', action='store_true')
 args = parser.parse_args()
 
@@ -323,11 +326,66 @@ def menu(page, name):
     closed(page)
 
 
+# Scroll the page, and where the panel is from the header right away, before any script of the engine's
+# has run, and two frames later.
+RIDE = """async (y) => {
+  const top = (id) => document.querySelector(id).getBoundingClientRect().top, apart = () => top('#more-panel') - top('header');
+  scrollTo(0, y); const now = apart();
+  for (let i = 0; i < 3; i++) await new Promise(r => requestAnimationFrame(r));
+  return [now, apart(), top('header')];
+}"""
+# The visual viewport as a phone's toolbars leave it, sliding.
+TOOLBARS = """async (height) => {
+  Object.defineProperty(visualViewport, 'height', {value: height, configurable: true});
+  visualViewport.dispatchEvent(new Event('resize'));
+  for (let i = 0; i < 3; i++) await new Promise(r => requestAnimationFrame(r));
+  return document.querySelector('#fruit-options').offsetHeight;
+}"""
+
+
+def ride(page, name):
+    def through(stops, when, late=()):
+        page.evaluate('__menu.set(true)')
+        page.wait_for_timeout(900)
+        at = page.evaluate(RIDE, page.evaluate('scrollY'))[1]
+        for y in stops:
+            now, then, header = page.evaluate(RIDE, y)
+            assert abs(then - at) <= 1, f'{name}: {when}, scrolled to {y}: {then:.0f} px from the header, not {at:.0f}'
+            assert y in late or abs(now - at) <= 1, f'{name}: {when}, scrolled to {y}: a script had to bring the menu back from {now - at:.0f} px away'
+        page.evaluate('__menu.set(false)')
+        page.wait_for_timeout(700)
+        page.evaluate('scrollTo(0, 0)')
+        print(f'  {name}: {when}, the menu stays {at:.0f} px from the header')
+
+    page.evaluate('scrollTo(0, 0)')
+    through([40, 300, 260, 900, 880, 0], 'the header stuck')
+    page.evaluate("""() => { const note = document.createElement('div'); note.id = 'above'; note.style.height = '80px';
+      document.body.prepend(note); scrollTo(0, 0); }""")
+    # (Once each as it becomes stuck and comes loose, it can only follow.)
+    through([30, 60, 400, 700, 660, 40, 10], 'a header with something above it', late=(400, 40))
+    page.evaluate("document.querySelector('#above').remove()")
+
+    page.goto(f'{args.url}/playground/bars.html?inline')
+    page.wait_for_function('window.__selects?.fruit && document.querySelector("#fruit").dataset.glass === "live"')
+    # (Short enough that the list opens upward.)
+    page.set_viewport_size({'width': 440, 'height': 760})
+    page.wait_for_timeout(300)
+    page.evaluate('__selects.fruit.set(true)')
+    page.wait_for_timeout(900)
+    high = page.viewport_size['height']
+    side, tall = page.evaluate("(p => [p.dataset.side, p.offsetHeight])(document.querySelector('#fruit-options'))")
+    assert side == 'above', f'{name}: the list opened {side}'
+    page.evaluate("scrollBy(0, document.querySelector('#fruit').getBoundingClientRect().top - 20)")
+    after = [page.evaluate(TOOLBARS, high + by) for by in (30, 74, 20, 0)]
+    print(f'  {name}: a list carried to the top of the screen, as toolbars slide: {tall} px tall, then {after}')
+    assert set(after) == {tall}, f'{name}: the list was cut from {tall} px to {after}'
+
+
 with sync_playwright() as playwright:
     for name in args.browsers:
         browser = getattr(playwright, name).launch(**({'channel': args.channel} if args.channel and name == 'chromium' else {}))
         failures = []
-        for part in (still, scroll, drift, same, select, tap, changes, order, menu):
+        for part in (still, scroll, drift, same, select, tap, changes, order, menu, ride):
             if args.only and part.__name__ not in args.only:
                 continue
             page = browser.new_page(viewport={'width': 440, 'height': 860}, device_scale_factor=2)

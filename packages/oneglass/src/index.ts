@@ -8,6 +8,7 @@ import { onMediaChange, prefersReducedTransparency } from './host-style';
 import { lensMaterial, type MaterialChangeOptions } from './lens-material';
 import { chromeElastic } from './scroll-elastic';
 import { elementScroll } from './scroll-source';
+import { visibleArea } from './viewport';
 import {
   contains,
   expand,
@@ -402,7 +403,7 @@ let frame = 0,
 const frameViewport = (): Rect => {
   if (!phasing || viewportAt !== frame) {
     viewportAt = frame;
-    viewportRect = viewport();
+    viewportRect = visibleArea();
   }
   return viewportRect;
 };
@@ -478,13 +479,6 @@ const frameAnimated = (): Element[] => {
   }
   return animatedTargets;
 };
-const viewport = (): Rect => ({
-  x: window.visualViewport?.offsetLeft ?? 0,
-  y: window.visualViewport?.offsetTop ?? 0,
-  width: window.visualViewport?.width ?? window.innerWidth,
-  height: window.visualViewport?.height ?? window.innerHeight,
-});
-
 export interface GlassEngineOptions {
   /**
    * Render in a worker through a transferred canvas when the browser supports it.
