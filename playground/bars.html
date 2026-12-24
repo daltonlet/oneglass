@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>OneGlass under fixed bars</title>
+    <link rel="stylesheet" href="/packages/oneglass/src/controls.css" />
+    <script type="importmap">
+      { "imports": { "oneglass": "/packages/oneglass/src/index.ts" } }
+    </script>
+    <style>
+      :root {
+        color-scheme: light;
+        font:
+          16px/22px system-ui,
+          sans-serif;
+      }
+      body {
+        margin: 0;
+        background: #fff;
+        color: #111;
+      }
+      /* An app shell's usual three: a header that sticks, a wrapper that is fixed, paints nothing and
+         holds the bar, and content that scrolls under both. */
+      header {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 60px;
+        padding: 0 16px;
+        background: linear-gradient(#ffd8a8, #ffe8ccd0);
+      }
+      #shell {
+        position: fixed;
+        inset: auto 12px 12px;
+        z-index: 30;
+        height: 60px;
+      }
+      #tabs {
+        height: 100%;
+        border-radius: 30px;
+        display: grid;
+        place-items: center;
+      }
+      main {
+        max-width: 440px;
+        margin: auto;
+        padding: 16px;
+      }
+      .band {
+        display: grid;
+        gap: 12px;
+        padding: 18px;
+        border-radius: 18px;
+        margin-bottom: 18px;
+        background: linear-gradient(120deg, hsl(var(--h) 80% 72%), hsl(calc(var(--h) + 60) 80% 60%));
+      }
+      .fields {
+        display: grid;
+        gap: 14px;
+      }
+      .fields .lg-button,
+      .band .lg-button {
+        width: 100%;
+      }
+      /* As a form has them: a label over a select as wide as the sheet. */
+      .field {
+        display: grid;
+        gap: 6px;
+        font-size: 14px;
+      }
+      .lg-select {
+        display: flex;
+        width: 100%;
+      }
+      .lg-button > span:has(.lg-select-face),
+      .lg-select-face {
+        flex: 1;
+        min-width: 0;
+      }
+      .note {
+        margin: 0;
+        padding: 10px 12px;
+        border-radius: 12px;
+        background: #0a84ff33;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <b>Header</b>
+      <button class="lg-button" id="back" data-lens="field">Back</button>
+    </header>
+    <main id="bands"></main>
+    <div id="shell"><div id="tabs">Tabs</div></div>
+    <dialog class="lg-dialog" id="sheet" aria-label="A form">
+      <div class="lg-panel lg-dialog-panel" data-detent="large">
+        <span class="lg-panel-glass" data-lens="backdrop"></span>
+        <div class="lg-sheet-grabber"></div>
+        <div class="lg-sheet-content">
+          <h2 class="lg-panel-title">A form</h2>
+          <div class="fields">
+            <div><button class="lg-button" id="one" data-lens="field">One (moves the page)</button></div>
+            <div><button class="lg-button" id="two" data-lens="field">Two</button></div>
+            <div id="selects" class="fields"></div>
+            <p class="note" id="note">
+              Glass on a tinted note, in a sheet: <button class="lg-button" id="three" data-lens="field">Three</button>
+            </p>
+          </div>
+        </div>
+      </div>
+    </dialog>
+    <script type="module" src="/playground/bars.ts"></script>
+  </body>
+</html>

@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Faster
+
+- **Sheets over a moving page,** in an app with a header and a tab bar: 24 → 67 fps in Safari on the page we measured, and 40 → 80 while the sheet opens. Bars are painted once and laid over the page's picture, instead of being painted into it again at every scroll position.
+- **Glass inside a sheet costs nothing at rest.** Two glass fields side by side kept redrawing each other for as long as the sheet was open.
+- **Selects and menus inside a sheet** no longer repaint every field around them. Opening one takes 10 MB of drawing instead of 122, an open one costs nothing (it kept redrawing before), and with the page moving underneath it runs at 51 fps instead of 17.
+- **Pressing a button in a sheet** no longer repaints the glass around it on every frame. Tapping a select there cost 245 MB of drawing and now costs 8.
+- **The first sheet, menu or select on a page opens nearly as smoothly as the next one.** Its shaders are compiled ahead of time, while the page is idle, and without holding the page up: the engine's own start took 250 ms in one go on a first visit in Safari, and now takes about 40.
+- **Buttons that scroll under a header or tab bar** no longer repaint on every frame.
+
+### Fixed
+
+- Without React, a sheet's glass could keep showing the page as it was when the sheet opened, after the page had scrolled.
+- Glass inside a sheet could blink while the page scrolled behind it.
+- In a select or menu opened from a sheet, the sheet's own glass slid along with the page behind it.
+- Holding or dragging a finger on an option of a select opened from a sheet dragged the sheet. The same went for menus, popovers and dialogs opened from one.
+- A sheet being dragged, or still opening, was carried off if a script scrolled the page.
+- The first menu to open on a page repainted all the glass on screen once.
+
 ## 0.4.0
 
 Apple's glass is now fitted to iOS 27, it adapts to what's behind it, and there are dialogs, sheets, popovers and a select to go with it.

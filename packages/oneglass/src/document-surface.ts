@@ -223,8 +223,10 @@ export function documentSurface(
           chunks: keys.map(([key, rect]) => ({ key: `${layer.id}:${key}`, rect })),
         });
       }
-      if (layers.length && optics.compose(COMPOSED, region, sx, { id: 0, sheet: ring }, layers)) {
-        sheet = painted = region;
+      const composed = layers.length && optics.compose(COMPOSED, region, sx, { id: 0, sheet: ring }, layers);
+      if (composed) {
+        sheet = composed;
+        painted = region;
         id = COMPOSED;
         revision = -view.sequence;
       }

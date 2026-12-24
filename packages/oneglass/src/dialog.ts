@@ -109,16 +109,35 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
    * A sheet's holder is fixed to the screen only at rest. When something fixed crosses the bottom of
    * the screen, and within a second of a touch, iOS Safari cuts the page off at its toolbar and fills
    * the strip behind it with a flat color. So while it moves, the holder lies in the page instead, at
-   * the same spot; the page can't scroll meanwhile. Not while something is being typed in it: Safari
-   * would scroll the page to the field. (A slider has focus once it's been dragged, but no keyboard.)
+   * the same spot, and keeps to it if a script scrolls the page. Not while something is being typed in
+   * it: Safari would scroll the page to the field. (A slider has focus once it's been dragged, but no
+   * keyboard.)
    */
+  let level = 0,
+    settling = 0;
   const pin = (still: boolean) => {
     if (!sheet || still === !holder.style.position) return;
     if (!still && panel.querySelector(TYPING)) return;
-    const top = holder.getBoundingClientRect().top - dialog.getBoundingClientRect().top;
+    level = holder.getBoundingClientRect().top;
     holder.style.position = still ? '' : 'absolute';
-    holder.style.inset = still ? '' : `${top}px 0 auto`;
+    holder.style.inset = '';
+    keep();
   };
+  const keep = () => {
+    if (holder.style.position) holder.style.inset = `${level - dialog.getBoundingClientRect().top}px 0 auto`;
+  };
+  if (sheet)
+    addEventListener(
+      'scroll',
+      () => {
+        if (!holder.style.position) return;
+        keep();
+        // A script that scrolls on every frame has yet to in this one.
+        cancelAnimationFrame(settling);
+        settling = requestAnimationFrame(keep);
+      },
+      on,
+    );
 
   /** How far down a sheet has to go to be gone. */
   const travel = () => panel.offsetHeight + (parseFloat(getComputedStyle(panel).bottom) || 0) + 12;
@@ -276,10 +295,17 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
     on,
   );
 
+  /** What opened over the dialog from inside it, a select's list say, if that's what `target` is in. */
+  const over = (target: Element) => {
+    const layer = target.closest('dialog,[popover]');
+    return layer && layer !== dialog && dialog.contains(layer) ? layer : null;
+  };
+
   // ---- The page behind holds still ----
   const still = (e: WheelEvent | TouchEvent) => {
     const target = e.target as Element;
-    if (e.cancelable && !(panel.contains(target) && scrollable(target, panel))) e.preventDefault();
+    // (A list over the sheet scrolls itself or nothing: past it, the browser would scroll the page.)
+    if (e.cancelable && !(panel.contains(target) && scrollable(target, over(target) ?? panel))) e.preventDefault();
   };
   dialog.addEventListener('wheel', still, { ...on, passive: false });
 
@@ -312,7 +338,7 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
       'pointerdown',
       (e) => {
         const target = e.target as Element;
-        if (!opened || !e.isPrimary || e.button !== 0) return;
+        if (!opened || !e.isPrimary || e.button !== 0 || over(target)) return;
         const handle = target.closest('.lg-sheet-grabber,[data-sheet-handle]');
         // With a mouse, only the grabber drags, so text can still be selected.
         // Something that took the press for itself keeps it, a slider's thumb above all.

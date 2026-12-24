@@ -21,6 +21,8 @@
  *
  * The default fills are set inside an @supports for the reason given in `controls.css`.
  */
+import { addPageRules } from './page-rules';
+
 export const fallbackCss = `@supports (color: light-dark(red, red)) {
   :where(:root) {
     --glass-fallback-veil: light-dark(rgb(255 255 255 / 0.62), rgb(30 30 32 / 0.62));
@@ -60,14 +62,7 @@ export const fallbackCss = `@supports (color: light-dark(red, red)) {
 `;
 
 /** Add the fallback rules to the page once (idempotent; a no-op outside a browser). */
-export function installFallback() {
-  if (typeof document === 'undefined' || document.getElementById('oneglass-fallback')) return;
-  const style = document.createElement('style');
-  style.id = 'oneglass-fallback';
-  style.textContent = fallbackCss;
-  // First in the head, so the page's own stylesheets (and their equal-specificity rules) win.
-  document.head.prepend(style);
-}
+export const installFallback = () => addPageRules('oneglass-fallback', fallbackCss);
 
 const settling = new WeakSet<Element>();
 /**

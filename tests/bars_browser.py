@@ -1,0 +1,300 @@
+"""Glass among an app shell's bars (playground/bars.html): what doesn't change costs nothing.
+
+    python tests/bars_browser.py --url http://127.0.0.1:4183 [--browsers webkit chromium] [--channel chrome] [--only part]
+
+A page scrolled its buttons under a sticky header and a fixed, transparent wrapper, and each repainted
+on every frame; a sheet over it repainted whole at every scroll position; and two glass fields in the
+sheet woke each other for as long as it was open. So:
+
+- still: a sheet with glass in it does nothing once it's open;
+- scroll: buttons passing under the bars don't repaint, and the page isn't read again for them;
+- drift: while the page moves under the sheet, the sheet's backdrop repaints only as it runs out, and
+  glass in the sheet uploads nothing;
+- same: after all of it, every glass shows what a full repaint shows (within a few levels), with the
+  page still and in the middle of a scroll;
+- select: a select opened from the sheet doesn't repaint the sheet around it, does nothing once it's
+  open, follows the page and the sheet's own scrolling without repainting as the page moves, and shows
+  what a full repaint shows;
+- tap: by touch, with the button springing under the finger on every frame, that's still so for the
+  select and for the fields around it, and nothing is compiled in the first openings: the page did
+  that while it was idle;
+- order: a bar behind the glass still shows in it (the sheet's, over the header), and one that covers
+  it doesn't.
+"""
+import argparse
+from playwright.sync_api import sync_playwright
+
+parser = argparse.ArgumentParser()
+parser.add_argument('--url', default='http://127.0.0.1:4183')
+parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
+parser.add_argument('--channel')
+parser.add_argument('--only', nargs='+', help='still scroll drift same select tap changes order')
+parser.add_argument('--verbose', action='store_true')
+args = parser.parse_args()
+
+# Counts of the engine's work over an act: uploads for flowing glass (not the tab bar's own tiles), and
+# how often a glass that was showing was hidden.
+WORK = """async (act) => {
+  const pick = s => ({uploads: s.uploads - s.tilesFirst - s.tilesAgain, MB: s.uploadBytes / 1e6, reads: s.sceneReads, frames: s.flowingPresented, hidden: 0});
+  const before = pick(__engine.stats());
+  let hidden = 0;
+  const watch = new MutationObserver(records => { for (const r of records) if (r.target.matches('[data-glass-canvas]') && r.oldValue.includes('visibility: visible')) hidden++; });
+  watch.observe(document.body, {subtree: true, attributes: true, attributeFilter: ['style'], attributeOldValue: true});
+  const frames = await eval(act)();
+  watch.disconnect();
+  const after = pick(__engine.stats());
+  for (const k in after) after[k] = Math.round((after[k] - before[k]) * 10) / 10;
+  return {...after, hidden, page: frames};
+}"""
+WAIT = "(async () => { const end = performance.now() + 1200; let n = 0; while (performance.now() < end) { await new Promise(r => requestAnimationFrame(r)); n++; } return n; })"
+SCROLL = "(async () => { const from = scrollY; for (let i = 1; i <= 90; i++) { scrollTo(0, from + i * %d); await new Promise(r => requestAnimationFrame(r)); } return 90; })"
+# Keep a glass's own pixels, on white, under a name; and how far apart two kept ones are.
+KEEP = """([id, name]) => {
+  const c = document.querySelector(id).querySelector('canvas');
+  const copy = document.createElement('canvas'); copy.width = c.width; copy.height = c.height;
+  const ctx = copy.getContext('2d', {willReadFrequently: true}); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(c, 0, 0);
+  (window.__kept ??= {})[name] = ctx.getImageData(0, 0, c.width, c.height);
+}"""
+APART = """([a, b]) => {
+  const p = __kept[a], q = __kept[b];
+  if (p.width !== q.width || p.height !== q.height) return {size: [p.width, p.height, q.width, q.height]};
+  const counts = new Uint32Array(256); let sum = 0;
+  for (let i = 0; i < p.data.length; i++) { const gap = Math.abs(p.data[i] - q.data[i]); counts[gap]++; sum += gap; }
+  let most = 255, left = p.data.length * .001;
+  while (most > 0 && (left -= counts[most]) > 0) most--;
+  return {mean: sum / p.data.length, most};
+}"""
+GLASS = {'sheet': '#sheet .lg-panel-glass', 'one': '#one', 'two': '#two', 'three': '#three'}
+
+
+def opened(page):
+    page.evaluate("__sheet.set(true)")
+    page.wait_for_function("['#sheet .lg-panel-glass', '#one', '#two', '#three'].every(s => document.querySelector(s).dataset.glass === 'live')", timeout=8000)
+    page.wait_for_timeout(900)
+
+
+def closed(page):
+    page.evaluate("__sheet.set(false)")
+    page.wait_for_function("!document.querySelector('#sheet').open", timeout=4000)
+    page.evaluate('scrollTo(0, 0)')
+    page.wait_for_timeout(400)
+
+
+def difference(page, a, b, what):
+    gap = page.evaluate(APART, [a, b])
+    assert 'size' not in gap, f'{what} changed size: {gap}'
+    return gap['mean'], gap['most']
+
+
+def matches(page, name, when, glass=GLASS):
+    """Every glass in the sheet is as a full repaint would have it."""
+    for k, s in glass.items():
+        page.evaluate(KEEP, [s, k])
+    page.evaluate("__scene.invalidate()")
+    page.wait_for_timeout(700)
+    for k, s in glass.items():
+        page.evaluate(KEEP, [s, k + ' again'])
+        mean, most = difference(page, k, k + ' again', f'{name} {k}')
+        print(f'  {name}: {k} {when}, against a full repaint: mean {mean:.2f}, 99.9% within {most}')
+        assert mean < 1.5 and most <= 24, f'{name}: {k} shows something else {when} ({mean:.2f}, {most})'
+
+
+def still(page, name):
+    opened(page)
+    work = page.evaluate(WORK, WAIT)
+    print(f'  {name}: sheet open and still: {work}')
+    assert work['uploads'] <= 8 and work['frames'] <= 8, f'{name}: glass in a still sheet keeps drawing: {work}'
+    closed(page)
+
+
+def scroll(page, name):
+    page.evaluate('scrollTo(0, 100)')
+    page.wait_for_timeout(500)
+    work = page.evaluate(WORK, SCROLL % 10)
+    print(f'  {name}: 90 frames of page scroll: {work}')
+    assert work['reads'] <= 8, f'{name}: the page was read again for the bars: {work}'
+    assert work['uploads'] <= 12, f'{name}: buttons repainted as they passed under the bars: {work}'
+    page.evaluate('scrollTo(0, 0)')
+    page.wait_for_timeout(400)
+
+
+def drift(page, name):
+    opened(page)
+    work = page.evaluate(WORK, SCROLL % 6)
+    print(f'  {name}: 90 frames of the page moving under the sheet: {work}')
+    assert work['MB'] <= 40, f'{name}: the sheet repainted as the page moved: {work}'
+    assert work['frames'] >= 60, f'{name}: the glass should follow the page: {work}'
+    assert not work['hidden'], f'{name}: glass was hidden while the page moved: {work}'
+    closed(page)
+
+
+def same(page, name):
+    opened(page)
+    page.evaluate(WORK, SCROLL % 7)
+    page.wait_for_timeout(500)
+    matches(page, name, 'after a scroll')
+    closed(page)
+
+
+def select(page, name):
+    menu = {'select': '#color-glass'}
+    opened(page)
+    # (The first opening also starts what every later one uses.)
+    for value in ('true', 'false'):
+        page.evaluate(f'__selects.color.set({value})')
+        page.wait_for_timeout(900)
+    work = page.evaluate(WORK, f'(async () => {{ __selects.color.set(true); return await {WAIT}(); }})')
+    print(f'  {name}: a select opens in the sheet: {work}')
+    assert work['MB'] <= 30, f'{name}: the sheet repainted as a select opened: {work}'
+    work = page.evaluate(WORK, WAIT)
+    print(f'  {name}: the select open and still: {work}')
+    assert work['uploads'] <= 2 and work['frames'] <= 4, f'{name}: an open select keeps drawing: {work}'
+    page.evaluate(KEEP, [menu['select'], 'before'])
+    work = page.evaluate(WORK, SCROLL % 6)
+    print(f'  {name}: 90 frames of the page moving under both: {work}')
+    assert work['MB'] <= 40, f'{name}: the select repainted as the page moved: {work}'
+    assert work['frames'] >= 60, f'{name}: the glass should follow the page: {work}'
+    page.wait_for_timeout(500)
+    matches(page, name, 'after the page moved', menu)
+    mean, _ = difference(page, 'before', 'select', name)
+    print(f'  {name}: the page moved the glass by {mean:.2f}')
+    assert mean > .3, f'{name}: the select kept the page as it was'
+    page.evaluate("document.querySelector('#note').style.background = '#0060ff'")
+    page.wait_for_timeout(500)
+    page.evaluate(KEEP, [menu['select'], 'note'])
+    mean, _ = difference(page, 'select', 'note', name)
+    print(f'  {name}: the note under the select changed color: its glass moved by {mean:.2f}')
+    assert mean > .5, f'{name}: the select kept the old note'
+    matches(page, name, 'after the note changed', menu)
+    page.evaluate('__selects.color.set(false)')
+    page.wait_for_timeout(900)
+    matches(page, name, 'after the select closed')
+    closed(page)
+    # A sheet too long for the screen, scrolled under its open select.
+    page.set_viewport_size({'width': 440, 'height': 440})
+    page.wait_for_timeout(400)
+    opened(page)
+    page.evaluate('__selects.size.set(true)')
+    page.wait_for_timeout(900)
+    page.evaluate(KEEP, ['#size-glass', 'before'])
+    moved = page.evaluate("""async () => { const s = document.querySelector('#sheet .lg-sheet-content');
+      for (let i = 1; i <= 10; i++) { s.scrollTop = i * 4; await new Promise(r => requestAnimationFrame(r)); } return s.scrollTop; }""")
+    page.wait_for_timeout(500)
+    assert moved == 40 and page.evaluate('__selects.size.open'), f'{name}: the sheet should scroll ({moved}) with the select open'
+    matches(page, name, 'after the sheet scrolled under it', {'select': '#size-glass'})
+    closed(page)
+
+
+# A finger down for 70 ms, then the click it makes, watched for 800 ms.
+TAP = """(async () => { const el = document.querySelector('%s'), b = el.getBoundingClientRect();
+  const at = {bubbles: true, cancelable: true, composed: true, pointerId: 7, pointerType: 'touch', isPrimary: true, button: 0, clientX: b.left + b.width / 2, clientY: b.top + b.height / 2};
+  el.dispatchEvent(new PointerEvent('pointerdown', {...at, buttons: 1})); await new Promise(r => setTimeout(r, 70));
+  el.dispatchEvent(new PointerEvent('pointerup', at)); el.dispatchEvent(new MouseEvent('click', {...at, detail: 1}));
+  await new Promise(r => setTimeout(r, 800)); return 0; })"""
+
+
+def tap(page, name):
+    page.add_init_script("""window.__compiled = 0; const compile = WebGL2RenderingContext.prototype.compileShader;
+      WebGL2RenderingContext.prototype.compileShader = function (shader) { window.__compiled++; return compile.call(this, shader); };
+      // (A made-up finger can't be captured.)
+      Element.prototype.setPointerCapture = () => {};""")
+    page.reload()
+    page.wait_for_function("window.__sheet && document.querySelector('#back').dataset.glass === 'live'", timeout=10000)
+    page.wait_for_timeout(2500)
+    idle = page.evaluate('__compiled')
+    page.evaluate(WORK, TAP % '.band .lg-button')
+    page.wait_for_timeout(900)
+    work = page.evaluate(WORK, TAP % '#color')
+    late = page.evaluate('__compiled') - idle
+    print(f'  {name}: a first tap on a select: {work}; shaders compiled while idle {idle}, since {late}')
+    assert page.evaluate('__selects.color.open'), f'{name}: the tap should open the select'
+    assert idle and not late, f'{name}: {late} shaders were compiled as the sheet and the select opened'
+    assert work['MB'] <= 40, f'{name}: the sheet or the select repainted as the button sprang back: {work}'
+    matches(page, name, 'after a tap', {'select': '#color-glass'})
+    page.evaluate('__selects.color.set(false)')
+    page.wait_for_timeout(900)
+    matches(page, name, 'after the tapped select closed')
+    work = page.evaluate(WORK, TAP % '#one')
+    print(f'  {name}: a tap on a button in the sheet: {work}')
+    assert work['MB'] <= 12, f'{name}: glass around a pressed button repainted: {work}'
+    page.evaluate('__engine && document.querySelector("#one").click()')
+    page.wait_for_timeout(500)
+    # A button that grows for good moves what's around it, and that does repaint.
+    page.evaluate("document.querySelector('#one').style.height = '72px'")
+    page.wait_for_timeout(500)
+    matches(page, name, 'after a button grew')
+    closed(page)
+
+
+def changes(page, name):
+    """What changes in a bar repaints that bar; what changes around glass in a sheet, that glass."""
+    opened(page)
+    for k, s in GLASS.items():
+        page.evaluate(KEEP, [s, k + ' before'])
+    work = page.evaluate(WORK, "(async () => { document.querySelector('header').style.background = '#ff3b00'; await new Promise(r => setTimeout(r, 500)); return 0; })")
+    page.evaluate(KEEP, [GLASS['sheet'], 'header'])
+    mean, _ = difference(page, 'sheet before', 'header', name)
+    print(f'  {name}: the header changed color: {work}, the glass over it moved by {mean:.2f}')
+    # (The bar itself, for the sheet's glass and for the button in it.)
+    assert work['uploads'] <= 2, f'{name}: sheets repainted for a change inside a bar: {work}'
+    assert mean > .05, f'{name}: the sheet kept the old header'
+    page.evaluate("document.querySelector('#note').style.background = '#0060ff'")
+    page.wait_for_timeout(500)
+    page.evaluate(KEEP, [GLASS['three'], 'note'])
+    mean, _ = difference(page, 'three before', 'note', name)
+    print(f'  {name}: the note under a button changed color: its glass moved by {mean:.2f}')
+    assert mean > 3, f'{name}: glass in the sheet kept the old note'
+    matches(page, name, 'after both changes')
+    closed(page)
+
+
+def order(page, name):
+    # The header is orange over a white page: the sheet's glass shows it where it lies over it.
+    page.evaluate("document.querySelector('header').style.background = '#ff3b00'")
+    page.add_style_tag(content='#sheet .lg-dialog-panel { height: calc(100dvh - 24px) !important; max-height: none !important; }')
+    opened(page)
+    page.evaluate(WORK, SCROLL % 5)
+    page.wait_for_timeout(400)
+    tint = page.evaluate("""() => { const c = document.querySelector('#sheet .lg-panel-glass canvas'), r = c.getBoundingClientRect();
+      const copy = document.createElement('canvas'); copy.width = copy.height = 1; const x = copy.getContext('2d');
+      const at = (y) => { x.clearRect(0, 0, 1, 1); x.drawImage(c, c.width / 2, y * c.height, 1, 1, 0, 0, 1, 1); return [...x.getImageData(0, 0, 1, 1).data]; };
+      return {top: at((34 - r.top) / r.height), panel: r.top}; }""")
+    print(f'  {name}: the sheet over the header: {tint}')
+    r, g, b, _ = tint['top']
+    assert r - b > 40, f'{name}: the sheet should show the header behind it: {tint}'
+    closed(page)
+    # A button half under the header: the header covers it, and isn't in its glass.
+    at = page.evaluate("""() => { const b = document.querySelectorAll('.band .lg-button')[1]; scrollTo(0, b.getBoundingClientRect().top + scrollY - 46); return new Promise(r => setTimeout(() => {
+      const c = b.querySelector('canvas'), copy = document.createElement('canvas'); copy.width = c.width; copy.height = c.height;
+      const x = copy.getContext('2d'); x.drawImage(c, 0, 0); r([...x.getImageData(c.width / 4 | 0, 6, 1, 1).data]); }, 500)); }""")
+    print(f'  {name}: a button half under the header: {at}')
+    page.evaluate("document.querySelector('header').style.visibility = 'hidden'")
+    page.wait_for_timeout(500)
+    bare = page.evaluate("""() => { const c = document.querySelectorAll('.band .lg-button')[1].querySelector('canvas'), copy = document.createElement('canvas'); copy.width = c.width; copy.height = c.height;
+      const x = copy.getContext('2d'); x.drawImage(c, 0, 0); return [...x.getImageData(c.width / 4 | 0, 6, 1, 1).data]; }""")
+    assert max(abs(p - q) for p, q in zip(at, bare)) <= 6, f'{name}: a bar that covers the glass shows in it: {at}, without it {bare}'
+
+
+with sync_playwright() as playwright:
+    for name in args.browsers:
+        browser = getattr(playwright, name).launch(**({'channel': args.channel} if args.channel and name == 'chromium' else {}))
+        failures = []
+        for part in (still, scroll, drift, same, select, tap, changes, order):
+            if args.only and part.__name__ not in args.only:
+                continue
+            page = browser.new_page(viewport={'width': 440, 'height': 860}, device_scale_factor=2)
+            errors = []
+            page.on('pageerror', lambda e: errors.append(str(e)))
+            page.goto(args.url.rstrip('/') + '/playground/bars.html')
+            page.wait_for_function("window.__sheet && ['#back', '#tabs', '.band .lg-button'].every(s => document.querySelector(s).dataset.glass === 'live')", timeout=10000)
+            page.wait_for_timeout(700)
+            try:
+                part(page, name)
+            except AssertionError as failure:
+                failures.append(str(failure))
+                print('  FAILED', failure)
+            assert not errors, f'{name}: page errors {errors}'
+            page.close()
+        browser.close()
+        assert not failures, f'{len(failures)} failed'
+print('bars: all passed')

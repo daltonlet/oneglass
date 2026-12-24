@@ -459,6 +459,8 @@ void main() {
   color = vec4(sqrt(cover > 0.0 ? sum / cover : 0.0), cover / 16.0, min(detail / 8.0, 1.0), shares / 255.0);
 }`;
 const MAX_TAPS = 32;
+/** The texture a lens's sheet and what's laid over it are composed into. */
+const LAID = -2;
 
 /**
  * Normalized one-sided Gaussian weights, with neighboring taps merged into single bilinear
@@ -526,8 +528,52 @@ export interface TextureSpec {
   ring?: boolean;
 }
 
-export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserveDrawingBuffer = true) {
-  const context = surface.getContext('webgl2', {
+/**
+ * Start compiling a program; `ready` waits for it and checks it, and `done` asks whether that would
+ * wait. Started together, programs compile in parallel where the browser can, and a surface compiles
+ * only what it draws with.
+ */
+function beginProgram(gl: WebGL2RenderingContext, fragmentSource: string, vertexSource = vertex) {
+  const parallel = gl.getExtension('KHR_parallel_shader_compile') as { COMPLETION_STATUS_KHR: number } | null;
+  const program = gl.createProgram()!;
+  const shaders = (
+    [
+      [gl.VERTEX_SHADER, vertexSource],
+      [gl.FRAGMENT_SHADER, fragmentSource],
+    ] as const
+  ).map(([kind, source]) => {
+    const shader = gl.createShader(kind)!;
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+    return shader;
+  });
+  gl.linkProgram(program);
+  function ready() {
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS))
+      throw Error(
+        shaders.map((shader) => gl.getShaderInfoLog(shader)).find(Boolean) ||
+          gl.getProgramInfoLog(program) ||
+          'Program link failed',
+      );
+    for (const shader of shaders) gl.deleteShader(shader);
+    const cache = new Map<string, WebGLUniformLocation | null>();
+    const at = (key: string) => {
+      if (!cache.has(key)) cache.set(key, gl.getUniformLocation(program, key));
+      return cache.get(key)!;
+    };
+    return { program, at };
+  }
+  const done = () => !parallel || gl.isContextLost() || !!gl.getProgramParameter(program, parallel.COMPLETION_STATUS_KHR);
+  return Object.assign(ready, { done });
+}
+/**
+ * The part of `makeOptics` that takes long the first time a browser sees these shaders: its context
+ * and programs, started. Held until `done`, it leaves `makeOptics` nothing to wait for; asked for
+ * at once, Safari kept the page waiting 212 ms.
+ */
+export function startOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserveDrawingBuffer = true) {
+  const gl = surface.getContext('webgl2', {
     alpha: true,
     premultipliedAlpha: false,
     antialias: false,
@@ -536,55 +582,28 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     powerPreference: 'low-power',
     preserveDrawingBuffer,
   }) as WebGL2RenderingContext | null;
-  if (!context) throw Error('WebGL 2 unavailable');
-  const gl = context;
-  /**
-   * Start compiling a program; `ready` waits for it and checks it. Started together, programs
-   * compile in parallel where the browser can, and a surface compiles only what it draws with.
-   */
-  function begin(fragmentSource: string, vertexSource = vertex) {
-    const program = gl.createProgram()!;
-    const shaders = (
-      [
-        [gl.VERTEX_SHADER, vertexSource],
-        [gl.FRAGMENT_SHADER, fragmentSource],
-      ] as const
-    ).map(([kind, source]) => {
-      const shader = gl.createShader(kind)!;
-      gl.shaderSource(shader, source);
-      gl.compileShader(shader);
-      gl.attachShader(program, shader);
-      return shader;
-    });
-    gl.linkProgram(program);
-    return function ready() {
-      if (!gl.getProgramParameter(program, gl.LINK_STATUS))
-        throw Error(
-          shaders.map((shader) => gl.getShaderInfoLog(shader)).find(Boolean) ||
-            gl.getProgramInfoLog(program) ||
-            'Program link failed',
-        );
-      for (const shader of shaders) gl.deleteShader(shader);
-      const cache = new Map<string, WebGLUniformLocation | null>();
-      const at = (key: string) => {
-        if (!cache.has(key)) cache.set(key, gl.getUniformLocation(program, key));
-        return cache.get(key)!;
-      };
-      return { program, at };
-    };
-  }
-  type Pass = ReturnType<ReturnType<typeof begin>>;
-  const link = (fragmentSource: string, vertexSource = vertex) => begin(fragmentSource, vertexSource)();
+  if (!gl) throw Error('WebGL 2 unavailable');
   // Half floats hold linear light without banding; every WebGL 2 browser we know renders to them.
   const halfFloat = !!(gl.getExtension('EXT_color_buffer_float') ?? gl.getExtension('EXT_color_buffer_half_float'));
   const frostShader = (source: string) =>
     halfFloat ? source : source.replace('#version 300 es', '#version 300 es\n#define ENCODED');
-  const starting = [begin(fragment), begin(frostShader(frostSource)), begin(frostShader(frostBlur))];
-  const [lensPass, sourcePass, blurPass] = starting.map((ready) => ready());
+  const programs = [fragment, frostShader(frostSource), frostShader(frostBlur)].map((source) => beginProgram(gl, source));
+  return { gl, halfFloat, programs, done: () => programs.every((program) => program.done()) };
+}
+export function makeOptics(
+  surface: OffscreenCanvas | HTMLCanvasElement,
+  preserveDrawingBuffer = true,
+  { gl, halfFloat, programs }: Omit<ReturnType<typeof startOptics>, 'done'> = startOptics(surface, preserveDrawingBuffer),
+) {
+  const begin = (fragmentSource: string, vertexSource?: string) => beginProgram(gl, fragmentSource, vertexSource);
+  type Pass = ReturnType<ReturnType<typeof begin>>;
+  const [lensPass, sourcePass, blurPass] = programs.map((ready) => ready());
   // Only a tab bar draws with these, or a lens with promoted layers under it.
   let compositePass: Pass | undefined, copyPass: Pass | undefined, chunkPass: Pass | undefined;
   // Linked on first use: most lenses never ask for their tone.
   let tonePass: Pass | undefined;
+  // Both, compiling ahead of that (see `start` below).
+  let layering: ReturnType<typeof begin>[] | undefined, toning: ReturnType<typeof begin> | undefined;
   const toneTarget = {
     texture: null as WebGLTexture | null,
     buffer: null as WebGLFramebuffer | null,
@@ -624,6 +643,15 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     textures.set(id, texture);
     gl.activeTexture(gl.TEXTURE0);
     configure(texture, ring);
+    return texture;
+  }
+  /** Texture `id` holds all of `source`, and is bound. */
+  function resident(id: number, source: TexImageSource) {
+    thaw();
+    const texture = textures.get(id) ?? create(id);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
     return texture;
   }
   // Two frosts: the glass's own, and the lighter one of a softened clear layer. Each has two buffers
@@ -692,7 +720,24 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     layer.height = height;
   }
   // Chunks of promoted layers, and the backdrop they're composed into.
-  const chunks = new Map<string, WebGLTexture>();
+  // (`upsideDown`: copied from the drawing buffer, whose rows go up.)
+  interface Chunk {
+    texture: WebGLTexture;
+    width: number;
+    height: number;
+    upsideDown: boolean;
+  }
+  const chunks = new Map<string, Chunk>();
+  function chunkFor(key: string) {
+    let chunk = chunks.get(key);
+    gl.activeTexture(gl.TEXTURE0);
+    if (!chunk) {
+      chunk = { texture: gl.createTexture()!, width: 0, height: 0, upsideDown: false };
+      chunks.set(key, chunk);
+      configure(chunk.texture);
+    } else gl.bindTexture(gl.TEXTURE_2D, chunk.texture);
+    return chunk;
+  }
   const composed = { texture: null as WebGLTexture | null, buffer: gl.createFramebuffer()!, width: 0, height: 0 };
   const glyphTexture = gl.createTexture()!;
   let hasGlyphs = false,
@@ -836,8 +881,17 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     frosts.drawn++;
     return placed();
   }
-  return {
+  const renderer = {
     maxTextureSize,
+    /**
+     * Start compiling what `compose` and `tone` draw with; their first use waits for what's left of
+     * it. Whether it's done.
+     */
+    start() {
+      layering ??= [begin(backdropCopy), begin(chunkFragment, chunkVertex)];
+      toning ??= begin(toneSource);
+      return [...layering, toning].every((program) => program.done());
+    },
     /** Frosts drawn, and frames that kept the last one, for tests and benchmarks. */
     frosts,
     lost: () => gl.isContextLost(),
@@ -857,45 +911,57 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     },
     /** Store (or replace) a promoted layer's chunk. */
     chunk(key: string, source: TexImageSource) {
-      let texture = chunks.get(key);
-      gl.activeTexture(gl.TEXTURE0);
-      if (!texture) {
-        texture = gl.createTexture()!;
-        chunks.set(key, texture);
-      }
-      configure(texture);
+      Object.assign(chunkFor(key), { width: 0, height: 0, upsideDown: false });
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
     },
+    /**
+     * Keep the glass just drawn `top` pixels down the surface as a chunk, for glass that lies on it:
+     * a copy inside the GPU, where reading it through a 2D canvas and uploading that waits for it.
+     */
+    capture(key: string, width: number, height: number, top: number) {
+      const chunk = chunkFor(key),
+        y = surface.height - top - height;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      if (chunk.width === width && chunk.height === height)
+        gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, y, width, height);
+      else gl.copyTexImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 0, y, width, height, 0);
+      Object.assign(chunk, { width, height, upsideDown: true });
+    },
+    /** Hold a sheet for `draw` to start from (`RenderJob.laid`'s `base`). */
+    hold: (id: number, source: TexImageSource) => void resident(id, source),
     hasChunk: (key: string) => chunks.has(key),
     dropChunk(key: string) {
-      gl.deleteTexture(chunks.get(key) ?? null);
+      gl.deleteTexture(chunks.get(key)?.texture ?? null);
       chunks.delete(key);
     },
     /**
      * Draw the backdrop for `region` (scene coordinates) into texture `id` at `scale`: the resident
      * sheet `base` copied, then each promoted layer's chunks at their transform, clipped to the
-     * layer's clip, in order. `draw` then samples texture `id` with `region` as its sheet. Returns
-     * false when the region is too large to hold.
+     * layer's clip, in order. `draw` then samples texture `id`. Returns the sheet that texture stands
+     * for, of which `region` is painted (lenses of different sizes take turns with it, so it grows to
+     * the largest), or undefined when the region is too large to hold.
      */
     compose(id: number, region: Rect, scale: number, base: { id: number; sheet: Rect }, layers: ComposeLayer[]) {
       const width = Math.max(1, Math.round(region.width * scale)),
         height = Math.max(1, Math.round(region.height * scale));
       const source = textures.get(base.id);
-      if (!source || width > maxTextureSize || height > maxTextureSize) return false;
-      if (!composed.texture || composed.width !== width || composed.height !== height) {
+      if (!source || width > maxTextureSize || height > maxTextureSize) return undefined;
+      const wasteful = composed.width * composed.height > 8 * width * height;
+      if (!composed.texture || composed.width < width || composed.height < height || wasteful) {
+        const room = { width: Math.max(width, wasteful ? 0 : composed.width), height: Math.max(height, wasteful ? 0 : composed.height) };
         if (composed.texture) gl.deleteTexture(composed.texture);
         const texture = gl.createTexture()!;
         gl.activeTexture(gl.TEXTURE0);
         configure(texture);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, room.width, room.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
         gl.bindFramebuffer(gl.FRAMEBUFFER, composed.buffer);
         gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-        Object.assign(composed, { texture, width, height });
+        Object.assign(composed, { texture, ...room });
       }
       if (textures.get(id) !== composed.texture) textures.set(id, composed.texture!);
       if (!copyPass || !chunkPass) {
-        const parts = [begin(backdropCopy), begin(chunkFragment, chunkVertex)];
-        [copyPass, chunkPass] = parts.map((ready) => ready());
+        layering ??= [begin(backdropCopy), begin(chunkFragment, chunkVertex)];
+        [copyPass, chunkPass] = layering.map((ready) => ready());
         gl.useProgram(copyPass.program);
         gl.uniform1i(copyPass.at('backdrop'), 0);
         gl.useProgram(chunkPass.program);
@@ -930,17 +996,19 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
         gl.uniform3f(chunkPass.at('placeY'), b, d, f - region.y);
         gl.uniform1f(chunkPass.at('alpha'), layer.alpha);
         for (const chunk of layer.chunks) {
-          const texture = chunks.get(chunk.key);
-          if (!texture) continue;
-          gl.bindTexture(gl.TEXTURE_2D, texture);
-          gl.uniform4f(chunkPass.at('quad'), chunk.rect.x, chunk.rect.y, chunk.rect.width, chunk.rect.height);
+          const held = chunks.get(chunk.key);
+          if (!held) continue;
+          const { x, y, width, height } = chunk.rect;
+          gl.bindTexture(gl.TEXTURE_2D, held.texture);
+          if (held.upsideDown) gl.uniform4f(chunkPass.at('quad'), x, y + height, width, -height);
+          else gl.uniform4f(chunkPass.at('quad'), x, y, width, height);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         }
       }
       gl.disable(gl.SCISSOR_TEST);
       gl.disable(gl.BLEND);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      return true;
+      return { x: region.x, y: region.y, width: composed.width / sx, height: composed.height / sy };
     },
     /**
      * Measure the backdrop under the lens (inside its clip): how light it is, how busy, and how much
@@ -961,7 +1029,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       const aspect = Math.sqrt((x1 - x0) / (y1 - y0));
       const columns = Math.max(1, Math.min(32, Math.round(8 * aspect))),
         rows = Math.max(1, Math.min(32, Math.round(8 / aspect)));
-      tonePass ??= link(toneSource);
+      tonePass ??= (toning ??= begin(toneSource))();
       if (!toneTarget.buffer) {
         // Room for any grid: lenses of different shapes take turns with it.
         toneTarget.texture = gl.createTexture()!;
@@ -1048,10 +1116,28 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
     /**
      * `source` replaces the whole texture; omit it to sample the resident one. The surface takes the
      * lens's size, unless `top` is given: then the lens is drawn that many pixels down a surface the
-     * caller has sized, beside others (not for layered surfaces).
+     * caller has sized, beside others (not for layered surfaces). Returns the job as drawn, for `tone`:
+     * with something laid over its sheet (`job.laid`), it samples the two composed.
      */
-    draw(job: RenderJob, source?: TexImageSource, top?: number) {
+    draw(given: RenderJob, source?: TexImageSource, top?: number): RenderJob {
       if (gl.isContextLost()) throw Error('WebGL context lost');
+      let job = given;
+      if (given.laid) {
+        const { need, layers, base = given } = given.laid,
+          { sheet } = base,
+          { scale } = given;
+        if (source) resident(given.id, source);
+        // Aligned to the sheet's pixels, so the copy is exact.
+        const x = sheet.x + Math.floor((need.x - sheet.x) * scale) / scale,
+          y = sheet.y + Math.floor((need.y - sheet.y) * scale) / scale,
+          width = Math.ceil((need.x + need.width - x) * scale) / scale,
+          height = Math.ceil((need.y + need.height - y) * scale) / scale;
+        const region = { x, y, width, height };
+        const composed = renderer.compose(LAID, region, scale, base, layers);
+        thaw();
+        source = undefined;
+        job = { ...given, laid: undefined, ...(composed && { id: LAID, sheet: composed, painted: region }) };
+      }
       const { lens, sheet, material: m, clip } = job;
       const outputScale = job.outputScale ?? job.scale;
       const width = job.pixels?.width ?? Math.max(1, Math.round(lens.width * outputScale)),
@@ -1065,10 +1151,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       gl.activeTexture(gl.TEXTURE0);
       if (source || !texture) {
         if (!source) throw Error('Missing backdrop texture');
-        thaw();
-        texture ??= create(job.id);
-        gl.bindTexture(gl.TEXTURE_2D, texture);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, source);
+        texture = resident(job.id, source);
       } else gl.bindTexture(gl.TEXTURE_2D, texture);
       const layers = job.layers;
       // A layered surface keeps its bar layer while only the pill, glyphs, or lens change, as
@@ -1077,8 +1160,9 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       const reuse = !!layers && key === layerKey && layer.width === width && layer.height === height;
       if (!reuse) barPass();
       layerKey = key;
-      if (!layers) return;
+      if (!layers) return job;
       composite();
+      return job;
       function barPass() {
         const frosted = !m.inspection && m.blur >= 0.3 ? frostPass(frost, m.blur, job, m) : undefined;
         const soft =
@@ -1128,7 +1212,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       function composite() {
         if (!layers) return;
         if (!compositePass) {
-          compositePass = link(compositeShader);
+          compositePass = begin(compositeShader)();
           gl.useProgram(compositePass.program);
           gl.uniform1i(compositePass.at('backdrop'), 0);
           gl.uniform1i(compositePass.at('layer'), 1);
@@ -1185,7 +1269,7 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       gl.deleteFramebuffer(layer.buffer);
       gl.deleteTexture(layer.texture);
       gl.deleteTexture(glyphTexture);
-      for (const texture of chunks.values()) gl.deleteTexture(texture);
+      for (const { texture } of chunks.values()) gl.deleteTexture(texture);
       chunks.clear();
       gl.deleteFramebuffer(composed.buffer);
       gl.deleteFramebuffer(toneTarget.buffer);
@@ -1198,5 +1282,6 @@ export function makeOptics(surface: OffscreenCanvas | HTMLCanvasElement, preserv
       gl.getExtension('WEBGL_lose_context')?.loseContext();
     },
   };
+  return renderer;
 }
 export type Optics = ReturnType<typeof makeOptics>;

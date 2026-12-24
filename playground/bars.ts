@@ -1,0 +1,87 @@
+/**
+ * Glass among the bars of an app shell: a sticky header, a fixed wrapper that paints nothing around
+ * a glass bar, buttons that scroll under both, and a sheet with glass fields and selects in it.
+ * Modeled on a real page where scrolling, and the sheet over a moving page, lagged
+ * (docs/performance.md, "Bars and panels"). `?worker=off`, `?debug`. tests/bars_browser.py runs on
+ * this page.
+ */
+import { bindDialog, bindSelect, createGlassEngine, type Lens, type PresetName } from 'oneglass';
+
+const params = new URLSearchParams(location.search);
+document.getElementById('bands')!.innerHTML = Array.from(
+  { length: 14 },
+  (_, i) => `<section class="band" style="--h:${i * 47}">
+    <b>Band ${i + 1}</b><span>Copy that runs under the header, the bar and the sheet as the page scrolls.</span>
+    <button class="lg-button" data-lens="field">Button ${i + 1}</button>
+  </section>`,
+).join('');
+
+// Two selects, built as `GlassSelect` renders them: their panels open over the sheet's own glass.
+const SELECTS = {
+  size: ['Size', 'm', { s: 'Small', m: 'Medium', l: 'Large' }],
+  color: [
+    'Color',
+    'green',
+    { red: 'Red', orange: 'Orange', yellow: 'Yellow', green: 'Green', teal: 'Teal', blue: 'Blue', purple: 'Purple' },
+  ],
+} as const;
+const mark = (path: string, size: string, name: string) =>
+  `<svg class="${name}" viewBox="0 0 ${size}" fill="none"><path d="${path}" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>`;
+document.getElementById('selects')!.innerHTML = Object.entries(SELECTS)
+  .map(
+    ([id, [label, , options]]) => `<div class="field"><span>${label}</span><div class="lg-select">
+      <button class="lg-button" id="${id}" type="button" aria-label="${label}" data-lens="field"><span><span class="lg-select-face">
+        <span class="lg-select-value" data-select-value></span>
+        ${mark('M1.6 5 5 1.6 8.4 5M1.6 9 5 12.4 8.4 9', '10 14', 'lg-select-chevrons')}
+      </span></span></button>
+      <div class="lg-menu-panel" id="${id}-options" aria-label="${label}" hidden>
+        <span class="lg-menu-glass" id="${id}-glass" data-lens="menu"></span>
+        <div class="lg-menu-content" data-glass-exclude>${Object.entries(options)
+          .map(
+            ([value, text]) =>
+              `<button class="lg-menu-item" type="button" data-value="${value}">${mark('m2 7.6 3.3 3.6L12 2.8', '14 14', 'lg-menu-check')}<span class="lg-menu-item-label">${text}</span></button>`,
+          )
+          .join('')}</div>
+      </div>
+    </div></div>`,
+  )
+  .join('');
+
+const engine = createGlassEngine({ worker: params.get('worker') !== 'off', debug: params.has('debug') }),
+  scene = engine.createScene({ root: document });
+const lenses: Record<string, Lens> = {};
+for (const host of document.querySelectorAll<HTMLElement>('[data-lens]')) {
+  const look = host.dataset.lens!;
+  lenses[host.id || look + Object.keys(lenses).length] =
+    look === 'backdrop'
+      ? scene.attachLens(host, { preset: 'regular', scheme: 'light' }, { fixed: false })
+      : look === 'menu'
+        ? scene.attachLens(host, { preset: 'regular', scheme: 'backdrop', radius: 33 }, { fixed: false })
+        : // As `GlassButton` and `GlassSelect` have theirs: a press moves the button on every frame.
+          scene.attachLens(host, { preset: look as PresetName, scheme: 'light' }, { interactive: true });
+}
+lenses.tabs = scene.attachLens(document.getElementById('tabs')!, { preset: 'regular', scheme: 'light' });
+const sheet = bindDialog(document.getElementById('sheet') as HTMLDialogElement, { presentation: 'sheet' });
+const selects = Object.fromEntries(
+  Object.entries(SELECTS).map(([id, [, value]]) => [
+    id,
+    bindSelect(document.getElementById(id) as HTMLButtonElement, document.getElementById(`${id}-options`)!, { value }),
+  ]),
+);
+
+for (const button of document.querySelectorAll('.band .lg-button'))
+  button.addEventListener('click', () => sheet.set(true));
+// "One" sets the page moving under the open sheet, to and fro, until pressed again.
+let from: number | undefined;
+document.getElementById('one')!.addEventListener('click', () => {
+  if (from !== undefined) return void (from = undefined);
+  const top = scrollY,
+    started = (from = performance.now());
+  (function move() {
+    if (from !== started) return;
+    scrollTo(0, top + 420 * (1 - Math.cos((performance.now() - started) / 1100)));
+    requestAnimationFrame(move);
+  })();
+});
+
+Object.assign(window, { __engine: engine, __scene: scene, __sheet: sheet, __selects: selects, __lenses: lenses });

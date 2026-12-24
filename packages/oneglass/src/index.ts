@@ -1,8 +1,9 @@
 import { Backend } from './backend';
-import { backdropDetail, makeOptics, type Optics } from './optics';
+import { backdropDetail, makeOptics, startOptics, type ComposeLayer, type Optics } from './optics';
 import { fixedDocumentLens, isViewportFixed } from './fixed-document';
 import { promotedLayers, type PromotedLayers } from './promoted';
-import { beneath, overlay, geometry, isPageRoot, onImageLoad, raster, readScene, type DisplayList, type Extent } from './scene-reader';
+import { barLayers, laidPicture, paintsOver, type Picture } from './bars';
+import { beneath, compact, overlay, geometry, isPageRoot, onImageLoad, raster, readScene, strata, type DisplayList, type Extent } from './scene-reader';
 import { onMediaChange, prefersReducedTransparency } from './host-style';
 import { lensMaterial, type MaterialChangeOptions } from './lens-material';
 import { chromeElastic } from './scroll-elastic';
@@ -118,7 +119,7 @@ export {
   type LiftSpec,
   type SpringSpec,
 } from './motion';
-import { opticalReach, resolveMaterial } from './material';
+import { opticalReach, resolveMaterial, type PresetName } from './material';
 import { fallbackCss, installFallback, settleWhenLive } from './fallback-css';
 import {
   afterMotion,
@@ -293,6 +294,26 @@ export interface GlassScene {
   registerSource(element: SourceElement): { invalidate(): void; dispose(): void };
   invalidate(): void;
   dispose(): void;
+}
+/** A sheet the renderer starts from: its name there, its pixels, and where it is in the scene. */
+interface Base {
+  id: number;
+  canvas: HTMLCanvasElement;
+  sheet: Rect;
+  revision: number;
+}
+/**
+ * Glass in a panel as other glass needs it. For a panel's own: the sheet it's drawn from, what is laid
+ * over that (bars, or all of the panel it opened from), and the glass itself, once it has been drawn.
+ * For a field in the panel, that last only, for a menu that opens over it.
+ */
+interface PanelGlass {
+  host: Element;
+  base?(): Base | undefined;
+  bars: Picture[];
+  drawn?: Picture;
+  /** The last frame in which a menu over it laid it: its pixels are kept on the GPU then. */
+  shownIn: number;
 }
 /** A flowing lens's frame after `prepare`: render it, check it is still current, then present it. */
 interface FlowJob {
@@ -586,7 +607,7 @@ export function createGlassEngine({
     running = false,
     again = false,
     disposed = false;
-  const frames = new Set<{ prepare(): FlowJob | undefined }>(),
+  const frames = new Set<{ prepare(): FlowJob | undefined; lies(): number }>(),
     scenes = new Set<GlassScene>();
   const counters: Stats = {
     sceneReads: 0,
@@ -691,7 +712,8 @@ export function createGlassEngine({
     const jobs: FlowJob[] = [];
     phasing = true;
     try {
-      for (const flow of [...frames]) {
+      // Glass that lies on other glass after it: it shows what that draws in this frame.
+      for (const flow of [...frames].sort((a, b) => a.lies() - b.lies())) {
         const job = flow.prepare();
         if (job) jobs.push(job);
       }
@@ -795,19 +817,34 @@ export function createGlassEngine({
    * first use; null once unavailable (no WebGL 2, or its context was lost).
    */
   let mover:
-    | { canvas: HTMLCanvasElement; optics: ReturnType<typeof makeOptics>; uploaded: Map<number, number> }
+    | {
+        canvas: HTMLCanvasElement;
+        optics: ReturnType<typeof makeOptics>;
+        uploaded: Map<number, number>;
+        /** The revision of each picture it holds (`Picture`: a bar, or glass that other glass lies on). */
+        pictures: Map<string, number>;
+      }
     | null
     | undefined;
+  // Its context and programs, compiling ahead of it.
+  let moverStart: { canvas: HTMLCanvasElement; optics: ReturnType<typeof startOptics> } | undefined;
+  const startMover = () => {
+    if (moverStart) return moverStart;
+    const canvas = document.createElement('canvas');
+    return (moverStart = { canvas, optics: startOptics(canvas) });
+  };
   function moverRenderer() {
     if (mover !== undefined) return mover;
     try {
-      const canvas = document.createElement('canvas');
-      const optics = makeOptics(canvas);
+      const { canvas, optics: started } = startMover();
+      const optics = makeOptics(canvas, true, started);
       canvas.addEventListener('webglcontextlost', (event) => {
         event.preventDefault();
         mover = null;
+        // Only it lays bars over a sheet: without it they're painted into the sheet again.
+        for (const scene of scenes) scene.invalidate();
       });
-      mover = { canvas, optics, uploaded: new Map() };
+      mover = { canvas, optics, uploaded: new Map(), pictures: new Map() };
     } catch {
       mover = null;
     }
@@ -829,44 +866,90 @@ export function createGlassEngine({
    * cost 58 ms in headless WebKit and about 200 ms in Chromium, and a menu's first opening showed
    * no glass (the CSS fallback) until they were ready. One tiny draw makes the driver compile the
    * lens and frost shaders too.
+   *
+   * With glass in a dialog or popover (`panels`), it then rehearses what an opening panel draws
+   * with: layers over a sheet, the second frost, a copy of the glass for the glass on it, and the
+   * tone. A page's first select opened with a frame of 100 ms in Safari, and its second didn't. A
+   * step at a time, and each only once what it needs has compiled: a step that returns false is
+   * tried again, for up to 5 s.
    */
-  let warming = false;
-  function warmMover() {
-    if (warming || mover !== undefined) return;
-    warming = true;
-    const idle =
-      (window as Window & { requestIdleCallback?: (run: () => void, options?: { timeout: number }) => number })
-        .requestIdleCallback ?? ((run: () => void) => window.setTimeout(run, 300));
-    idle(
-      () => {
-        if (disposed) return;
-        const page = moverRenderer();
-        if (!page) return;
-        try {
-          // About a menu panel's size, so the drawing and frost buffers are allocated too.
-          const seed = document.createElement('canvas');
-          seed.width = 320;
-          seed.height = 400;
-          const box = { x: 20, y: 20, width: 264, height: 300 };
-          page.optics.draw(
-            {
-              id: -1,
-              revision: 0,
-              sheet: { x: 0, y: 0, width: 320, height: 400 },
-              lens: box,
-              clip: box,
-              scale: Math.min(window.devicePixelRatio || 1, 2),
-              material: { ...resolveMaterial({ preset: 'liquid' }, { dark: false }), blur: 2 },
-            },
-            seed,
-          );
-          page.optics.drop(-1);
-        } catch {
-          // Built again on first use.
-        }
-      },
-      { timeout: 2000 },
-    );
+  const warmed = { renderer: false, panels: false };
+  const warming: (() => boolean | void)[] = [];
+  let warmingSince = 0;
+  function warm() {
+    const step = warming[0];
+    if (disposed || mover === null || !step) return;
+    // (Never in a frame that's busy with glass on the move.)
+    if (performance.now() > motionUntil) {
+      warmingSince ||= performance.now();
+      let again = false;
+      try {
+        again = step() === false && performance.now() - warmingSince < 5000;
+      } catch {
+        // Built again on first use.
+      }
+      if (!again) {
+        warming.shift();
+        warmingSince = 0;
+      }
+    }
+    if (warming.length) window.setTimeout(whenIdle, 60);
+  }
+  // (Safari has no `requestIdleCallback`.)
+  const idle = (window as Partial<Pick<Window, 'requestIdleCallback'>>).requestIdleCallback;
+  const whenIdle = () => (idle ? idle.call(window, warm, { timeout: 2000 }) : warm());
+  function warmMover(panels: boolean) {
+    const steps: typeof warming = [];
+    // About a menu panel's size, so the drawing and frost buffers are allocated too.
+    const box = { x: 20, y: 20, width: 264, height: 300 },
+      sheet = { x: 0, y: 0, width: 320, height: 400 };
+    const job = (preset: PresetName): RenderJob => ({
+      id: -1,
+      revision: 0,
+      sheet,
+      lens: box,
+      clip: box,
+      scale: Math.min(window.devicePixelRatio || 1, 2),
+      material: { ...resolveMaterial({ preset }, { dark: false, size: box }), ...(preset === 'liquid' && { blur: 2 }) },
+    });
+    const seed = () => Object.assign(document.createElement('canvas'), { width: sheet.width, height: sheet.height });
+    if (!warmed.renderer && mover === undefined)
+      steps.push(
+        () => mover !== undefined || startMover().optics.done(),
+        () => {
+          moverRenderer()?.optics.draw(job('liquid'), seed());
+          mover?.optics.drop(-1);
+        },
+      );
+    warmed.renderer = true;
+    if (panels && !warmed.panels) {
+      warmed.panels = true;
+      steps.push(
+        () => moverRenderer()?.optics.start(),
+        () => {
+          const page = moverRenderer();
+          if (!page) return;
+          const { optics, canvas } = page;
+          optics.chunk('warm', seed());
+          const layer: ComposeLayer = {
+            matrix: [1, 0, 0, 1, 0, 0],
+            clip: sheet,
+            alpha: 1,
+            chunks: [{ key: 'warm', rect: sheet }],
+          };
+          const need = { x: 10, y: 10, width: 300, height: 380 };
+          const drawn = optics.draw({ ...job('regular'), laid: { need, layers: [layer] } }, seed(), 0);
+          optics.capture('warm', box.width, box.height, 0);
+          optics.tone(drawn, () => {});
+          seed().getContext('2d')?.drawImage(canvas, 0, 0);
+          optics.dropChunk('warm');
+          optics.drop(-1);
+        },
+      );
+    }
+    if (!steps.length) return;
+    warming.push(...steps);
+    if (warming.length === steps.length) window.setTimeout(whenIdle, idle ? 0 : 300);
   }
   // Every viewport-fixed document lens has its own surface and resident tiles.
   const fixedLenses = new Set<ReturnType<typeof fixedDocumentLens>>();
@@ -906,14 +989,21 @@ export function createGlassEngine({
         moved?(): void;
         /** Whether a flowing lens on screen painted from `rect`. */
         shows?(rect: Rect): boolean;
+        /** Whether its host is where the layout had it when it was last drawn. */
+        kept?(): boolean;
       }
     >();
     /**
-     * Lenses showing what is around them inside other glass (see `beneath`), called with whatever
+     * Lenses showing what is around them inside other glass (see `beneath`), or a panel under theirs, called with whatever
      * changes in there, which is otherwise no change to the scene. Only while they show it: a
      * control's thumb at rest is opaque.
      */
-    const insiders = new Set<(changed: Node) => void>();
+    const insiders = new Set<(changed: Node, how?: { glassAt?: Rect; scrolled?: boolean; within?: Element }) => void>();
+    /** The glass a change stays inside of: nothing around it can have moved. */
+    const staysWithin = (changed: Node) => {
+      const glass = (changed instanceof Element ? changed : changed.parentElement)?.closest<HTMLElement>('[data-glass-lens]');
+      return glass && lenses.get(glass)?.kept?.() ? glass : undefined;
+    };
     let version = 0,
       // The version since which page lenses are known to be where they were measured.
       placedSince = 0,
@@ -965,6 +1055,16 @@ export function createGlassEngine({
     };
     // Fixed lenses share one document display list per content version.
     let documentCache: { version: number; layers: number; area: Rect; list: DisplayList } | undefined;
+    // Headers and tab bars, painted apart from the page behind flowing glass.
+    const bars = barLayers(root, sources, counters, { version: () => version, affected, wake });
+    const dropPictures = (keys: string[]) => {
+      for (const key of keys) {
+        mover?.optics.dropChunk(key);
+        mover?.pictures.delete(key);
+      }
+    };
+    // The glass of open panels, for the glass in them.
+    const panelGlass = new Map<Element, PanelGlass>();
     function documentList(area: Rect, tile = false) {
       if (tile) {
         // One tile's area, read afresh: subtrees the scene knows paint elsewhere are skipped, as in
@@ -1022,7 +1122,7 @@ export function createGlassEngine({
       // elsewhere on the page, every lens scrolling into view otherwise read the page again.
       if (
         c &&
-        !affected(c.version, sheet) &&
+        !affected(c.version, sheet, c.list.bars) &&
         contains(c.area, need) &&
         !(c.list.scrollSensitive && (c.x !== world.x || c.y !== world.y))
       )
@@ -1038,9 +1138,10 @@ export function createGlassEngine({
         !c.list.scrollSensitive
       ) {
         const started = performance.now();
-        const list = readScene(root, sheet, sources, { boxes, extents: extents(flowExtents) });
+        const list = readScene(root, sheet, sources, { boxes, extents: extents(flowExtents), apart: mover !== null });
         counters.readMs += performance.now() - started;
         counters.sceneReads++;
+        leftOut(list);
         return list;
       }
       // A screen ahead each way: lenses coming into view as the page scrolls share the read.
@@ -1060,11 +1161,13 @@ export function createGlassEngine({
         height: Math.max(view.y + view.height, need.y + need.height) - y,
       };
       const started = performance.now();
-      const list = readScene(root, area, sources, { boxes, extents: extents(flowExtents) });
+      const list = readScene(root, area, sources, { boxes, extents: extents(flowExtents), apart: mover !== null });
       counters.readMs += performance.now() - started;
       counters.sceneReads++;
       readDone(area);
+      leftOut(list);
       flowingCache = { version, area, list, x: world.x, y: world.y };
+      dropPictures(bars.sweep(started));
       return list;
     }
     /**
@@ -1073,7 +1176,7 @@ export function createGlassEngine({
      * repainting; anything else is a full invalidation, which every lens repaints for.
      */
     const boxes = new Map<Element, Rect>();
-    const damages: { version: number; rect: Rect }[] = [];
+    const damages: { version: number; rect: Rect; bar?: Element }[] = [];
     let fullAt = 0,
       // Versions at or before this have fallen out of the log: treat them as full.
       loggedFrom = 0;
@@ -1101,19 +1204,53 @@ export function createGlassEngine({
      * frame, and one entry a frame pushed everything else out of the log within a second, so
      * every lens took the whole page as changed.
      */
-    function logDamage(rect: Rect) {
-      for (let i = damages.length - 1; i >= 0; i--) if (contains(rect, damages[i].rect)) damages.splice(i, 1);
-      damages.push({ version, rect });
+    function logDamage(rect: Rect, bar?: Element) {
+      for (let i = damages.length - 1; i >= 0; i--)
+        if ((!bar || damages[i].bar === bar) && contains(rect, damages[i].rect)) damages.splice(i, 1);
+      damages.push({ version, rect, bar });
       if (damages.length > 128) loggedFrom = damages.shift()!.version;
     }
     // The last change that was more than an animation repainting where it is.
     let changedAt = 0;
     const animatedOnly = (since: number) => changedAt <= since && fullAt <= since && loggedFrom <= since;
-    /** Whether content inside `area` may have changed since `since`. */
-    function affected(since: number, area: Rect) {
+    /** Whether content inside `area` may have changed since `since`, besides what's in `apart`. */
+    function affected(since: number, area: Rect, apart?: Element[]) {
       if (since >= version) return false;
       if (fullAt > since || loggedFrom > since) return true;
-      return damages.some((d) => d.version > since && intersects(d.rect, area));
+      return damages.some((d) => d.version > since && intersects(d.rect, area) && !(d.bar && apart?.includes(d.bar)));
+    }
+    /**
+     * The bars that flowing glass leaves out of its sheets, with the `z-index` each had. What changes
+     * inside one (a header condensing as the page scrolls) repaints that bar, not the sheets.
+     */
+    const barLevels = new WeakMap<Element, string>();
+    const leftOut = (list: DisplayList) => {
+      for (const bar of list.bars) if (!barLevels.has(bar)) barLevels.set(bar, getComputedStyle(bar).zIndex);
+    };
+    /** The bar a change to `target` stays inside, if it does: an in-flow one that resizes moves the page. */
+    function barAround(target: Node) {
+      let bar: Element | undefined;
+      for (let at: Node | null = target; at; at = at.parentNode) if (barLevels.has(at as Element)) bar = at as Element;
+      if (!bar?.isConnected) return undefined;
+      const { position, zIndex } = getComputedStyle(bar);
+      if (zIndex !== barLevels.get(bar)) return void barLevels.delete(bar);
+      const box = boxes.get(bar),
+        now = bar.getBoundingClientRect();
+      if (!compact(now)) return undefined;
+      if (position === 'fixed') return bar;
+      const same = box && Math.abs(box.width - now.width) < 0.01 && Math.abs(box.height - now.height) < 0.01;
+      return position === 'sticky' && same ? bar : undefined;
+    }
+    /** Everything a bar paints and has painted. */
+    function barRegion(bar: Element) {
+      const world = geometry(root);
+      let region: Rect | undefined;
+      for (const [el, box] of boxes) if (bar.contains(el)) region = unite(region, box);
+      for (const el of [bar, ...bar.getElementsByTagName('*')]) {
+        const r = el.getBoundingClientRect();
+        if (r.width && r.height) region = unite(region, { x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height });
+      }
+      return region && expand(region, 2);
     }
     /** Everything may have changed; every lens repaints. `reason` is counted in `stats()`. */
     function invalidate(reason: string, detail?: string) {
@@ -1233,14 +1370,14 @@ export function createGlassEngine({
       if (!animation || [...lenses.values()].some((lens) => lens.shows?.(rect))) wake();
     }
     /** Content changed inside `rect`. `still`: nothing outside it can have moved, nor any lens in it. */
-    function damage(rect: Rect, reason = 'mutation', detail?: string, still = reason === 'scroll') {
+    function damage(rect: Rect, reason = 'mutation', detail?: string, still = reason === 'scroll', bar?: Element) {
       counters.damages++;
       note('region', reason, detail);
       version++;
       if (!still) placedSince = version;
       if (!still || reason !== 'animation') changedAt = version;
       forgetExtents(rect);
-      logDamage(rect);
+      logDamage(rect, bar);
       for (const lens of lenses.values()) (lens.damage ?? lens.invalidate)?.call(lens, rect, reason);
       wakeFor(rect, still && reason === 'animation');
     }
@@ -1373,11 +1510,26 @@ export function createGlassEngine({
       }
     });
     resize.observe(element);
+    const barsChanged = new Set<Element>();
     const mutations = new MutationObserver((records) => {
       const same = unchanged(records);
-      if (insiders.size)
+      if (insiders.size) {
+        const told = new Set<Node>();
         for (const record of records)
-          if (!same.has(record) && ignored(record.target)) for (const tell of insiders) tell(record.target);
+          // (`data-glass-settled` paints nothing: it comes a second after glass goes live.)
+          // (Nor does a glass canvas changing size: that glass is drawing, and says so itself.)
+          if (
+            !same.has(record) &&
+            !told.has(record.target) &&
+            record.attributeName !== 'data-glass-settled' &&
+            !(/^(width|height)$/.test(record.attributeName ?? '') && (record.target as Element).hasAttribute('data-glass-canvas')) &&
+            ignored(record.target)
+          ) {
+            told.add(record.target);
+            const within = staysWithin(record.target);
+            for (const tell of insiders) tell(record.target, { within });
+          }
+      }
       const relevant = records.filter(
         (record) =>
           !same.has(record) &&
@@ -1393,8 +1545,19 @@ export function createGlassEngine({
         counters.coalesced++;
         return wake();
       }
-      const region = damageRegion(relevant);
-      if (region) damage(region, 'mutation', panel && describe(relevant[0].target));
+      const elsewhere = relevant.filter((record) => {
+        const bar = barAround(record.target);
+        if (bar) barsChanged.add(bar);
+        return !bar;
+      });
+      for (const bar of barsChanged) {
+        const region = barRegion(bar);
+        if (region) damage(region, 'mutation', panel && describe(bar), false, bar);
+      }
+      barsChanged.clear();
+      if (!elsewhere.length) return wake();
+      const region = damageRegion(elsewhere);
+      if (region) damage(region, 'mutation', panel && describe(elsewhere[0].target));
       else invalidate('mutation', panel && unconfined);
     });
     mutations.observe(element, {
@@ -1454,9 +1617,9 @@ export function createGlassEngine({
         layersMoved = false;
       // This frame's damage, joined where one box costs no more than two: a spinner's eight fading
       // spokes were eight changes a frame, each one read, logged and told to every lens.
-      const hurts: { rect: Rect; flowingOnly: boolean; still: boolean; target: Element }[] = [];
+      const hurts: { rect: Rect; flowingOnly: boolean; still: boolean; target: Element; bar?: Element }[] = [];
       const size = (r: Rect) => r.width * r.height;
-      const hurt = (box: Rect, flowingOnly: boolean, still: boolean, target: Element) => {
+      const hurt = (box: Rect, flowingOnly: boolean, still: boolean, target: Element, bar = barAround(target)) => {
         // Whole pixels, outward: scrolled by fractions, a box that stays put measures a hair apart.
         const x = Math.floor(box.x),
           y = Math.floor(box.y);
@@ -1464,11 +1627,11 @@ export function createGlassEngine({
         for (let i = 0; i < hurts.length; i++) {
           const other = hurts[i],
             both = unite(other.rect, rect);
-          if (other.flowingOnly !== flowingOnly || size(both) > size(other.rect) + size(rect)) continue;
+          if (other.flowingOnly !== flowingOnly || other.bar !== bar || size(both) > size(other.rect) + size(rect)) continue;
           hurts.splice(i, 1);
-          return hurt(both, flowingOnly, still && other.still, other.target);
+          return hurt(both, flowingOnly, still && other.still, other.target, bar);
         }
-        hurts.push({ rect, flowingOnly, still, target });
+        hurts.push({ rect, flowingOnly, still, target, bar });
       };
       // Whether the animation leaves every lens where it was: it changes no layout, and holds no lens.
       const leavesLenses = (target: Element, state: { still?: boolean; stillUntil: number }) => {
@@ -1553,7 +1716,8 @@ export function createGlassEngine({
         followed = true;
       }
       for (const h of hurts)
-        (h.flowingOnly ? damageFlowing : damage)(h.rect, 'animation', panel && describe(h.target), h.still);
+        if (h.flowingOnly) damageFlowing(h.rect, 'animation', panel && describe(h.target), h.still);
+        else damage(h.rect, 'animation', panel && describe(h.target), h.still, h.bar);
       if (followed) counters.animatedFrames++;
       if (layersMoved) for (const fixed of sceneFixed) fixed.layersMoved();
       if (animated.size) animationFrame = requestAnimationFrame(followAnimations);
@@ -1615,7 +1779,7 @@ export function createGlassEngine({
         counters.nestedScrolls++;
         // It moved the lenses inside it, and no others.
         for (const [host, lens] of lenses) if (event.target.contains(host)) lens.moved?.();
-      }
+      } else if (event.target instanceof Element) for (const tell of insiders) tell(event.target, { scrolled: true });
       wake();
     }
     document.addEventListener('scroll', syncScroll, { capture: true, passive: true, signal });
@@ -1819,9 +1983,13 @@ export function createGlassEngine({
           sizedAt = -Infinity,
           // When content under the lens last made its sheet repaint, to tell a steady change.
           changedAtFrame = -Infinity,
+          changedIn = -Infinity,
           // Whether the lens may move relative to the page: a positioned or transformed host (moved
           // by script or animation) from the start, an in-flow one once it has left its sheet.
-          roamed = false;
+          roamed = false,
+          // The bars its list left out, and which of them lie behind it.
+          barsOf: Element[] | undefined,
+          behind: Element[] = [];
         const wanders = !needsPosition || getComputedStyle(host).transform !== 'none';
         let inView = false;
         const restyle = () => {
@@ -1836,11 +2004,77 @@ export function createGlassEngine({
           aroundDirty = false,
           // Whether the dialog or popover it's in was closed when last looked at.
           shut = true;
-        const insider = (changed: Node) => {
-          if (!around || aroundDirty || !around.top.contains(changed) || around.holder.contains(changed)) return;
-          aroundDirty = true;
+        // Where it was on the screen when last measured, and how far past that it samples.
+        let seen: Rect | undefined,
+          reach = 0;
+        // The dialog or popover this lens is the glass of (or lies in), and how many it's in.
+        let over: Element | undefined,
+          depth = 0;
+        // The panel's glass, when the renderer lays it under this one.
+        let laidOn: PanelGlass | undefined,
+          // Where the content on that glass was when read, by the element around the lens.
+          contentAt: Rect | undefined,
+          contentPaints = false,
+          // For a menu over a panel: the panel's content around the glass in it (see `strata`), and that
+          // glass, laid between.
+          parts: { canvas: HTMLCanvasElement; key: string; paints: boolean; revision: number }[] = [],
+          fields: NonNullable<DisplayList['glass']> = [],
+          // Laying it failed: this lens reads and paints all that's under it instead.
+          alone = false,
+          drawings = 0;
+        /**
+         * Something in there changed: content, or (`glassAt`, its place on the screen) other glass,
+         * which drew again. That counts only where this lens shows it. Two fields in a sheet otherwise
+         * drew for each other for as long as it was open, at 140 MB of uploads a second. `scrolled`: it's
+         * a scroller whose content moved, which matters to a menu over it; glass in it moves along. `within`: the change stays inside
+         * that glass (a pressed button growing, on every frame), which only a menu over it shows.
+         */
+        const insider: Parameters<typeof insiders.add>[0] = (changed, { glassAt: at, scrolled, within } = {}) => {
+          if (aroundDirty) return;
+          const layer = (changed instanceof Element ? changed : changed.parentElement)?.closest('[popover],dialog');
+          if (around) {
+            if (scrolled || !around.top.contains(changed) || around.holder.contains(changed)) return;
+            // A menu opening from the panel lies over all of it.
+            if (layer && layer !== around.top && around.top.contains(layer) && !layer.contains(host)) return;
+            if (at && !around.through.has(changed as Element)) return;
+            if (within && !around.through.has(within) && !within.contains(host)) return;
+          } else if (!over || !layer || layer === over || !layer.contains(over)) return;
+          if (at && !(seen && intersects(at, expand(seen, reach)))) return;
+          // (The button a menu opened over isn't read, though it springs back and draws on under the menu.)
+          for (const button of covered) if (button.contains(changed)) return;
+          // Glass laid under this one is laid as it is: only the rest is read again.
+          const laid = at && laidOn && (changed === laidOn.host || (!around && fields.some((field) => field.host === changed)));
+          if (!laid) aroundDirty = true;
           wake();
         };
+        const placeOf = (el: Element, world: { x: number; y: number }): Rect => {
+          const r = el.getBoundingClientRect();
+          return { x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height };
+        };
+        /** The panel's own glass under this one, once drawn; only the page's renderer can lay it. */
+        const panelUnder = () => {
+          if (!mover || alone) return undefined;
+          if (!around || aroundDirty) around = beneath(host);
+          if (around)
+            for (const el of around.through) {
+              const glass = panelGlass.get(el);
+              if (glass?.drawn && glass.base?.()) return glass;
+            }
+          // A panel opened from another: a select in a sheet.
+          const lower = !around && over?.parentElement?.closest('[popover],dialog');
+          if (lower)
+            for (const glass of panelGlass.values()) if (glass.drawn && glass.base?.() && overlay(glass.host) === lower) return glass;
+          return undefined;
+        };
+        /** What other glass needs of this one, kept while it's in a panel. */
+        const record = () => {
+          let mine = panelGlass.get(host);
+          if (!mine) panelGlass.set(host, (mine = { host, bars: [], shownIn: -1 }));
+          return mine;
+        };
+        /** Whether the panel this is the glass of has other glass in it. */
+        const holdsGlass = () => [...lenses.keys()].some((other) => other !== host && over!.contains(other));
+        const isBehind = (bar: Element) => bar.contains(host) || !paintsOver(bar, host);
         /** Nothing behind the lens shows: an opaque thumb at rest. It reads, paints and follows nothing. */
         const opaque = () =>
           material.tint >= 1 && !material.tintShade && !material.adaptive && !material.ambient && !material.inspection;
@@ -1862,6 +2096,9 @@ export function createGlassEngine({
             /* The glass is drawn; the tone waits for the next measurement. */
           }
         };
+        // Where the layout has the host, whatever its own transform.
+        const layoutOf = () => `${host.offsetLeft}/${host.offsetTop}/${host.offsetWidth}/${host.offsetHeight}`;
+        let layout = '';
         /**
          * A page lens's place in scene space, measured once per content version (but for versions
          * that only scrolled a panel it isn't in). Scrolling the page can't move it, and anything else that can (layout and content changes, a resize,
@@ -1896,14 +2133,34 @@ export function createGlassEngine({
           placed = undefined;
           wake();
         });
-        for (let ancestor: HTMLElement | null = host; ancestor; ancestor = ancestor.parentElement)
-          placement.observe(ancestor, {
-            attributes: true,
-            attributeOldValue: true,
-            attributeFilter: ['style', 'class', 'hidden', 'open', 'data-glass-scheme', 'data-lifted'],
-          });
+        let watched: HTMLElement[] = [];
+        /**
+         * Watch everything the lens is in. What that is can change after it attached: `bindDialog` puts
+         * a holder around its panel and pins it to the screen once the sheet has settled. A lens that
+         * didn't hear of it kept the page as it was when the sheet opened, however far that scrolled.
+         */
+        const watchAncestors = () => {
+          let known = 0;
+          for (let at: HTMLElement | null = host; at; at = at.parentElement) if (watched[known++] !== at) known = Infinity;
+          if (known === watched.length) return;
+          watched = [];
+          depth = 0;
+          placement.disconnect();
+          for (let ancestor: HTMLElement | null = host; ancestor; ancestor = ancestor.parentElement) {
+            watched.push(ancestor);
+            if (ancestor.matches('[popover],dialog')) depth++;
+            placement.observe(ancestor, {
+              attributes: true,
+              attributeOldValue: true,
+              attributeFilter: ['style', 'class', 'hidden', 'open', 'data-glass-scheme', 'data-lifted'],
+            });
+          }
+          carriedAt = -1;
+        };
+        watchAncestors();
         const hide = () => {
           if (canvas.style.visibility !== 'hidden') canvas.style.visibility = 'hidden';
+          panelGlass.delete(host);
           last = '';
         };
         const pageScene = isPageRoot(root);
@@ -1919,6 +2176,7 @@ export function createGlassEngine({
             lens = placed.lens;
             b = { x: lens.x + world.x, y: lens.y + world.y, width: lens.width, height: lens.height };
           } else {
+            watchAncestors();
             const r = canvas.getBoundingClientRect();
             b = { x: r.left, y: r.top, width: r.width, height: r.height };
             lens = { x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height };
@@ -1980,6 +2238,7 @@ export function createGlassEngine({
           // checking its style first re-read it on every frame.)
           inView = intersects(bounds, frameViewport());
           if (!inView) return;
+          if (depth) layout = layoutOf();
           // The host's style (radius, color scheme) is read again only when something could have
           // changed it: its own or an ancestor's attributes, or content changes over it (a theme
           // attribute on a container, say). Changes elsewhere on the page don't touch it.
@@ -2006,11 +2265,13 @@ export function createGlassEngine({
           }
           // A dialog or popover opening reads what it lies on afresh: other glass there may have changed
           // unheard, since only this lens reads it.
-          const over = overlay(host);
+          over = overlay(host);
           if (over && shut) aroundDirty = true;
           shut = false;
           const padding = blank ? 0 : opticalReach(material, lens);
           const need = expand(lens, padding);
+          seen = bounds;
+          reach = padding;
           // Two pixels to a CSS pixel are plenty for a card's frost, but a control's small clear lens
           // stands in for the text and lines under it, and has to be as sharp as they are.
           const small = lens.width * lens.height <= SMALL_LENS;
@@ -2041,13 +2302,104 @@ export function createGlassEngine({
           const pixels = (length: number) =>
             Math.max(1, !small && stamp - sizedAt < 100 ? Math.ceil((length * output) / 32) * 32 : Math.round(length * output));
           const size = { width: pixels(lens.width), height: pixels(lens.height) };
+          // First paints share a frame up to a point, then wait for the next: a panel of twenty
+          // sliders scrolling into view was painted whole in one frame, 60 to 100 ms on an iPhone.
+          // The fallback shows meanwhile, as it does until any lens is live.
+          const crowded = () => {
+            if (presentedLens || inMotion) return false;
+            if (firstPaints >= FIRST_PAINTS || performance.now() - frameStarted > FIRST_PAINT_MS) {
+              wake();
+              return true;
+            }
+            firstPaints++;
+            return false;
+          };
+          // The bars behind the lens, or the panel's glass under it: laid over its sheet by the renderer.
+          let laid: Picture[] = [];
+          let on = over && !blank ? panelUnder() : undefined;
+          // (A menu reaching past what the panel under it has painted reads all of it for itself.)
+          if (on && !around && !contains(on.base!()!.sheet, need)) on = undefined;
+          if (!on !== !laidOn) {
+            area = contentAt = list = undefined;
+            dirtyPixels = true;
+          }
+          laidOn = on;
+          const base = on?.base!();
+          if (on && base) {
+            // The content on that glass moves with the element around the lens, seldom under it; under a
+            // menu, with the panel.
+            const at = placeOf(around ? around.holder.parentElement! : on.host, world);
+            const still = contentAt && Math.abs(at.width - contentAt.width) + Math.abs(at.height - contentAt.height) < 0.5;
+            const shift = (rect: Rect, by: number) =>
+              ({ ...rect, x: rect.x + by * (at.x - contentAt!.x), y: rect.y + by * (at.y - contentAt!.y) });
+            // (`dirtyPixels`: a video in there has a new frame. A full invalidation: a font, a theme.)
+            const stale = aroundDirty || dirtyPixels || !still || fullAt > readVersion;
+            if (stale || scale < nextScale || !area || !contains(area, shift(need, -1))) {
+              if (crowded()) return;
+              const started = performance.now();
+              contentAt = at;
+              scale = nextScale;
+              const paints = ({ ops }: DisplayList) => ops.some((op) => op.kind === 'draw' || op.kind === 'text');
+              if (around) {
+                area = expand(need, 16);
+                list = readScene(root, area, sources, { only: around.top, through: around.through, below: around.holder, on: on.host });
+                counters.readMs += performance.now() - started;
+                contentPaints = paints(list);
+                if (contentPaints) paintSheet(area, list, small);
+              } else {
+                // All of the panel at once: a menu grows over it as it opens.
+                area = unite(expand(need, 16), expand(at, padding + 16));
+                list = readScene(root, area, sources, {
+                  only: overlay(on.host),
+                  over,
+                  below: over,
+                  on: on.host,
+                  laid: (field) => !!panelGlass.get(field)?.drawn,
+                });
+                fields = (list.glass ?? []).filter((field) => field.host !== on.host);
+                counters.readMs += performance.now() - started;
+                parts = strata(list, on.host).map((part, i) => {
+                  const layer = parts[i] ?? { canvas: document.createElement('canvas'), key: `part${i}/${id}`, paints: false, revision: 0 };
+                  layer.paints = paints(part);
+                  if (layer.paints) {
+                    paintInto(layer.canvas, area!, part, false);
+                    layer.revision++;
+                  }
+                  return layer;
+                });
+              }
+            }
+            aroundDirty = dirtyPixels = liveOnly = false;
+            readVersion = version;
+            insiders.add(insider);
+            on.shownIn = frame;
+            if (around) {
+              laid = [...on.bars, on.drawn!];
+              if (contentPaints) laid.push({ key: `on${id}`, canvas: sheet, revision: texture, rect: shift(area, 1) });
+            } else {
+              const rect = shift(area, 1),
+                [under, content, top] = parts.map(({ canvas, key, revision, paints }) => (paints ? [{ key, canvas, revision, rect }] : []));
+              const between = fields.flatMap(({ host, clip }) => {
+                const field = panelGlass.get(host);
+                if (!field?.drawn || !intersects(field.drawn.rect, need)) return [];
+                field.shownIn = frame;
+                return [clip ? { ...field.drawn, clip: shift(clip, 1) } : field.drawn];
+              });
+              laid = [...on.bars, ...under, on.drawn!, ...content, ...between, ...top];
+            }
+            const mine = record();
+            // A panel on a panel, with glass of its own in it: all of this lies under that.
+            mine.base = around || !holdsGlass() ? undefined : on.base;
+            mine.bars = laid;
+            return frameJob({ bounds, lens, clip, need, size, inMotion, laid, on: base, mine });
+          }
           // A sheet finer than the glass needs now serves until it repaints anyway.
           const moved = !area || scale < nextScale || !contains(area, need);
           // Damage under what the lens samples repaints now. Damage only in the sheet's margin
           // is remembered, and repaints if the lens moves within the sheet before then.
           const fresh = readVersion !== version;
-          const changed = aroundDirty || (fresh && affected(readVersion, need));
-          if (fresh && !changed && area && affected(readVersion, area)) marginStale = true;
+          const changed = aroundDirty || (fresh && affected(readVersion, need, list?.bars));
+          if (fresh && !changed && area && affected(readVersion, area, list?.bars)) marginStale = true;
           const shifted = marginStale && !!paintedNeed && !equalRect(need, paintedNeed);
           // Fixed and sticky content was painted where the scroll position had it. What of it has passed
           // under the glass since repaints the sheet; what is only in the margin, or was beyond it,
@@ -2088,8 +2440,14 @@ export function createGlassEngine({
             // Content that changes on every frame (a slider's fill, following its thumb) repaints
             // the sheet anyway, so a margin buys nothing: with the wide one, a dragged slider painted
             // and uploaded 2 MB a frame for a 60 x 40 thumb.
-            steady = (changed || scrolled) && stamp - changedAtFrame < 50;
-            if (changed || scrolled) changedAtFrame = stamp;
+            // (Counted in frames too: judged by time alone, frames slowed by such repaints no longer
+            // counted, and the wide margin made them slower still.)
+            const since = stamp - changedAtFrame;
+            steady = (changed || scrolled) && (since < 50 || (since < 200 && frame - changedIn <= 2));
+            if (changed || scrolled) {
+              changedAtFrame = stamp;
+              changedIn = frame;
+            }
             // A lens in motion gets a wide margin, so it leaves its sheet (and repaints) less often.
             if (moved || steady) {
               const beside = steady ? 16 : roamed && !inMotion ? 80 : wanders ? 32 : 16;
@@ -2101,25 +2459,25 @@ export function createGlassEngine({
             dirtyPixels = true;
           }
           readVersion = version;
-          // First paints share a frame up to a point, then wait for the next: a panel of twenty
-          // sliders scrolling into view was painted whole in one frame, 60 to 100 ms on an iPhone.
-          // The fallback shows meanwhile, as it does until any lens is live.
-          if (dirtyPixels && !presentedLens && !inMotion) {
-            if (firstPaints >= FIRST_PAINTS || performance.now() - frameStarted > FIRST_PAINT_MS) {
-              wake();
-              return;
-            }
-            firstPaints++;
-          }
+          if (dirtyPixels && crowded()) return;
           // The shared list is read only for a lens that repaints.
           if (dirtyPixels) {
             const reading = performance.now();
             around = beneath(host);
             if (over && !around) {
-              list = readScene(root, area!, sources, { over });
+              list = readScene(root, area!, sources, { over, apart: mover !== null });
+              leftOut(list);
               counters.readMs += performance.now() - reading;
               counters.sceneReads++;
-            } else list = flowingList(need, area!, world, steady);
+            } else {
+              list = flowingList(need, area!, world, steady);
+              // A control on glass in a bar (tabs in a header) has the bar under that glass, so it's
+              // painted into the sheet after all.
+              if (around && !over && list.bars.some(isBehind)) {
+                list = readScene(root, area!, sources, { boxes, extents: extents(flowExtents) });
+                counters.sceneReads++;
+              }
+            }
             aroundDirty = false;
             if (around) {
               // The glass and content it sits on, over the page.
@@ -2129,30 +2487,84 @@ export function createGlassEngine({
               counters.readMs += performance.now() - started;
               list = { ...list, ops: [...list.ops, ...inner.ops] };
               insiders.add(insider);
-            } else insiders.delete(insider);
+            } else if (depth > 1) insiders.add(insider);
+            else insiders.delete(insider);
             paintedX = world.x;
             paintedY = world.y;
           }
           if (!area || (!list && !blank)) return;
+          // The bars behind the lens, each where it is now, laid over the sheet as it's drawn.
+          if (list?.bars.length) {
+            if (barsOf !== list.bars) {
+              barsOf = list.bars;
+              behind = barsOf.filter((bar) => over || isBehind(bar)).sort((a, b) => (paintsOver(a, b) ? 1 : -1));
+            }
+            // (On other glass, that glass covers them.)
+            for (const element of around ? [] : behind) {
+              const bar = bars.at(element, placeOf(element, world), need, nextScale, over, stamp);
+              if (bar) laid.push({ ...bar });
+            }
+          }
           if (dirtyPixels && list) {
-            // Text is measured lazily while painting.
-            const measured = list.measurements,
-              painting = performance.now();
-            // The first call decides where the canvas lives. In memory, WebKit hands a small one to
-            // WebGL without waiting for the GPU: 0.2 ms instead of 1 ms on every frame of a dragged
-            // thumb. Large ones paint better on the GPU, and go to the worker anyway.
-            if (small) sheet.getContext('2d', { willReadFrequently: true });
-            raster(sheet, area, scale, list);
-            counters.flowingRasterMs += performance.now() - painting;
-            counters.uploads++;
-            counters.uploadBytes += sheet.width * sheet.height * 4;
-            counters.textMeasurements += list.measurements - measured;
-            texture++;
+            paintSheet(area, list, small);
             dirtyPixels = false;
             marginStale = false;
             paintedNeed = need;
-            counters.rasterizations++;
           }
+          // A panel's own glass: the glass in it lies on this.
+          let mine: PanelGlass | undefined;
+          if (over && !around && !blank && holdsGlass()) {
+            mine = record();
+            mine.base = () => area && { id, canvas: sheet, sheet: area, revision: texture };
+            mine.bars = laid;
+          }
+          return frameJob({ bounds, lens, clip, need, size, inMotion, laid, mine });
+        }
+        /** Paint what the lens reads into its sheet. */
+        function paintSheet(area: Rect, list: DisplayList, small: boolean) {
+          paintInto(sheet, area, list, small);
+          texture++;
+        }
+        function paintInto(sheet: HTMLCanvasElement, area: Rect, list: DisplayList, small: boolean) {
+          // Text is measured lazily while painting.
+          const measured = list.measurements,
+            painting = performance.now();
+          // The first call decides where the canvas lives. In memory, WebKit hands a small one to
+          // WebGL without waiting for the GPU: 0.2 ms instead of 1 ms on every frame of a dragged
+          // thumb. Large ones paint better on the GPU, and go to the worker anyway.
+          if (small) sheet.getContext('2d', { willReadFrequently: true });
+          raster(sheet, area, scale, list);
+          counters.flowingRasterMs += performance.now() - painting;
+          counters.uploads++;
+          counters.uploadBytes += sheet.width * sheet.height * 4;
+          counters.textMeasurements += list.measurements - measured;
+          counters.rasterizations++;
+        }
+        /** The frame to render, or nothing when the last one is still right. */
+        function frameJob({
+          bounds,
+          lens,
+          clip,
+          need,
+          size,
+          inMotion,
+          laid,
+          on,
+          mine,
+        }: {
+          bounds: Rect;
+          lens: Rect;
+          clip: Rect;
+          need: Rect;
+          size: { width: number; height: number };
+          inMotion: boolean;
+          /** Laid over the sheet before the glass samples it. */
+          laid: Picture[];
+          /** The panel's glass it lies on, whose sheet stands in for its own. */
+          on?: Base;
+          /** The record of this glass, for the glass that lies on it. */
+          mine?: PanelGlass;
+        }): FlowJob | undefined {
           const key = [
             texture,
             materialVersion,
@@ -2167,33 +2579,73 @@ export function createGlassEngine({
             blank ? clip.y - lens.y : clip.y,
             clip.width,
             clip.height,
+            ...laid.map((bar) => `${bar.key}@${bar.revision}:${bar.rect.x - lens.x},${bar.rect.y - lens.y}`),
           ].join('/');
-          if (last === key) return;
-          const sheetArea = area;
+          if (last === key) {
+            // Its first glass since it was drawn: lay the frame on screen.
+            if (mine && !mine.drawn && presentedLens)
+              mine.drawn = { key: `glass${id}`, canvas, revision: ++drawings, rect: presentedLens };
+            return;
+          }
           const movedNow = !!presentedLens && !equalRect(presentedLens, lens);
           const toneNow = toneNext || tone.due();
           toneNext = false;
-          const job = { id, revision: texture, sheet: sheetArea, lens, clip, scale, pixels: size, material, tone: toneNow };
+          const source = on ?? { id, canvas: sheet, sheet: area!, revision: texture };
+          const job: RenderJob = {
+            id,
+            revision: texture,
+            sheet: source.sheet,
+            lens,
+            clip,
+            scale,
+            pixels: size,
+            material,
+            tone: toneNow,
+            laid: laid.length ? { need, layers: laid.map(laidPicture), base: source } : undefined,
+          };
+          const now = (inMotion || laid.length > 0) && backend.mode !== 'unavailable';
+          const picture: Picture = { key: `glass${id}`, canvas, revision: ++drawings, rect: lens };
+          if (mine && now) mine.drawn = picture;
+          const drawnIn = frame;
           return {
             moved: movedNow,
             ...size,
             renderSync:
-              inMotion && backend.mode !== 'unavailable'
+              now
                 ? (top) => {
                     const page = moverRenderer();
                     if (!page) return false;
                     try {
-                      page.optics.draw(job, page.uploaded.get(id) !== texture ? sheet : undefined, top);
-                      page.uploaded.set(id, texture);
-                      if (toneNow) measureTone(page.optics, job);
+                      for (const { key, revision, canvas } of laid)
+                        if (page.pictures.get(key) !== revision) {
+                          page.optics.chunk(key, canvas);
+                          page.pictures.set(key, revision);
+                        }
+                      if (page.uploaded.get(source.id) !== source.revision) {
+                        page.optics.hold(source.id, source.canvas);
+                        page.uploaded.set(source.id, source.revision);
+                      }
+                      const drawn = page.optics.draw(job, undefined, top);
+                      // (Known by now: the glass that lies on it was prepared in this frame too.)
+                      if (mine && (mine.base || mine.shownIn === drawnIn)) {
+                        page.optics.capture(picture.key, size.width, size.height, top);
+                        page.pictures.set(picture.key, picture.revision);
+                      }
+                      if (toneNow) measureTone(page.optics, drawn);
                       return true;
                     } catch {
-                      page.uploaded.delete(id);
+                      for (const { key } of laid) page.pictures.delete(key);
+                      page.uploaded.delete(source.id);
                       return false;
                     }
                   }
                 : undefined,
             async render() {
+              if (on) {
+                alone = true;
+                wake();
+                return undefined;
+              }
               try {
                 return await backend.render(job, sheet, feedTone);
               } catch {
@@ -2205,8 +2657,8 @@ export function createGlassEngine({
             // lenses whose page changes faster than a batch renders.
             check() {
               if (!alive || dead || document.hidden) return false;
-              const now = measure();
-              return equalRect(lens, now.lens) && equalRect(clip, now.clip);
+              const at = measure();
+              return equalRect(lens, at.lens) && equalRect(clip, at.clip);
             },
             finish(frame, current, top) {
               try {
@@ -2230,8 +2682,9 @@ export function createGlassEngine({
                 settleWhenLive(host);
                 last = key;
                 presentedLens = lens;
+                if (mine && !now) mine.drawn = picture;
                 // Glass inside this glass shows it.
-                if (insiders.size) for (const tell of insiders) tell(canvas);
+                if (insiders.size) for (const tell of insiders) tell(host, { glassAt: bounds });
                 counters.presented++;
                 counters.flowingPresented++;
               } catch {
@@ -2243,7 +2696,7 @@ export function createGlassEngine({
             },
           };
         }
-        const flow = { prepare };
+        const flow = { prepare, lies: () => 2 * depth + Number(!!around) };
         const handle: Lens = {
           update(next, options) {
             if (look.update(next, options)) restyled();
@@ -2268,6 +2721,8 @@ export function createGlassEngine({
             lensesChanged();
             mover?.optics.drop(id);
             mover?.uploaded.delete(id);
+            panelGlass.delete(host);
+            dropPictures([`glass${id}`, `on${id}`, ...parts.map(({ key }) => key)]);
             lensResize.disconnect();
             placement.disconnect();
             backend.drop(id);
@@ -2288,9 +2743,12 @@ export function createGlassEngine({
           hide,
           moved: () => (placed = undefined),
           shows: (rect) => inView && !blank && !!area && intersects(area, rect),
+          kept: () => inView && layout === layoutOf(),
           scroll() {
+            // Moving glass is drawn again in the frame that shows the scroll. Without the page's own
+            // renderer it waits for the worker, so glass that left its sheet is hidden until then.
             // (An opaque thumb samples nothing, so it has no sheet to leave.)
-            if (area && !blank) {
+            if (mover === null && area && !blank) {
               const { lens } = measure();
               if (!contains(area, expand(lens, opticalReach(material, lens)))) hide();
             }
@@ -2307,7 +2765,7 @@ export function createGlassEngine({
           },
         });
         frames.add(flow);
-        warmMover();
+        warmMover(depth > 0);
         invalidate('lens');
         return pressable(handle, host, lensOptions);
       },
@@ -2316,6 +2774,7 @@ export function createGlassEngine({
         dead = true;
         abort.abort();
         layers.dispose();
+        dropPictures(bars.dispose());
         sceneLayers.delete(layers);
         mutations.disconnect();
         above.disconnect();
@@ -2408,7 +2867,8 @@ export function createGlassEngine({
       panel?.dispose();
       unhook();
       engineEvents.abort();
-      mover?.optics.dispose();
+      if (mover) mover.optics.dispose();
+      else moverStart?.optics.gl.getExtension('WEBGL_lose_context')?.loseContext();
       mover = null;
       for (const scene of scenes) scene.dispose();
       shared?.dispose();
