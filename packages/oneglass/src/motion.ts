@@ -4,6 +4,8 @@
  * seconds) and is integrated in closed form, so a retarget keeps its velocity and any frame
  * time gives the same path.
  */
+import { addPageRules } from './page-rules';
+
 export interface SpringSpec {
   dampingRatio: number;
   /** Seconds. */
@@ -578,15 +580,13 @@ export function refreshBoost() {
       if (held || typeof document === 'undefined') return;
       held = true;
       if (boosts++ === 0) {
-        if (!document.getElementById('lg-boost-style')) {
-          const style = document.createElement('style');
-          style.id = 'lg-boost-style';
-          style.textContent =
-            '@keyframes lg-boost{to{transform:translateX(1px)}}' +
+        addPageRules(
+          'lg-boost-style',
+          '@keyframes lg-boost{to{transform:translateX(1px)}}' +
             '.lg-boost{position:fixed;left:0;top:0;width:1px;height:1px;opacity:.01;pointer-events:none;' +
-            'will-change:transform;animation:lg-boost .5s linear infinite alternate}';
-          document.head.append(style);
-        }
+            'will-change:transform;animation:lg-boost .5s linear infinite alternate}',
+          true,
+        );
         booster = Object.assign(document.createElement('div'), { className: 'lg-boost' });
         booster.setAttribute('aria-hidden', 'true');
         booster.setAttribute('data-glass-exclude', '');
@@ -730,15 +730,13 @@ export function scrollKeepalive(scroller: HTMLElement | null = null) {
   let entry = keepers.get(scroller);
   if (entry) entry.count++;
   else {
-    if (!document.getElementById('lg-keepalive-style')) {
-      const style = document.createElement('style');
-      style.id = 'lg-keepalive-style';
-      style.textContent =
-        '@keyframes lg-keepalive{from{background-color:rgb(0 0 0/0)}to{background-color:rgb(255 255 255/0)}}' +
+    addPageRules(
+      'lg-keepalive-style',
+      '@keyframes lg-keepalive{from{background-color:rgb(0 0 0/0)}to{background-color:rgb(255 255 255/0)}}' +
         '.lg-keepalive{position:fixed;left:0;top:0;width:1px;height:1px;pointer-events:none;' +
-        'animation:lg-keepalive linear both;animation-timeline:scroll(root block)}';
-      document.head.append(style);
-    }
+        'animation:lg-keepalive linear both;animation-timeline:scroll(root block)}',
+      true,
+    );
     const keeper = Object.assign(document.createElement('div'), { className: 'lg-keepalive' });
     keeper.setAttribute('aria-hidden', 'true');
     keeper.setAttribute('data-glass-exclude', '');

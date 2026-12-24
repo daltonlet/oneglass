@@ -29,13 +29,25 @@ export type Op =
     }
   | { kind: 'unlayer' };
 
+const inside = (b: Rect, area: Rect) =>
+  b.x >= area.x && b.y >= area.y && b.x + b.width <= area.x + area.width && b.y + b.height <= area.y + area.height;
+/**
+ * Small enough to be painted apart for glass on the page. An app whose whole shell is fixed isn't a bar:
+ * all of it would be painted again for each change inside.
+ */
+export const compact = (b: { width: number; height: number }) => b.width * b.height <= (innerWidth * innerHeight) / 2;
 export interface DisplayList {
   ops: Op[];
   measurements: number;
   /** A visible fixed or sticky element moves relative to the scene while it scrolls. */
   scrollSensitive: boolean;
-  /** Where the visible fixed and sticky elements were as the list was read, inside its area or not. */
+  /**
+   * Where the visible fixed and sticky elements were as the list was read, inside its area or not, with
+   * all that's in each: a sheet's holder has no height of its own.
+   */
   stuck: Rect[];
+  /** With `ReadOptions.apart`: the bars left out, in document order. */
+  bars: Element[];
   live: Set<SourceElement>;
   /** Scene-space boxes of registered live sources, used for partial invalidation. */
   liveBoxes: Map<SourceElement, Rect>;
@@ -47,6 +59,11 @@ export interface DisplayList {
   promoted?: Map<Element, { above: Rect[]; ok: boolean }>;
   /** With `ReadOptions.only`: where that subtree paints, in scene space. */
   extent?: Rect;
+  /**
+   * With `ReadOptions.on` and `laid`: the glass left out, `on` included, each with how many ops come
+   * before it, where it is, and the clip around it.
+   */
+  glass?: { host: Element; at: number; rect: Rect; clip?: Rect }[];
 }
 export interface ReadOptions {
   /** Omit `position: fixed` subtrees. A resident document texture cannot represent them. */
@@ -85,8 +102,23 @@ export interface ReadOptions {
    * included, so other glass is read as it shows instead of being skipped.
    */
   over?: Element;
+  /**
+   * With `through`: the glass the renderer lays under this list itself. Neither its picture nor what
+   * lies beneath it is in the list.
+   */
+  on?: Element;
+  /**
+   * With `on`: whether the renderer lays this glass too. It's named in `DisplayList.glass` instead of
+   * being painted, as `on` is, and what lies under `on` stays in the list (see `strata`).
+   */
+  laid?(host: Element): boolean;
   /** With `through`: the element holding the lens. What is stacked over it isn't behind the glass. */
   below?: Element;
+  /**
+   * Leave out bars (fixed and sticky elements stacked over the page by a positive `z-index`) and name
+   * them in `DisplayList.bars`: they're painted apart, since they don't move with the page (`barLayers`).
+   */
+  apart?: boolean;
 }
 
 /**
@@ -122,6 +154,26 @@ export function beneath(host: Element) {
       }
   // The panel's own glass has none behind it: it sees the page.
   return panel && !behind ? undefined : { holder, top, through };
+}
+
+/**
+ * A list read with `ReadOptions.laid`, in the layers the renderer needs around the glass it lays: what's
+ * under the panel's glass (`on`), what's on it, and what's on the glass there (the label of a field).
+ * Groups are in all three, so each keeps the clips and opacity around its paint.
+ */
+export function strata(list: DisplayList, on: Element): DisplayList[] {
+  const glass = list.glass ?? [],
+    from = glass.find(({ host }) => host === on)?.at ?? 0,
+    fields = glass.filter(({ host }) => host !== on);
+  const layers: Op[][] = [[], [], []];
+  list.ops.forEach((op, i) => {
+    if (op.kind !== 'draw' && op.kind !== 'text') return layers.forEach((ops) => ops.push(op));
+    const { left = -Infinity, right = Infinity } = op.kind === 'draw' ? op : {};
+    const covers = ({ at, rect }: { at: number; rect: Rect }) =>
+      at <= i && op.top < rect.y + rect.height && op.bottom > rect.y && left < rect.x + rect.width && right > rect.x;
+    layers[i < from ? 0 : fields.some(covers) ? 2 : 1].push(op);
+  });
+  return layers.map((ops) => ({ ...list, ops }));
 }
 
 /** The top-layer element a lens is in, if any: a dialog, or a menu's or select's popover. */
@@ -1013,6 +1065,7 @@ export function readScene(
     measurements: 0,
     scrollSensitive: false,
     stuck: [],
+    bars: [],
     live: new Set(),
     liveBoxes: new Map(),
   };
@@ -1028,6 +1081,8 @@ export function readScene(
   let spill = 0;
   // Inside an element with `background-clip: text`: transparent text is drawn, as the mask.
   let clipText = 0;
+  // Inside elements drawn as one image (translucent or filtered): what's in them can't be drawn apart.
+  let grouped = 0;
   // `b` is where the paint goes, in the current frame; `cull` is where it lands on the page.
   /**
    * Promoted elements the read has passed, with their clips: whatever paints after one inside its
@@ -1035,6 +1090,21 @@ export function readScene(
    */
   const watching: { info: { above: Rect[]; ok: boolean }; clip: Rect }[] = [];
   let clipNow: Rect | undefined;
+  // The box in `list.stuck` of the fixed or sticky element being read, which grows to hold what's in it.
+  let carrier: Rect | undefined;
+  const carry = (b: Rect) => {
+    if (!carrier || !b.width || !b.height) return;
+    const x = Math.max(b.x, clipNow?.x ?? -Infinity),
+      y = Math.max(b.y, clipNow?.y ?? -Infinity),
+      right = Math.min(b.x + b.width, clipNow ? clipNow.x + clipNow.width : Infinity),
+      bottom = Math.min(b.y + b.height, clipNow ? clipNow.y + clipNow.height : Infinity);
+    if (right <= x || bottom <= y) return;
+    const far = { x: Math.max(carrier.x + carrier.width, right), y: Math.max(carrier.y + carrier.height, bottom) };
+    carrier.x = Math.min(carrier.x, x);
+    carrier.y = Math.min(carrier.y, y);
+    carrier.width = far.x - carrier.x;
+    carrier.height = far.y - carrier.y;
+  };
   const above = (rect: Rect) => {
     for (const w of watching)
       if (w.info.ok && intersects(rect, w.clip)) {
@@ -1481,7 +1551,17 @@ export function readScene(
    * subtree's extent, and the next read of the same content skips subtrees that miss its area.
    */
   function walk(el: Element): Extent {
+    const painted = ops.length,
+      stuck = list.stuck.length,
+      sensitive = list.scrollSensitive;
     const extent = walkInto(el);
+    // Fixed or sticky and read whole, but nothing in it paints (a transparent wrapper around a glass
+    // bar): it can't change what a lens shows as it moves. Every button that scrolled past one
+    // repainted on each frame, and read three screens of page for it.
+    if (extent === null && ops.length === painted && list.stuck.length > stuck && list.stuck.slice(stuck).every((b) => inside(b, area))) {
+      list.stuck.length = stuck;
+      list.scrollSensitive = sensitive;
+    }
     options.extents?.set(el, extent);
     return extent;
   }
@@ -1499,8 +1579,20 @@ export function readScene(
         (el.hasAttribute('data-glass-lens') || !!el.querySelector('[data-glass-lens]'))));
   function walkInto(el: Element): Extent {
     if (el.hasAttribute('data-glass-canvas') && el.parentElement && (options.over || options.through?.has(el.parentElement))) {
+      const shows = () => getComputedStyle(el).visibility !== 'hidden';
+      if (options.laid && (el.parentElement === options.on || (!frame && !grouped && !spill && !clipText && options.laid(el.parentElement)))) {
+        const rect = local(el.getBoundingClientRect());
+        if (shows()) (list.glass ??= []).push({ host: el.parentElement, at: ops.length, rect, clip: clipNow });
+        return false;
+      }
+      if (el.parentElement === options.on) {
+        // What was painted so far is under that glass. (Groups stay: they're still open.)
+        const groups = ops.filter((op) => op.kind !== 'draw' && op.kind !== 'text');
+        ops.splice(0, ops.length, ...groups);
+        return false;
+      }
       const canvas = el instanceof HTMLCanvasElement ? el : el.querySelector('canvas');
-      if (canvas && getComputedStyle(el).visibility !== 'hidden') glassPicture(canvas);
+      if (canvas && shows()) glassPicture(canvas);
       return false;
     }
     if (covered.size && covered.has(el)) return null;
@@ -1523,7 +1615,11 @@ export function readScene(
       return null;
     }
     const known = options.extents?.get(el);
-    if (known === false || (known && !intersects(known, area))) return known;
+    if (known === false) return known;
+    if (known && !intersects(known, area)) {
+      carry(known);
+      return known;
+    }
     const s = getComputedStyle(el);
     const bare = el === options.only && options.ownOpacity === false;
     if (s.display === 'none' || s.visibility === 'hidden' || (s.opacity === '0' && !bare)) return false;
@@ -1531,7 +1627,7 @@ export function readScene(
     // descendants stay put while its content scrolls.
     if (options.skipFixed && el !== element && (s.position === 'fixed' || glassCarriers.has(el))) return false;
     // Fixed and sticky content moves with the scroll: its subtree is walked every time.
-    const moves = s.position === 'fixed' || s.position === 'sticky';
+    const moves = el !== options.only && (s.position === 'fixed' || s.position === 'sticky');
     if (s.display === 'contents') {
       let extent: Extent = false;
       for (const child of el.childNodes) if (child instanceof Element) extent = joinExtent(extent, walk(child));
@@ -1540,6 +1636,13 @@ export function readScene(
     const b = local(el.getBoundingClientRect()),
       visible = intersects(b, area);
     options.boxes?.set(el, b);
+    // A sticky one partly cut off by a scroller around it (a table's header) stays in the picture.
+    const whole = s.position === 'fixed' || !clipNow || inside(b, clipNow);
+    const alone = !frame && !grouped && !spill && !clipText;
+    if (options.apart && moves && parseInt(s.zIndex) > 0 && alone && whole && (options.over || compact(b))) {
+      list.bars.push(el);
+      return null;
+    }
     if (el instanceof SVGSVGElement) {
       if (visible) svg(el, b);
       return moves ? null : grow(b, 4);
@@ -1549,14 +1652,19 @@ export function readScene(
       el !== document.documentElement &&
       el !== document.body &&
       (s.overflowX !== 'visible' || s.overflowY !== 'visible');
-    if (moves) list.stuck.push(b);
+    const outerCarrier = carrier;
+    if (moves) list.stuck.push((carrier = { ...b }));
+    else carry(b);
     // A box outside the area can still cast a shadow into it.
     if (!visible && clips) {
       const reach = s.boxShadow === 'none' ? 0 : shadowReach(parseShadows(s.boxShadow));
       const painted = grow(b, reach + spill);
-      if (!intersects(painted, area)) return moves ? null : painted;
+      if (!intersects(painted, area)) {
+        carrier = outerCarrier;
+        return moves ? null : painted;
+      }
     }
-    if (visible && (s.position === 'fixed' || s.position === 'sticky')) list.scrollSensitive = true;
+    if (visible && moves) list.scrollSensitive = true;
     // Where the element draws: its page box, or inside a transformed frame its layout box there.
     let box = b;
     const outerFrame = frame,
@@ -1626,6 +1734,8 @@ export function readScene(
         (side) => s.getPropertyValue(`border-${side}-style`) === 'none' || !parseFloat(s.getPropertyValue(`border-${side}-width`)),
       );
     const layerFilter = cachedFilter ? '' : filter;
+    const group = alpha !== 1 || !!layerFilter;
+    if (group) grouped++;
     const spillBefore = spill;
     if (layerFilter) spill += filterReach(layerFilter);
     if (layerFilter) {
@@ -1741,11 +1851,13 @@ export function readScene(
     if (visible) after(el, s, box);
     if (clips) ops.push({ kind: 'pop' });
     clipNow = outerClip;
+    carrier = outerCarrier;
     if (own) ops.push({ kind: 'pop' });
     frame = outerFrame;
     inverse = outerInverse;
     if (layerFilter) ops.push({ kind: 'unlayer' });
     spill = spillBefore;
+    if (group) grouped--;
     if (alpha !== 1) ops.push({ kind: 'pop' });
     return extent;
   }

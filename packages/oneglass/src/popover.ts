@@ -1,4 +1,5 @@
 import { covered, reducedMotion, springEasing, springTransform, type SpringSpec } from './motion';
+import { addPageRules } from './page-rules';
 
 export type PopoverSide = 'below' | 'above';
 
@@ -70,13 +71,8 @@ export interface AnchoredPopover {
  * the status bar and the toolbar, with solid bands behind both. (`:where`, so a rule of the page's
  * own for a backdrop still wins.)
  */
-function hideBackdrops() {
-  if (document.getElementById('oneglass-popover')) return;
-  const style = document.createElement('style');
-  style.id = 'oneglass-popover';
-  style.textContent = ':where([popover][data-glass-exclude])::backdrop { display: none; }';
-  document.head.prepend(style);
-}
+const hideBackdrops = () =>
+  addPageRules('oneglass-popover', ':where([popover][data-glass-exclude])::backdrop { display: none; }');
 
 /**
  * A surface (a menu panel, a select's list, a tooltip) that opens beside an anchor element, in

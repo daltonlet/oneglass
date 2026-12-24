@@ -28,7 +28,7 @@ Single passes on a phone that slows as it warms, so read them as approximate.
 6. **A renderer of its own is expensive even when idle.** Workers, contexts, samplers and timers start near the screen and stop away from it.
 7. **A fix that adds standing work needs its own measurement**, on parts of the page it wasn't meant to touch. The six demo lenses made their own panel faster and every other section slower.
 8. **Read what the glass shows, not what it might show next.** A moving lens gets a wide margin so it can glide over a sheet already painted. When what's under it changes every frame anyway, that margin is repainted every frame too: give it a tight one (`steady`).
-9. **What moves with the glass isn't a change under it.** A button melting into its menu, or a bar fixed to the screen while a menu scrolls with the page, should cost a repaint only when it passes under the glass (`covered`, `DisplayList.stuck`).
+9. **What moves with the glass isn't a change under it.** A button melting into its menu, or a bar fixed to the screen while a menu scrolls with the page, should cost a repaint only when it passes under the glass (`covered`, `DisplayList.stuck`). A header or tab bar behind the glass isn't painted into its backdrop at all (`bars.ts`).
 
 ## The controls
 
@@ -65,6 +65,55 @@ Worst frame over the first, second and third opening in real desktop Safari, wit
 An opening sheet had uploaded about 40 MB. An alert's first frame is still long, mostly outside our own calls, and isn't explained.
 
 Thumbs stay on the page thread on purpose. Moved by the compositor, a thumb would run ahead of the glass drawn in it, and the labels it bends would trail. They get cheaper frames, and the touch display boost, now held while any glass exists rather than only fixed glass. With Safari's 60 fps flag on (its default), a thumb under a finger still moves at 60; panels don't.
+
+### Bars and panels
+
+An app's page with a sticky header, a tab bar, and a sheet with glass fields in it ran at 24 fps in Safari while the page moved behind the open sheet (0.4.0, 2026-12-23). Four causes, none of them the glass itself:
+
+- **Glass in a sheet woke its neighbors.** A lens in a panel redraws when glass around it does. Two fields side by side each counted as the other's surroundings, so they drew for each other for as long as the sheet was open: 187 MB of uploads in 1.2 s with nothing moving. Now glass tells others where it drew, and only a lens that shows it there redraws.
+- **Bars were part of the page.** A header stays put while the page moves, so a backdrop with one painted into it was wrong at every scroll position. A sheet repainted all of its backdrop every frame, and a button passing under the header read three screens of page. Now bars are painted once each, and the renderer lays them over the page's picture where they are now (`bars.ts`). What changes inside a bar repaints that bar.
+- **Glass on a panel's glass went the long way.** Each field read the page, painted it, copied the panel's glass out of WebGL into a canvas, and uploaded the result. Now the panel's glass stays on the GPU and the fields sample it there.
+- **Slow frames caused slower ones.** Backdrops that change every frame get a small margin, but "every frame" was judged by time. Past 50 ms a frame it no longer counted, and the wide margin made the next frame slower still.
+
+A select in that sheet added two more:
+
+- **Its button drew on under the open menu,** and every resize of its canvas counted as a change in the sheet, so each field repainted as the select opened and closed.
+- **The menu read the whole sheet again to refract it,** glass included, and a frame late: the sheet's own glass slid along with the page inside the select. Now the menu lays the sheet's backdrop, its glass, its content and its fields on the GPU, in that order, after they have drawn.
+
+The same page in Safari's WebKit (500 × 820 @2, production build, two runs or more; opened by script, without a press, which turned out to matter: see below):
+
+|                               | 0.4.0              | Now                |
+| ----------------------------- | ------------------ | ------------------ |
+| Scrolling the page            | 88–98 fps          | 104–114 fps        |
+| Opening the sheet             | 38–47 fps          | 80–82 fps          |
+| Sheet open, nothing moving    | 187 MB in 1.2 s    | 0 MB               |
+| Sheet open, page moving       | 24 fps             | 67–76 fps          |
+| Opening a select in it        | 105 fps, 122 MB    | 119–120 fps, 10 MB |
+| Select open, nothing moving   | 176 MB in 1.2 s    | 0 MB               |
+| Select open, page moving      | 17 fps             | 50–55 fps          |
+| Closing it                    | 100 fps            | 117–119 fps        |
+
+It looks the same: no pixel of the page or the sheet, light or dark, is more than 8 levels of 255 from 0.4.0, and the select's glass is within 6.
+
+Then a finger found two more, on `playground/bars.html` in the same WebKit (440 × 860 @2, shaders never compiled before, median of 3 or 4 loads):
+
+- **A press repainted the sheet.** A pressed button writes its own style on every frame of its spring. Each write counted as a change in the sheet, so every field, and the menu opening over the button, painted and uploaded again on every frame. A change that stays inside other glass, in a box the layout hasn't moved, is now no news to the glass around it, which never shows it.
+- **The first opening compiled its shaders.** Laying layers, copying the panel's glass and measuring its tone each have a shader of their own, first used as a panel opens. Now they're started in idle time and rehearsed once with a small draw, on pages with glass in a dialog or popover (`warmMover`). Compiling is asked about, not waited for: that also took the renderer's own start from 250 ms in one frame, half a second after the page loads, to about 40.
+
+| Tapping a select in the sheet | Before             | Now               |
+| ----------------------------- | ------------------ | ----------------- |
+| First opening, frames missed  | 54 (one of 104 ms) | 7 (one of 40 ms)  |
+| Later openings, frames missed | 44                 | 3                 |
+| Uploads for one opening       | 245 MB             | 8 MB              |
+| First frame of the first sheet | 155 ms            | 35–50 ms          |
+
+Every opening still starts with a frame of about 28 ms, most of it handing the sheet's content to WebGL in three layers. Painting those in memory instead made it slower (36 ms).
+
+Two ways to be fooled here, both of which happened: opening things by script skips the press, and macOS keeps compiled shaders on disk, so after a few loads a first visit can't be reproduced unless the shaders' source changes.
+
+What counts as a bar: a `fixed` or `sticky` element with a positive `z-index`, on its own rather than inside something transformed, translucent, filtered or cut off by a scroller. For glass on the page it also has to cover less than half the screen. Everything else is painted as before.
+
+Left: with the page moving, a sheet's glass still draws at full size each frame, and so does the glass of a select open over it. Without any of our glass the same page runs at 112–114 fps. `tests/bars_browser.py` counts the work.
 
 ## Checking
 

@@ -22,6 +22,7 @@ export interface LensStartup {
 export type SceneRoot = Document | HTMLElement;
 export { defaults, normalize, parameters, type GlassMaterial, type ResolvedMaterial } from './material';
 import type { ResolvedMaterial } from './material';
+import type { ComposeLayer } from './optics';
 export function intersects(a: Rect, b: Rect) {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
@@ -81,6 +82,12 @@ export interface RenderJob {
   layers?: LayerState;
   /** Also measure the backdrop under the lens (`Optics.tone`). */
   tone?: boolean;
+  /**
+   * Laid over the sheet, in order, before the glass samples it: what doesn't move with the page (see
+   * `barLayers`), or the glass this glass lies on. `need` is the part of the scene the glass samples;
+   * `base` the sheet they're laid over, when that isn't the job's own.
+   */
+  laid?: { need: Rect; layers: ComposeLayer[]; base?: { id: number; sheet: Rect } };
 }
 
 /** The backdrop under a lens, as the renderer measures it (`Optics.tone`). Shares and detail are 0–1. */

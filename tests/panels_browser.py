@@ -400,6 +400,72 @@ def touch(browser, name):
     print(f'  {name}: a slider in a sheet moves without it')
 
 
+def touch_over(browser, name):
+    """By touch, a sheet leaves what opens over it alone, and stays on the screen while a script scrolls the page."""
+    context = browser.new_context(viewport={'width': 440, 'height': 900}, device_scale_factor=2, has_touch=True, is_mobile=True)
+    page = context.new_page()
+    page.goto(args.url.rstrip('/') + '/playground/bars.html')
+    page.wait_for_function("window.__sheet && document.querySelector('#tabs').dataset.glass === 'live'", timeout=8000)
+    fingers = context.new_cdp_session(page)
+    send = lambda type, *at: fingers.send('Input.dispatchTouchEvent', {'type': type, 'touchPoints': [{'x': x, 'y': y} for x, y in at]})
+    page.evaluate('__sheet.set(true)')
+    page.wait_for_timeout(900)
+    # Every frame: how far the sheet is from where it rests, and where the page is.
+    page.evaluate("""() => {
+      const panel = document.querySelector('#sheet .lg-dialog-panel'), rest = panel.getBoundingClientRect().top;
+      window.__seen = [];
+      (function look() {
+        __seen.push([panel.getBoundingClientRect().top - rest, scrollY]);
+        requestAnimationFrame(look);
+      })();
+    }""")
+
+    def drag(selector, dx, dy, steps, hold=0):
+        """Drag and hold; the sheet's offsets and the page's positions while the finger is down (then while it holds)."""
+        box = page.evaluate(BOX, selector)
+        x, y = box['x'] + box['w'] / 2, box['y'] + box['h'] / 2
+        page.evaluate('() => { __seen = []; }')
+        send('touchStart', (x, y))
+        for i in range(1, steps + 1):
+            send('touchMove', (x + dx * i, y + dy * i))
+            page.wait_for_timeout(16)
+        page.wait_for_timeout(50)
+        moving = page.evaluate('__seen.splice(0)')
+        page.wait_for_timeout(hold)
+        holding = page.evaluate('__seen.splice(0)')
+        send('touchEnd')
+        page.wait_for_timeout(700)
+        return moving, holding
+
+    off = lambda seen: max(abs(at) for at, _ in seen)
+    went = lambda seen: max(y for _, y in seen) - min(y for _, y in seen)
+    for moves in (False, True):
+        what = f'{name}{", the page moving" if moves else ""}'
+        if moves:
+            page.evaluate("document.querySelector('#one').click()")
+            page.wait_for_timeout(300)
+        for gesture, by in (('a drag down', (0, 6, 14)), ('a drag up', (0, -6, 14)), ('a long press', (0, 1, 6))):
+            page.evaluate("__selects.color.set(true)")
+            page.wait_for_timeout(600)
+            assert page.evaluate("document.querySelector('#color-options').matches(':popover-open')"), f'{what}: no list'
+            moving, holding = drag('#color-options [role=option]:nth-of-type(3)', *by, hold=500)
+            assert off(moving + holding) < 1, f'{what}: {gesture} on an option moved the sheet by {off(moving + holding):.1f}'
+            if moves:
+                assert went(holding) > 20, f'{what}: the page should be moving, not by {went(holding):.0f}'
+            else:
+                assert went(moving + holding) < 1, f'{what}: {gesture} on an option scrolled the page by {went(moving + holding):.0f}'
+            page.evaluate("__selects.color.set(false)")
+            page.wait_for_timeout(500)
+        # The sheet itself still drags, and keeps to the finger whatever the page does.
+        moving, holding = drag('#sheet .lg-panel-title', 0, 6, 11, hold=500)
+        offsets = [at for at, _ in holding]
+        assert min(offsets) > 30, f'{what}: the sheet should follow a pull on its title, not {min(offsets):.1f}'
+        assert max(offsets) - min(offsets) < 12, f'{what}: a held sheet moved by {max(offsets) - min(offsets):.1f} under a still finger'
+        assert off(page.evaluate('__seen.slice(-5)')) < 1, f'{what}: a short pull springs back'
+    context.close()
+    print(f'  {name}: a sheet leaves a list over it alone, and stays put over a moving page')
+
+
 def react(browser, name):
     page = browser.new_page(viewport={'width': 440, 'height': 796})
     errors = []
@@ -455,6 +521,7 @@ with sync_playwright() as playwright:
         # Only Chromium takes touches from a test.
         if name == 'chromium' and (not args.only or 'touch' in args.only):
             touch(browser, name)
+            touch_over(browser, name)
         if args.react:
             react(browser, name)
         browser.close()

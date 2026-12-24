@@ -5,6 +5,7 @@
  */
 
 import type { ResolvedMaterial } from './material';
+import { addPageRules } from './page-rules';
 import type { BackdropReading } from './types';
 
 /** A change of side waits this long, so glass passing over a thin stripe doesn't blink. */
@@ -132,10 +133,4 @@ export const schemeCss = `:where([data-glass-scheme='light']) {
 `;
 
 /** Add the rules once, when the first adaptive glass takes a side. */
-export function installSchemeCss() {
-  if (document.getElementById('oneglass-scheme')) return;
-  const style = document.createElement('style');
-  style.id = 'oneglass-scheme';
-  style.textContent = schemeCss;
-  document.head.prepend(style);
-}
+export const installSchemeCss = () => addPageRules('oneglass-scheme', schemeCss);
