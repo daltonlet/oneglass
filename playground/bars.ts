@@ -1,11 +1,12 @@
 /**
  * Glass among the bars of an app shell: a sticky header, a fixed wrapper that paints nothing around
- * a glass bar, buttons that scroll under both, and a sheet with glass fields and selects in it.
+ * a glass bar, buttons that scroll under both, a sheet with glass fields and selects in it, and a
+ * menu that opens from the header, over it.
  * Modeled on a real page where scrolling, and the sheet over a moving page, lagged
  * (docs/performance.md, "Bars and panels"). `?worker=off`, `?debug`. tests/bars_browser.py runs on
  * this page.
  */
-import { bindDialog, bindSelect, createGlassEngine, type Lens, type PresetName } from 'oneglass';
+import { bindDialog, bindMenu, bindSelect, createGlassEngine, type Lens, type PresetName } from 'oneglass';
 
 const params = new URLSearchParams(location.search);
 document.getElementById('bands')!.innerHTML = Array.from(
@@ -62,6 +63,7 @@ for (const host of document.querySelectorAll<HTMLElement>('[data-lens]')) {
 }
 lenses.tabs = scene.attachLens(document.getElementById('tabs')!, { preset: 'regular', scheme: 'light' });
 const sheet = bindDialog(document.getElementById('sheet') as HTMLDialogElement, { presentation: 'sheet' });
+const menu = bindMenu(document.getElementById('more') as HTMLButtonElement, document.getElementById('more-panel')!);
 const selects = Object.fromEntries(
   Object.entries(SELECTS).map(([id, [, value]]) => [
     id,
@@ -84,4 +86,11 @@ document.getElementById('one')!.addEventListener('click', () => {
   })();
 });
 
-Object.assign(window, { __engine: engine, __scene: scene, __sheet: sheet, __selects: selects, __lenses: lenses });
+Object.assign(window, {
+  __engine: engine,
+  __scene: scene,
+  __sheet: sheet,
+  __menu: menu,
+  __selects: selects,
+  __lenses: lenses,
+});

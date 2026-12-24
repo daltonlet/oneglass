@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A menu opened from a header or other bar with a positive `z-index` shows that bar through its glass again. Since 0.4.1 it showed the page without it.
+- The same for any sheet, popover or menu over a bar with something `fixed` or `sticky` inside it.
+
 ## 0.4.1
 
 Glass in sheets, and around headers and tab bars, no longer repaints when nothing under it has changed. No API changes, and glass at rest looks as it did in 0.4.0.
