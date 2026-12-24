@@ -98,11 +98,12 @@ export function barLayers(
     bar.version = scene.version();
     bar.readAt = stamp;
     bar.glass = !!over && (element.matches('[data-glass-lens]') || !!element.querySelector('[data-glass-lens]'));
-    const extent = list.extent;
-    const x = Math.floor(Math.max(area.x, extent?.x ?? 0)),
-      y = Math.floor(Math.max(area.y, extent?.y ?? 0)),
-      width = Math.ceil(Math.min(area.x + area.width, extent ? extent.x + extent.width : 0)) - x,
-      height = Math.ceil(Math.min(area.y + area.height, extent ? extent.y + extent.height : 0)) - y;
+    // Unknown with something fixed in the bar, or a button its menu has opened over: all of it, then.
+    const extent = list.extent ?? area;
+    const x = Math.floor(Math.max(area.x, extent.x)),
+      y = Math.floor(Math.max(area.y, extent.y)),
+      width = Math.ceil(Math.min(area.x + area.width, extent.x + extent.width)) - x,
+      height = Math.ceil(Math.min(area.y + area.height, extent.y + extent.height)) - y;
     if (!list.ops.some((op) => op.kind === 'draw' || op.kind === 'text') || width <= 0 || height <= 0) {
       bar.painted = undefined;
       return;

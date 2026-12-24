@@ -19,7 +19,9 @@ sheet woke each other for as long as it was open. So:
   select and for the fields around it, and nothing is compiled in the first openings: the page did
   that while it was idle;
 - order: a bar behind the glass still shows in it (the sheet's, over the header), and one that covers
-  it doesn't.
+  it doesn't;
+- menu: a menu opened from a bar shows that bar, as it does with the bar painted into the page (no
+  `z-index`), and so does a sheet over a bar with something fixed in it.
 """
 import argparse
 from playwright.sync_api import sync_playwright
@@ -28,7 +30,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
 parser.add_argument('--channel')
-parser.add_argument('--only', nargs='+', help='still scroll drift same select tap changes order')
+parser.add_argument('--only', nargs='+', help='still scroll drift same select tap changes order menu')
 parser.add_argument('--verbose', action='store_true')
 args = parser.parse_args()
 
@@ -275,11 +277,57 @@ def order(page, name):
     assert max(abs(p - q) for p, q in zip(at, bare)) <= 6, f'{name}: a bar that covers the glass shows in it: {at}, without it {bare}'
 
 
+def menu(page, name):
+    glass = {'menu': '#more-glass'}
+
+    def flat(what, selector):
+        """The glass is as it is over the same bar without a `z-index`, which is read with the page."""
+        page.evaluate(KEEP, [selector, 'apart'])
+        page.evaluate("document.querySelector('header').style.zIndex = 'auto'; __scene.invalidate()")
+        page.wait_for_timeout(600)
+        page.evaluate(KEEP, [selector, 'flat'])
+        page.evaluate("document.querySelector('header').style.zIndex = ''; __scene.invalidate()")
+        page.wait_for_timeout(600)
+        mean, most = difference(page, 'apart', 'flat', name)
+        print(f'  {name}: {what}, against the bar painted into the page: mean {mean:.2f}, 99.9% within {most}')
+        assert mean < 1.5 and most <= 24, f'{name}: {what} lost the bar behind it ({mean:.2f}, {most})'
+
+    def toggle(open):
+        page.evaluate(f'__menu.set({str(open).lower()})')
+        page.wait_for_timeout(900)
+
+    toggle(True)
+    flat('a menu opened from the header', glass['menu'])
+    work = page.evaluate(WORK, WAIT)
+    print(f'  {name}: the menu open and still: {work}')
+    assert work['uploads'] <= 2 and work['frames'] <= 4, f'{name}: an open menu keeps drawing: {work}'
+    work = page.evaluate(WORK, SCROLL % 6)
+    print(f'  {name}: 90 frames of the page moving under the menu: {work}')
+    page.wait_for_timeout(500)
+    matches(page, name, 'after the page moved', glass)
+    toggle(False)
+    page.evaluate('scrollTo(0, 0)')
+    # The header as the sheet showed it has the button in it, which the menu then opens over.
+    opened(page)
+    page.evaluate(KEEP, [GLASS['sheet'], 'sheet'])
+    closed(page)
+    toggle(True)
+    matches(page, name, 'after a sheet showed the header', glass)
+    toggle(False)
+    page.evaluate("""() => { const dot = document.createElement('i');
+      dot.style.cssText = 'position: fixed; top: 20px; left: 180px; width: 20px; height: 20px; background: #0060ff';
+      document.querySelector('header').append(dot); }""")
+    page.add_style_tag(content='#sheet .lg-dialog-panel { height: calc(100dvh - 24px) !important; max-height: none !important; }')
+    opened(page)
+    flat('a sheet over a header with something fixed in it', GLASS['sheet'])
+    closed(page)
+
+
 with sync_playwright() as playwright:
     for name in args.browsers:
         browser = getattr(playwright, name).launch(**({'channel': args.channel} if args.channel and name == 'chromium' else {}))
         failures = []
-        for part in (still, scroll, drift, same, select, tap, changes, order):
+        for part in (still, scroll, drift, same, select, tap, changes, order, menu):
             if args.only and part.__name__ not in args.only:
                 continue
             page = browser.new_page(viewport={'width': 440, 'height': 860}, device_scale_factor=2)
