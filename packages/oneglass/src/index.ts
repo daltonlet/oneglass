@@ -344,6 +344,10 @@ const FIRST_PAINTS = 4,
   FIRST_PAINT_MS = 6;
 /** Glass up to this area (CSS px) is a control's: a thumb, a selection, a button. */
 const SMALL_LENS = 12_000;
+/** A popover's glass is drawn as it will be at rest while it's under this share of its full size... */
+const GROWING_FROM = 1 / 4;
+/** ...and for as long as it moves once two of its frames were this far apart, in ms. */
+const GROWING_LATE_MS = 40;
 const equalRect = (a: Rect, b: Rect) =>
   a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 const ignored = (target: Node) => {
@@ -1062,6 +1066,18 @@ export function createGlassEngine({
     };
     // The glass of open panels, for the glass in them.
     const panelGlass = new Map<Element, PanelGlass>();
+    /**
+     * Popovers growing open or closing (`anchorPopover`): where each is now and will be at rest, on the
+     * screen, and whether its glass is drawn as it will be there (`whole`).
+     *
+     * Glass is drawn for the size it has now, so its corners and rim keep their size as a panel grows.
+     * But the browser goes on scaling the panel when the page is late, and with it the last picture. On an
+     * iPhone a list opened with a frame of 160 ms, and its glass was the first picture, a circle of 18 px,
+     * blown up to 340. Drawn at its full size, a picture is right at any scale but for its corners. So
+     * that's what a panel starts with, and what it keeps once the page has fallen behind; nothing has
+     * to be drawn again then either.
+     */
+    const growths = new WeakMap<Element, { frame: number; at: number; now: Rect; box: Rect; late: boolean; whole: boolean }>();
     function documentList(area: Rect, tile = false) {
       if (tile) {
         // One tile's area, read afresh: subtrees the scene knows paint elsewhere are skipped, as in
@@ -1971,6 +1987,7 @@ export function createGlassEngine({
           paintedY = NaN,
           // Where the lens was when its glass was last presented.
           presentedLens: Rect | undefined,
+          drawnMaterial = -1,
           drawnAt = -Infinity,
           // When the lens last moved (relative to the scene), for `inMotion`.
           movedAt = -Infinity,
@@ -2086,6 +2103,41 @@ export function createGlassEngine({
           const box = { x: now.x - ox * (1 - now.width / width), y: now.y - oy * (1 - now.height / height), width, height };
           return Number.isFinite(box.x + box.y) ? box : undefined;
         };
+        /**
+         * While the popover this glass is in grows and its glass is drawn as it will be at rest
+         * (`growths`): where a place in the popover, in scene coordinates, will be then. That's `known`,
+         * where it was last worked out to be, if it hasn't changed.
+         */
+        const atRest = (world: { x: number; y: number }): ((rect: Rect, known?: Rect) => Rect) | undefined => {
+          if (!over) return undefined;
+          const was = growths.get(over);
+          if (was?.frame !== frame) {
+            const now = animated && placeOf(over, { x: 0, y: 0 }),
+              box = now && openBox({ x: 0, y: 0 });
+            if (!now || !box) return void growths.delete(over);
+            // (The browser's own time for the frame: ours starts after whatever else the page does in it.)
+            const at = Number(document.timeline?.currentTime ?? frameStarted),
+              late = !!was && (was.late || at - was.at > GROWING_LATE_MS),
+              small = now.width * now.height < GROWING_FROM ** 2 * box.width * box.height;
+            growths.set(over, { frame, at, now, box, late, whole: late || small });
+          }
+          const { now, box, whole } = growths.get(over)!;
+          if (!whole || !now.width || !now.height) return undefined;
+          const kx = box.width / now.width,
+            ky = box.height / now.height;
+          return (rect, known) => {
+            const x = box.x - world.x + (rect.x + world.x - now.x) * kx,
+              y = box.y - world.y + (rect.y + world.y - now.y) * ky,
+              width = rect.width * kx,
+              height = rect.height * ky;
+            // Worked out from a scaled box, it wobbles by a fraction of a pixel, and each time the glass
+            // would be drawn again.
+            const same =
+              known &&
+              Math.max(Math.abs(known.x - x), Math.abs(known.y - y), Math.abs(known.width - width), Math.abs(known.height - height)) < 1;
+            return same ? { x: known.x, y: known.y, width: known.width, height: known.height } : { x, y, width, height };
+          };
+        };
         /** The panel's own glass under this one, once drawn; only the page's renderer can lay it. */
         const panelUnder = () => {
           if (!mover || alone) return undefined;
@@ -2144,6 +2196,8 @@ export function createGlassEngine({
          */
         let placed: { version: number; lens: Rect } | undefined,
           pinned = false,
+          // Whether an animation is moving it.
+          animated = false,
           // Whether it's under a fixed or sticky ancestor, and the version that was looked up at.
           carried = false,
           carriedAt = -1;
@@ -2201,6 +2255,23 @@ export function createGlassEngine({
         };
         const pageScene = isPageRoot(root);
         const beside = !pageScene && !(root as HTMLElement).contains(host);
+        /**
+         * The part of the lens its scroller shows. The viewport hides nothing a page lens needs hiding
+         * (off-screen canvas pixels are never seen), so a page lens is never cut: its drawing doesn't
+         * depend on the scroll position, and scrolling doesn't redraw it.
+         */
+        function shownPart(lens: Rect, world: { x: number; y: number; clip: Rect }): Rect {
+          if (pageScene) return lens;
+          const port = { ...world.clip, x: world.clip.x - world.x, y: world.clip.y - world.y };
+          const x = Math.max(lens.x, port.x),
+            y = Math.max(lens.y, port.y);
+          return {
+            x,
+            y,
+            width: Math.min(lens.x + lens.width, port.x + port.width) - x,
+            height: Math.min(lens.y + lens.height, port.y + port.height) - y,
+          };
+        }
         function measure() {
           let world = frameGeometry();
           // Beside an element scroller (not inside it, where it moves with the content), the lens
@@ -2210,6 +2281,7 @@ export function createGlassEngine({
           let lens: Rect, b: Rect;
           if (pageScene && !pinned && placed && placed.version >= placedSince) {
             lens = placed.lens;
+            animated = false;
             b = { x: lens.x + world.x, y: lens.y + world.y, width: lens.width, height: lens.height };
           } else {
             watchAncestors();
@@ -2220,7 +2292,7 @@ export function createGlassEngine({
             // moves it without touching the DOM: measure it every frame, and keep frames coming,
             // until the animation ends. (Starting one should change a style or class, as
             // `anchorPopover` does, so the lens looks again.)
-            const animated = frameAnimated().some((target) => target.contains(host));
+            animated = frameAnimated().some((target) => target.contains(host));
             if (animated) {
               motionUntil = Math.max(motionUntil, performance.now() + 100);
               // In motion from its first frame, so it renders on the page thread in the frame that
@@ -2237,23 +2309,7 @@ export function createGlassEngine({
               placed = pinned ? undefined : { version, lens };
             }
           }
-          const port = { ...world.clip, x: world.clip.x - world.x, y: world.clip.y - world.y };
-          // The part of the lens its scroller shows. The viewport hides nothing a page lens needs
-          // hiding (off-screen canvas pixels are never seen), so a page lens is never cut: its
-          // drawing doesn't depend on the scroll position, and scrolling doesn't redraw it.
-          const clip = pageScene
-            ? lens
-            : (() => {
-                const x = Math.max(lens.x, port.x),
-                  y = Math.max(lens.y, port.y);
-                return {
-                  x,
-                  y,
-                  width: Math.min(lens.x + lens.width, port.x + port.width) - x,
-                  height: Math.min(lens.y + lens.height, port.y + port.height) - y,
-                };
-              })();
-          return { bounds: b, lens, clip, world };
+          return { bounds: b, lens, clip: shownPart(lens, world), world };
         }
         function restyled() {
           material = look.current;
@@ -2262,8 +2318,11 @@ export function createGlassEngine({
         /** Measure, read and paint; returns the frame to render, or nothing when it's current. */
         function prepare(): FlowJob | undefined {
           if (!alive || dead || document.hidden) return;
-          const { bounds, lens, clip, world } = measure();
+          const measured = measure(),
+            { bounds, world } = measured;
+          let { lens, clip } = measured;
           if (!bounds.width || !bounds.height || clip.width <= 0 || clip.height <= 0) {
+            if (over) growths.delete(over);
             inView = false;
             shut = true;
             hide();
@@ -2304,6 +2363,15 @@ export function createGlassEngine({
           over = overlay(host);
           if (over && shut) aroundDirty = true;
           shut = false;
+          const rested = blank ? undefined : atRest(world);
+          if (rested) {
+            lens = rested(lens, presentedLens);
+            clip = shownPart(lens, world);
+            // One picture serves until the panel is at rest, unless the material changes. What it lies on
+            // changes meanwhile (the button that opened it springs back beside it), but drawing the panel
+            // and the glass in it for that took a phone all the time it had.
+            if (last && drawnMaterial === materialVersion && presentedLens && equalRect(lens, presentedLens)) return void wake();
+          }
           const padding = blank ? 0 : opticalReach(material, lens);
           const need = expand(lens, padding);
           seen = bounds;
@@ -2377,7 +2445,8 @@ export function createGlassEngine({
             // The content on that glass moves with the element around the lens, seldom under it; under a
             // menu, with the panel.
             const carrier = around ? boxAround(around.holder) : on.host,
-              at = { ...placeOf(carrier, world), layout: sizeOf(carrier) };
+              place = placeOf(carrier, world),
+              at = { ...(around && rested ? rested(place, contentAt) : place), layout: sizeOf(carrier) };
             // While a panel grows open (`transform`), what's in it grows along, so the last picture does
             // too. (Read again on each frame, a search field in a list cost 1.2 MB a frame.) It's read
             // again before it gets soft, and once the panel is at rest.
@@ -2457,7 +2526,7 @@ export function createGlassEngine({
             // A panel on a panel, with glass of its own in it: all of this lies under that.
             mine.base = around || !holdsGlass() ? undefined : on.base;
             mine.bars = laid;
-            return frameJob({ bounds, lens, clip, need, size, inMotion, laid, on: base, mine });
+            return frameJob({ measured, lens, clip, need, size, inMotion, laid, on: base, mine });
           }
           // A sheet finer than the glass needs now serves until it repaints anyway.
           const moved = !area || scale < nextScale || !contains(area, need);
@@ -2587,7 +2656,7 @@ export function createGlassEngine({
             mine.base = () => area && { id, canvas: sheet, sheet: area, revision: texture };
             mine.bars = laid;
           }
-          return frameJob({ bounds, lens, clip, need, size, inMotion, laid, mine });
+          return frameJob({ measured, lens, clip, need, size, inMotion, laid, mine });
         }
         /** Paint what the lens reads into its sheet. */
         function paintSheet(area: Rect, list: DisplayList, small: boolean) {
@@ -2612,7 +2681,7 @@ export function createGlassEngine({
         }
         /** The frame to render, or nothing when the last one is still right. */
         function frameJob({
-          bounds,
+          measured,
           lens,
           clip,
           need,
@@ -2622,7 +2691,8 @@ export function createGlassEngine({
           on,
           mine,
         }: {
-          bounds: Rect;
+          /** Where it is; `lens` and `clip` may be where it will be at rest. */
+          measured: { bounds: Rect; lens: Rect; clip: Rect };
           lens: Rect;
           clip: Rect;
           need: Rect;
@@ -2676,7 +2746,8 @@ export function createGlassEngine({
           const now = (inMotion || laid.length > 0) && backend.mode !== 'unavailable';
           const picture: Picture = { key: `glass${id}`, canvas, revision: ++drawings, rect: lens };
           if (mine && now) mine.drawn = picture;
-          const drawnIn = frame;
+          const drawnIn = frame,
+            drawnWith = materialVersion;
           return {
             moved: movedNow,
             ...size,
@@ -2728,7 +2799,7 @@ export function createGlassEngine({
             check() {
               if (!alive || dead || document.hidden) return false;
               const at = measure();
-              return equalRect(lens, at.lens) && equalRect(clip, at.clip);
+              return equalRect(measured.lens, at.lens) && equalRect(measured.clip, at.clip);
             },
             finish(frame, current, top) {
               try {
@@ -2751,11 +2822,12 @@ export function createGlassEngine({
                 startup.live ??= performance.now();
                 settleWhenLive(host);
                 last = key;
+                drawnMaterial = drawnWith;
                 presentedLens = lens;
                 drawnAt = performance.now();
                 if (mine && !now) mine.drawn = picture;
                 // Glass inside this glass shows it.
-                if (insiders.size) for (const tell of insiders) tell(host, { glassAt: bounds });
+                if (insiders.size) for (const tell of insiders) tell(host, { glassAt: measured.bounds });
                 counters.presented++;
                 counters.flowingPresented++;
               } catch {

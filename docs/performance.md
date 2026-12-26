@@ -52,7 +52,7 @@ An open menu was the other case: over the showcase it repainted on nearly every 
 What opens over the page was the other half of the lag on phones (2026-12-23):
 
 - **Safari runs `linear()` easings on the main thread.** Our springs were `linear()` easings, so a menu or sheet moved at the page's rate and stopped whenever the page was busy. `springTransform` writes the spring out as keyframes, which the compositor runs: frozen for 1.5 s partway through opening, the page still showed the menu and the sheet arriving (iOS Simulator). `tests/panels_browser.py` fails on a `linear()` in a panel.
-- **Glass that blurs everything doesn't need a sharp backdrop.** Panels read the page at 1 pixel per CSS pixel when all of it is blurred by 4 px or more (`backdropDetail`). Buttons and clear glass keep every pixel.
+- **Glass that blurs everything doesn't need a sharp backdrop.** Panels read the page at 1 pixel per CSS pixel when all of it is blurred by 2 px or more (`backdropDetail`; it was 4, which left out dark panels, whose clear layer is blurred by 2.2). Buttons and clear glass keep every pixel.
 
 Worst frame over the first, second and third opening in real desktop Safari, with the springs already on the compositor:
 
@@ -128,6 +128,26 @@ The same app page in Safari's WebKit (440 × 860 @2, production build, 3 loads),
 | On the page, engine and uploads      | 128–133 ms, 47 MB          | 60–70 ms, 3.5 MB         |
 
 With no glass at all it misses 1 or 2. What's left is mostly copying. Measure with the Simulator shut down: a page running in it takes frames from this one.
+
+Then the user's recording of the same list on their iPhone (2026-12-26, dark): nothing for 160 ms, then the list at 92 % of its size with a blurry circle for its glass. The numbers above are from light pages, where neither of the first two causes shows:
+
+- **The sheet's shadow took 28 ms.** It's 50 px wide in dark mode, and Safari blurs shadows on the CPU in canvases that are kept in memory. The wait showed up in the first `texImage2D` after it, not in the painting. Wide shadows are now painted small, once, and scaled up (`softShadow`).
+- **Dark panels read the page at full detail** (`backdropDetail`, above).
+- **The browser didn't wait for the first frame.** An animation starts at the beginning of the frame that created it, and Safari runs it without the page. So the list had grown for 160 ms by the time it was drawn. Popovers now start to grow in the frame after (`afterFirstFrame`), with animations created then.
+- **The first picture of the glass was tiny.** Glass is drawn for the size it has, 18 px at first, where rounded corners make a circle. While the page is late the browser scales that up. A panel under a quarter of its size is now drawn as it will be at rest, and once two frames come more than 40 ms apart it keeps that one picture until it has opened (`growths` in `index.ts`). Then there's nothing to draw while it grows: in the Simulator the frames after the first went from 70–90 ms to 16.
+
+At first the animations were created at once and held back by their `startTime`. That looked right in the Simulator, but on the iPhone the rows stayed at their first step until the end: invisible for a beat, then (without their fade) too large and suddenly right. WebKit does that with its threaded animations flag on. A stand-in now holds the panel instead, and nothing moves a start time (`menu_browser.py` checks).
+
+In Safari's WebKit on a Mac, dark (440 × 860 @2, 2 loads of 3 openings), frames missed at 120 Hz:
+
+| Opening                                 | 0.4.3         | Now         |
+| --------------------------------------- | ------------- | ----------- |
+| A select with a field in a sheet, first | 15–18         | 9           |
+| The same, later                         | 10–12, 17 MB  | 6–7, 4.7 MB |
+| A plain select in a sheet               | 3–5, 8.2 MB   | 0–1, 0.9 MB |
+| A select with a field on the page       | 6–9, 6–7.6 MB | 5, 1.7 MB   |
+
+A fast Mac never showed the circle. The Simulator does, at its own slow pace: tap, record with `simctl recordVideo`, and look at the frames one by one.
 
 Two ways to be fooled here, both of which happened: opening things by script skips the press, and macOS keeps compiled shaders on disk, so after a few loads a first visit can't be reproduced unless the shaders' source changes.
 

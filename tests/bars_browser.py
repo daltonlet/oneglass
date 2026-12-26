@@ -18,6 +18,8 @@ sheet woke each other for as long as it was open. So:
 - search: a list with a glass search field (glass on the list's glass on the sheet's), opened from the
   sheet by touch, repaints neither the sheet nor itself as it grows, does nothing once it's open, and
   shows what a full repaint shows, the field too, also as the page moves under all three;
+- late: a list whose first frame takes 120 ms longer starts to grow only after it, shows its glass at its
+  full size from that frame on (not a small picture scaled up, which is a circle), and draws it once;
 - tap: by touch, with the button springing under the finger on every frame, that's still so for the
   select and for the fields around it, and nothing is compiled in the first openings: the page did
   that while it was idle;
@@ -36,7 +38,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
 parser.add_argument('--channel')
-parser.add_argument('--only', nargs='+', help='still scroll drift same select search tap changes order menu ride')
+parser.add_argument('--only', nargs='+', help='still scroll drift same select search late tap changes order menu ride')
 parser.add_argument('--verbose', action='store_true')
 args = parser.parse_args()
 
@@ -233,6 +235,52 @@ def search(page, name):
     closed(page)
 
 
+LATE = """(async () => {
+  // The page is busy for 120 ms in the frame that opens the list, as a phone's was for longer.
+  const list = document.querySelector('.finder'), seen = [], drawn = { glass: 0, field: 0 };
+  const canvas = (id) => document.querySelector(id + ' canvas'), copy = (c) => {
+    const to = Object.assign(document.createElement('canvas'), { width: 85, height: 90 });
+    to.getContext('2d', { willReadFrequently: true }).drawImage(c, 0, 0, 85, 90);
+    return [...to.getContext('2d').getImageData(0, 0, 85, 90).data]; };
+  const draw = CanvasRenderingContext2D.prototype.drawImage;
+  CanvasRenderingContext2D.prototype.drawImage = function (...a) {
+    if (this.canvas === canvas('#owner-glass')) drawn.glass++;
+    if (this.canvas === canvas('#owner-field')) drawn.field++;
+    return draw.apply(this, a); };
+  document.querySelector('#owner').click();
+  requestAnimationFrame(() => { const until = performance.now() + 120; while (performance.now() < until); });
+  let early, frames = 0;
+  await new Promise((done) => { const look = () => {
+    if (++frames > 1) seen.push(+(list.getBoundingClientRect().width / list.offsetWidth).toFixed(3));
+    if (frames === 2) early = { width: canvas('#owner-glass').width, pixels: copy(canvas('#owner-glass')) };
+    list.getAnimations().length && frames < 200 ? requestAnimationFrame(look) : done(); }; requestAnimationFrame(look); });
+  CanvasRenderingContext2D.prototype.drawImage = draw;
+  await new Promise((r) => setTimeout(r, 700));
+  const rest = canvas('#owner-glass'), after = copy(rest);
+  return { seen: seen.slice(0, 6), early: early.width, rest: rest.width, drawn,
+    off: early.pixels.reduce((sum, v, i) => sum + Math.abs(v - after[i]), 0) / after.length }; })()"""
+
+
+def late(page, name):
+    page.goto(args.url.rstrip('/') + '/playground/bars.html?search')
+    page.wait_for_function("window.__finder && document.querySelector('#back').dataset.glass === 'live'", timeout=10000)
+    page.wait_for_timeout(2500)
+    opened(page)
+    for when in ('first', 'second'):
+        run = page.evaluate(LATE)
+        print(f'  {name}: a list whose {when} opening starts late: {run}')
+        assert run['seen'][0] < 0.12, f'{name}: the list was already part open when first seen: {run}'
+        # (The first time, its glass may still be on its way.)
+        if when == 'second':
+            assert run['early'] >= 0.95 * run['rest'], f'{name}: the browser scales up a small picture of the glass: {run}'
+            assert run['off'] <= 6, f'{name}: the first glass does not look like the glass at rest: {run}'
+            assert max(run['drawn'].values()) <= 4, f'{name}: glass drawn again while the list grew late: {run}'
+        matches(page, name, f'after a late {when} opening', {'list': '#owner-glass', 'field': '#owner-field'})
+        page.evaluate('__finder.set(false)')
+        page.wait_for_timeout(900)
+    closed(page)
+
+
 def tap(page, name):
     page.add_init_script("""window.__compiled = 0; const compile = WebGL2RenderingContext.prototype.compileShader;
       WebGL2RenderingContext.prototype.compileShader = function (shader) { window.__compiled++; return compile.call(this, shader); };
@@ -420,7 +468,7 @@ with sync_playwright() as playwright:
     for name in args.browsers:
         browser = getattr(playwright, name).launch(**({'channel': args.channel} if args.channel and name == 'chromium' else {}))
         failures = []
-        for part in (still, scroll, drift, same, select, search, tap, changes, order, menu, ride):
+        for part in (still, scroll, drift, same, select, search, late, tap, changes, order, menu, ride):
             if args.only and part.__name__ not in args.only:
                 continue
             page = browser.new_page(viewport={'width': 440, 'height': 860}, device_scale_factor=2)

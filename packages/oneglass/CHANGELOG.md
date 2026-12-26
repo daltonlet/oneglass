@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- A menu, select or popover opening on a busy phone no longer shows its glass as a stretched circle for a moment. It starts to grow once its first frame has been drawn, instead of being part open when you first see it, and its glass has its real shape from that frame on. Its rows come in with the glass instead of fading in after it.
+
+### Faster
+
+- Dark sheets, menus and selects use a quarter of the pixels they did for the page behind them, as light ones already do.
+- A sheet's soft shadow no longer holds up Safari each time something opens over it. In dark mode, opening a select with a search field from a sheet drops 6 to 7 frames there instead of 10 to 12, and a plain select 1 instead of 3 to 5.
+
 ## 0.4.3
 
 Selects with a search field open smoothly from a sheet, and a sheet stays put while you type in it. No API changes.

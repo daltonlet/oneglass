@@ -36,7 +36,7 @@ export interface MenuOptions {
  *
  * Markup: a `button` and a panel element (any element; it gets `popover="manual"` and
  * `role="menu"`) whose `a[href]` and `button` descendants are the items. An element inside it
- * with `.lg-menu-content` (or `data-popover-content`) fades and settles in as it opens. See
+ * with `.lg-menu-content` (or `data-popover-content`) settles into place as it opens. See
  * `GlassMenu` for the React version.
  */
 export function bindMenu(button: HTMLButtonElement, panel: HTMLElement, options: MenuOptions = {}) {
