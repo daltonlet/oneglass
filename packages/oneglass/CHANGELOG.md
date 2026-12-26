@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **A sheet's bottom corners match the screen's.** In an app opened from an iPhone's home screen, or in a native app's full-screen web view, the lower corners of a `GlassSheet` now run alongside the phone's own, with the same gap all the way round, as iOS draws its sheets. No setup: OneGlass knows the corners of every iPhone from the 6s on. In Safari itself, where the toolbar is below the sheet, and on phones it doesn't know, a sheet looks as it did. `--lg-sheet-bottom-radius` sets the radius yourself.
+
+### Changed
+
+- Glass follows each corner of its element's `border-radius`. When corners differed, all four took the largest.
+
+### Fixed
+
+- Glass in a fixed bar could stay cut off partway across after an iPhone Duo was folded with the page open. iOS sometimes moves such a bar a moment after it says the screen has changed; the glass, and a menu open from the bar, now go with it.
+
 ## 0.5.0
 
 Sheets full of glass scroll smoothly, a glass button can be a link, and the press that closes a menu does nothing else.

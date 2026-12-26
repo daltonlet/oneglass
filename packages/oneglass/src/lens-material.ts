@@ -191,7 +191,7 @@ export function lensMaterial(
   function resolve(): ResolvedMaterial {
     plain = resolveMaterial(spec, {
       dark: isDark(),
-      radius: style.radius,
+      corners: style.corners,
       size: style.size,
       reduceTransparency: reduce(),
     });

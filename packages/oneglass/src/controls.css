@@ -1211,6 +1211,10 @@
 }
 .lg-dialog[data-presentation='sheet'] .lg-dialog-panel {
   --lg-panel-radius: var(--lg-sheet-radius, 38px);
+  /* At the bottom of a phone's screen its lower corners run alongside the screen's, as iOS's do
+     (`fit` in dialog.ts). */
+  border-bottom-left-radius: var(--lg-sheet-bottom-radius, var(--lg-fit-left, var(--lg-panel-radius)));
+  border-bottom-right-radius: var(--lg-sheet-bottom-radius, var(--lg-fit-right, var(--lg-panel-radius)));
   display: flex;
   flex-direction: column;
   position: absolute;
@@ -1251,7 +1255,8 @@
   padding: 8px 24px 28px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  border-radius: 0 0 var(--lg-panel-radius) var(--lg-panel-radius);
+  border-bottom-left-radius: inherit;
+  border-bottom-right-radius: inherit;
 }
 .lg-sheet-content > .lg-panel-title:not(:last-child) {
   margin-bottom: 18px;

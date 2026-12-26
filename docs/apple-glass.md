@@ -71,12 +71,32 @@ A lifted thumb floats above the page. Toward its rim it shows what lies further 
 
 What opens over the page, in points:
 
-| Panel        | Size                                          | Motion                                                    |
-| ------------ | --------------------------------------------- | --------------------------------------------------------- |
-| Alert        | 320 wide, corners about 34                    | Settles from 1.2 times its size as it fades in, ζ1 r0.275 |
-| Sheet        | 8 from the edges, grabber 58 × 4              | Slides up, ζ1 r0.345                                      |
-| Action sheet | 240 wide, corners 35, over the pressed button | Grows out of the button, as the menu does                 |
-| Menu         | 250 wide                                      | Opens over its button, which melts into it                |
+| Panel        | Size                                                                                        | Motion                                                    |
+| ------------ | ------------------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| Alert        | 320 wide, corners about 34                                                                  | Settles from 1.2 times its size as it fades in, ζ1 r0.275 |
+| Sheet        | 8 from the edges, grabber 58 × 4, corners 38 at the top; at the bottom, the screen's less 8 | Slides up, ζ1 r0.345                                      |
+| Action sheet | 240 wide, corners 35, over the pressed button                                               | Grows out of the button, as the menu does                 |
+| Menu         | 250 wide                                                                                    | Opens over its button, which melts into it                |
+
+### A sheet's bottom corners
+
+Measured on 2026-12-26 with a SwiftUI sheet in the simulators of iOS 27.2, against the screen's own mask.
+
+| Phone       | Screen's corner            | Sheet's bottom corner                    |
+| ----------- | -------------------------- | ---------------------------------------- |
+| 17 Pro Max  | 62                         | 54                                       |
+| 17e         | 47.33                      | 39                                       |
+| 12 mini     | 44                         | 36                                       |
+| SE (3rd)    | square                     | 20                                       |
+| Duo, closed | 8 at the hinge, 59 outside | 8, about 51                              |
+| Duo, open   | 55                         | 38: it's 653 wide, away from the corners |
+
+- So they're the screen's less the 8 the sheet stands off, and never under 8. The top ones are 38 on all of them.
+- The gap to the bezel on a 17 Pro Max: Apple's sheet 6.8 to 8.2 px round the corner. Ours, in a home screen app, 8.7 to 9.4, measured to the glass itself, which starts 0.83 px inside its element. At 38 it would run from 1.2 to 7.7.
+- No browser tells a page how round the screen is, and the user agent only says "iPhone". `screen-corners.ts` goes by the screen's size, with the radii from Xcode's device profiles (`tests/native/corners.py` compares them).
+- `navigator.standalone` says whether the page reaches the bottom of the screen. The safe area doesn't: it's 0 in a home screen app without `viewport-fit=cover`, though the page still reaches the bottom.
+- When a Duo is folded, `resize` can come 150–500 ms before what's fixed is laid out for the new width (`onLateLayout` in `viewport.ts`), and unfolded, `screen` still gives the closed size.
+- Left at 38: Android (its apps can ask, its web pages can't), and phones newer than the table. An iPhone with Display Zoom on gives another size, so it keeps 38 or gets the radius of the phone that has that size (not checked). A size that two phones share gets a radius in between, under 1 px off.
 
 ## Known differences
 

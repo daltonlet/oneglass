@@ -45,6 +45,65 @@ export const keyboardUp = () => {
   return !!vv && Math.abs(vv.scale - 1) < 0.01 && document.documentElement.clientHeight - vv.height > TOOLBARS;
 };
 
+// A wait for fixed elements that's this long (ms) ends whatever they've done.
+const LATE_LAYOUT_MS = 2000;
+const waiting = new Set<() => void>();
+let laidOutFor = 0,
+  gauge: HTMLElement | undefined,
+  gauged: ResizeObserver | undefined,
+  gaveUp = 0;
+function stopGauging() {
+  gauged?.disconnect();
+  gauge?.remove();
+  gauge = gauged = undefined;
+  clearTimeout(gaveUp);
+}
+function screenResized() {
+  const { clientWidth } = document.documentElement;
+  // (Toolbars and keyboards change only the height.)
+  if (clientWidth === laidOutFor) return;
+  laidOutFor = clientWidth;
+  if (!gauge) {
+    gauge = document.createElement('div');
+    gauge.setAttribute('aria-hidden', 'true');
+    gauge.setAttribute('data-glass-exclude', '');
+    gauge.style.cssText =
+      'position:fixed;left:0;top:0;width:100%;height:0;margin:0;padding:0;border:0;visibility:hidden;pointer-events:none;';
+    document.body.append(gauge);
+  }
+  const there = () => gauge?.offsetWidth === document.documentElement.clientWidth;
+  if (there()) return stopGauging();
+  const placed = () => {
+    stopGauging();
+    for (const tell of waiting) tell();
+  };
+  clearTimeout(gaveUp);
+  gaveUp = window.setTimeout(placed, LATE_LAYOUT_MS);
+  gauged ??= new ResizeObserver(() => there() && placed());
+  gauged.observe(gauge);
+}
+/**
+ * Calls `placed` when the browser moves fixed elements for a new screen width some time after `resize`.
+ * As an iPhone Duo folds, iOS (27.2) often does: 150 to 250 ms after, with the rest of the page laid
+ * out by then. What was measured at `resize` is then where they were. Nothing says when they move, and
+ * one that keeps its size, like a centered bar, can't be watched for it. So a box as wide as the screen
+ * is, until it has the new width. Where they're in place by `resize`, as when a phone is turned, nothing
+ * is called and the box is gone at once.
+ */
+export function onLateLayout(placed: () => void, signal: AbortSignal) {
+  if (!waiting.size) {
+    laidOutFor = document.documentElement.clientWidth;
+    window.addEventListener('resize', screenResized);
+  }
+  waiting.add(placed);
+  signal.addEventListener('abort', () => {
+    waiting.delete(placed);
+    if (waiting.size) return;
+    window.removeEventListener('resize', screenResized);
+    stopGauging();
+  });
+}
+
 /** What to do once a sheet has been put back in its place: what opened from it goes along. */
 export const followers = new Set<() => void>();
 

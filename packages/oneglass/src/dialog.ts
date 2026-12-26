@@ -1,4 +1,5 @@
 import { animator, reducedMotion, rubberBand, Spring, springTransform, type SpringSpec } from './motion';
+import { concentric } from './screen-corners';
 import { fixedLag, followers, KEYBOARD_SCROLL_MS, keyboardUp, typingIn, visibleArea } from './viewport';
 
 /** Options for `bindDialog`. */
@@ -225,7 +226,10 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
     cancelAnimationFrame(settling);
     settling = requestAnimationFrame(keep);
   };
+  // The phone was turned or folded. (`resize` can come before the holder has its new width: see `onLateLayout`.)
+  const refit = new ResizeObserver(() => opened && fit());
   if (sheet) {
+    refit.observe(holder);
     addEventListener('scroll', scrolled, on);
     // (iOS scrolls the page, Chrome only the visual viewport.)
     window.visualViewport?.addEventListener('scroll', scrolled, on);
@@ -234,8 +238,19 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
     panel.addEventListener('focusout', () => (askedAt = performance.now()), on);
   }
 
+  /** What a sheet stands off the bottom of the screen by. */
+  const below = () => parseFloat(getComputedStyle(panel).bottom) || 0;
   /** How far down a sheet has to go to be gone. */
-  const travel = () => panel.offsetHeight + (parseFloat(getComputedStyle(panel).bottom) || 0) + 12;
+  const travel = () => panel.offsetHeight + below() + 12;
+  /** Run a sheet's bottom corners alongside the screen's, where it lies in them (`controls.css` takes it from here). */
+  const fit = () => {
+    const { offsetLeft: left, offsetWidth: width } = panel;
+    concentric(left, holder.clientWidth - left - width, below()).forEach((radius, i) => {
+      const name = i ? '--lg-fit-right' : '--lg-fit-left',
+        value = radius === undefined ? '' : `${radius}px`;
+      if (panel.style.getPropertyValue(name) !== value) panel.style.setProperty(name, value);
+    });
+  };
 
   /** Where an interrupted animation has the panel now, then stop it. */
   function interrupt() {
@@ -333,6 +348,7 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
       holder.inert = sheet;
       dialog.showModal();
       holder.inert = false;
+      if (sheet) fit();
       // The browser would focus the first control. That's right from the keyboard, and for an alert
       // that asks for something. After a tap it rings a button nobody chose (iOS Safari), and in a
       // sheet it lights up a slider or calls up the keyboard: there the panel takes focus instead.
@@ -505,6 +521,7 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
     },
     dispose() {
       events.abort();
+      refit.disconnect();
       glide.dispose();
       opened = false;
       gone();

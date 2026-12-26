@@ -121,7 +121,7 @@ All lenses in a provider (or engine) share one engine, which starts with the fir
 
 ### Shape
 
-The glass takes its shape from the element's CSS `border-radius`: a `999px` pill gets pill-shaped glass and `50%` a circle, with nothing more to set. When corners differ, the glass follows the largest. Set `radius` in the material only to give the glass a different shape from the box.
+The glass takes its shape from the element's CSS `border-radius`: a `999px` pill gets pill-shaped glass and `50%` a circle, with nothing more to set. Corners can differ, and the glass follows each one. Set `radius` in the material only to give the glass a different shape from the box.
 
 Apple's glasses (`regular`, `clear`, `field`) size themselves to the glass, as iOS does: the rim and its bend grow with the shorter side, up to a 20 px rim, and `regular` turns from a button's glass, with the backdrop faintly legible through it, into a panel's heavier frost between 64 and 136 px. Anything you set yourself stays as you set it. OneGlass's other presets are tuned for controls 40–70 CSS pixels tall; for bigger glass, scale `bevel` and `refraction` up with it: a 200 px lens looks right with a bevel around 30 and refraction around −25.
 
@@ -350,6 +350,7 @@ Restyle them with custom properties:
 | `--lg-menu-width` | `250px` |
 | `--lg-dialog-width`, `--lg-sheet-width`, `--lg-action-sheet-width`, `--lg-popover-width` | `320px`, `640px`, `240px`, `320px`; each at most |
 | `--lg-panel-radius`, `--lg-sheet-radius` | `34px`, `38px` |
+| `--lg-sheet-bottom-radius` | follows the corners of an iPhone's screen where the sheet lies in them, else `--lg-sheet-radius` |
 | `--lg-scrim` | `rgb(0 0 0 / 0.2)` / `rgb(0 0 0 / 0.48)` (the page behind a dialog or sheet) |
 
 Without React, `bindSwitch`, `bindSlider`, `bindSegmented`, `bindStepper`, `bindInput`, `bindPress`, `bindToolbar`, `bindPageControl` and `bindMenu` attach the same behavior to your own markup (`playground/controls.html` builds every control this way). `bindSwitch` takes a `field` option (a checkbox, or a getter for one) for forms; `bindMenu` returns `set(open)`, an `open` getter and the `side` it opened on, and skips items that are `disabled`, `aria-disabled="true"` or `hidden`. A panel can hold a search field over its items: set `hidden` on the ones that don't match, and the panel keeps itself above a phone's keyboard (`playground/search.html`).
@@ -405,6 +406,7 @@ import { GlassActionSheet, GlassButton, GlassDialog, GlassPopover, GlassSelect, 
 - **They stay out of your way.** Dialogs and sheets are native `<dialog>`s and the rest use the `popover` attribute, so there's no portal, no z-index and no focus trap to set up. The page behind a dialog is inert, and focus comes back to the trigger.
 - **The press that closes one does nothing else,** as in iOS: a tap outside a menu, select, popover or action sheet doesn't also press the button under it. A swipe still scrolls. Pass `absorb={false}` to a menu, select or popover to let the press through.
 - **An alert has to be answered** unless you pass `dismissible`; Escape presses its `cancel` action. A sheet closes with a drag down, a press outside or Escape, and its content scrolls first.
+- **A sheet fits the phone.** In an app on an iPhone's home screen, or a native app's full-screen web view, a sheet's bottom corners run alongside the screen's, as iOS's own do. Browsers don't say how round a screen is, so OneGlass goes by its size, from a table of every iPhone since the 6s. Android phones and unknown ones keep `--lg-sheet-radius`; set `--lg-sheet-bottom-radius` if you know better.
 - **They move on the compositor,** as Web Animations of `transform` and `opacity`, and can be interrupted anywhere. With reduced motion they fade.
 
 Without React, `bindDialog(dialog, { presentation: 'alert' | 'sheet' })`, `bindPopover(button, surface, { cover })` (`cover` opens it over the button, as an action sheet does) and `bindSelect(button, panel, options)` bind your own markup; `playground/panels.html` builds each one.

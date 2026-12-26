@@ -10,8 +10,10 @@ toolbars (a backdrop, or something fixed crossing the bottom edge). Then the rul
 Escape, a press outside, the page behind stays put, a sheet follows a drag and leaves on a flick or
 past halfway but not when a slider in it is dragged, the action sheet opens over its button, and the select keeps its form field, its
 checkmark and its keys in step. The press that closes a popover, menu, select or action sheet does nothing to what it
-lands on (`absorb`), while a script's click, the keyboard and a swipe still get through. `--react` runs the showcase's
-own panels.
+lands on (`absorb`), while a script's click, the keyboard and a swipe still get through. At the bottom of a phone's
+screen a sheet's lower corners run alongside the screen's, in its CSS and in its glass, and only there (`corners`). When what's fixed moves
+some time after the screen has changed width, as when an iPhone Duo folds, its glass and menus go along (`fold`).
+`--react` runs the showcase's own panels.
 """
 import argparse
 from playwright.sync_api import sync_playwright
@@ -20,7 +22,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--react')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
-parser.add_argument('--only', nargs='+', help='opening edges alert sheet anchored select bars absorb inside touch')
+parser.add_argument('--only', nargs='+', help='opening edges alert sheet anchored select bars absorb inside touch corners fold')
 parser.add_argument('--verbose', action='store_true')
 args = parser.parse_args()
 
@@ -265,6 +267,147 @@ def inside(browser, name):
         closed(page, panel)
     page.close()
     print(f'  {name}: glass inside a panel sits on its glass')
+
+
+# The radii of the sheet, its glass and its content, clockwise from the top left. And how far in from each
+# corner of the panel the glass begins, along the diagonal, read from its canvas.
+CORNERS = """() => {
+  const panel = document.querySelector('#sheet .lg-dialog-panel'), glass = panel.querySelector('[data-lens]');
+  const radii = el => { const s = getComputedStyle(el);
+    return ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft'].map(c => parseFloat(s[`border${c}Radius`])); };
+  const canvas = glass.querySelector('canvas'), c = canvas.getBoundingClientRect(), p = panel.getBoundingClientRect();
+  const copy = document.createElement('canvas'), k = canvas.width / c.width;
+  copy.width = canvas.width; copy.height = canvas.height;
+  const context = copy.getContext('2d', {willReadFrequently: true});
+  context.drawImage(canvas, 0, 0);
+  const alpha = (x, y) => context.getImageData(Math.round((x - c.x) * k), Math.round((y - c.y) * k), 1, 1).data[3];
+  const starts = [[p.x, p.y, 1, 1], [p.right, p.y, -1, 1], [p.right, p.bottom, -1, -1], [p.x, p.bottom, 1, -1]]
+    .map(([x, y, dx, dy]) => { for (let i = 0.5; i < 60; i += 0.25) if (alpha(x + dx * i, y + dy * i) > 127) return i; });
+  return {panel: radii(panel), glass: radii(glass), content: radii(panel.querySelector('.lg-sheet-content')).slice(2), starts};
+}"""
+
+
+def corners(browser, name):
+    # width, height of the screen and the viewport, `navigator.standalone` (None: not iOS), a style, the lower corners
+    cases = {'home screen app': (440, 956, 956, True, '', (54, 54)),
+             'home screen app below the status bar': (440, 956, 894, True, '', (54, 54)),
+             'full-screen web view': (440, 956, 956, False, '', (54, 54)),
+             'Safari': (440, 956, 796, False, '', (38, 38)),
+             'not a phone': (440, 956, 956, None, '', (38, 38)),
+             'a phone nobody has heard of': (444, 961, 961, True, '', (38, 38)),
+             'mini': (375, 812, 812, True, '', (33.5, 33.5)),
+             'square screen': (375, 667, 667, True, '', (20, 20)),
+             'Duo': (466, 678, 678, True, '', (51, 8)),
+             'a radius of its own': (440, 956, 956, True, '--lg-sheet-bottom-radius: 12px', (12, 12)),
+             'further in': (440, 956, 956, True, '--lg-sheet-width: 400px', (42, 42))}
+
+    def check(page, where, right, left):
+        now, want = page.evaluate(CORNERS), [38, 38, right, left]
+        for part in ('panel', 'glass'):
+            assert now[part] == want, f'{name} {where}: the {part}\'s corners are {now[part]}, not {want}'
+        assert now['content'] == want[2:], f'{name} {where}: the content\'s are {now["content"]}, not {want[2:]}'
+        # The smooth corner cuts the diagonal where a round one does. The glass gives up 0.83 px to its outline.
+        for start, radius in zip(now['starts'], want):
+            near(start, radius * (1 - 0.5 ** 0.5) + 0.6, 1, f'{name} {where}: the glass of a corner of {radius} begins at')
+
+    # Four at a time, side by side: it's mostly loading and waiting for the spring.
+    for first in range(0, len(cases), 4):
+        pages = {}
+        for what, (width, height, tall, alone, style, _) in list(cases.items())[first:first + 4]:
+            context = browser.new_context(viewport={'width': width, 'height': tall}, screen={'width': width, 'height': height},
+                                          device_scale_factor=2)
+            if alone is not None:
+                context.add_init_script("Object.defineProperty(Navigator.prototype, 'standalone', {configurable: true, "
+                                        f"get: () => {'true' if alone else 'false'}}})")
+            pages[what] = page = context.new_page()
+            page.goto(args.url.rstrip('/') + '/playground/panels.html?photo&scheme=light', wait_until='commit')
+        for what, page in pages.items():
+            page.wait_for_function("window.__panels && document.querySelector('#ask').dataset.glass === 'live'", timeout=15000)
+            page.evaluate("s => { document.documentElement.style.cssText += s; __panels.sheet.set(true); }", cases[what][4])
+        page.wait_for_timeout(1100)
+        for what, page in pages.items():
+            check(page, what, *cases[what][5])
+            if what == 'Duo':
+                # Unfolded with the sheet up, and folded again. (Its `screen` stays what it was.)
+                page.evaluate("Object.defineProperty(Screen.prototype, 'width', {get: () => 466}); "
+                              "Object.defineProperty(Screen.prototype, 'height', {get: () => 678})")
+                for where, size, lower in (('unfolded', (951, 669), (38, 38)), ('folded again', (466, 678), (51, 8))):
+                    page.set_viewport_size({'width': size[0], 'height': size[1]})
+                    page.wait_for_timeout(700)
+                    check(page, f'Duo, {where}', *lower)
+            page.context.close()
+    print(f'  {name}: the corners of a sheet run alongside the screen\'s ok')
+
+
+# A screen that changes width as an iPhone Duo's does when it folds: the page is told and laid out at once, but what's
+# fixed keeps its old width a while longer. (A stylesheet marked like this one goes unseen by the glass.)
+HOLD = """([width, css]) => {
+  const style = document.createElement('style');
+  style.id = 'hold';
+  style.setAttribute('data-glass-exclude', '');
+  style.textContent = `body > [style*="fixed"][style*="100%"] { width: ${width}px !important } ` + css;
+  document.head.append(style);
+}"""
+# How much of the toolbar's middle its glass covers, and the colors there.
+COVER = """() => {
+  const canvas = document.querySelector('#toolbar canvas'), copy = document.createElement('canvas');
+  copy.width = canvas.width; copy.height = canvas.height;
+  const context = copy.getContext('2d', {willReadFrequently: true});
+  context.drawImage(canvas, 0, 0);
+  const row = [...context.getImageData(0, copy.height >> 1, copy.width, 1).data];
+  return {share: row.filter((v, i) => i % 4 === 3 && v > 200).length / copy.width, row};
+}"""
+LEFT = "() => [...document.body.children].filter(e => e.style.position === 'fixed' && e.style.width === '100%').length"
+
+
+def fold(browser, name):
+    wide, narrow = {'width': 951, 'height': 669}, {'width': 466, 'height': 678}
+
+    def late(page, before, after, css):
+        """Go from one size to the other, with what's fixed following 250 ms later."""
+        page.evaluate(HOLD, [before['width'], css])
+        page.set_viewport_size(after)
+        page.wait_for_timeout(250)
+        page.evaluate("document.getElementById('hold').remove()")
+        page.wait_for_timeout(500)
+
+    page = browser.new_page(viewport=wide, device_scale_factor=2)
+    page.goto(args.url.rstrip('/') + '/playground/panels.html?photo&scheme=light')
+    page.wait_for_function("window.__panels && document.querySelector('#toolbar').dataset.glass === 'live'", timeout=15000)
+    page.wait_for_timeout(500)
+    full = page.evaluate(COVER)['share']
+    assert full > 0.97, f'{name}: the toolbar\'s glass covers {full:.0%} of it before anything folds'
+    for what, before, after in (('folded', wide, narrow), ('unfolded', narrow, wide)):
+        late(page, before, after, f'.bar {{ width: {before["width"] - 28}px !important; right: auto !important }}')
+        now = page.evaluate(COVER)
+        assert now['share'] > 0.97, f'{name} {what}: the toolbar\'s glass covers {now["share"]:.0%} of it'
+        page.evaluate('__bar.invalidate()')
+        page.wait_for_timeout(300)
+        again = page.evaluate(COVER)['row']
+        apart = sum(abs(a - b) for a, b in zip(now['row'], again)) / len(again)
+        assert len(again) == len(now['row']) and apart < 1, f'{name} {what}: the glass shows another part of the page ({apart:.1f} levels off)'
+        assert page.evaluate(LEFT) == 0, f'{name} {what}: something was left on the page'
+    # Elsewhere what's fixed is in place by `resize`: nothing to wait for, and nothing done twice.
+    page.set_viewport_size(narrow)
+    page.wait_for_timeout(300)
+    counts = page.evaluate('__engine.stats().invalidations')
+    assert counts.get('late-layout', 0) == 2 and page.evaluate(LEFT) == 0, f'{name}: an ordinary resize was waited on ({counts})'
+    page.close()
+
+    # A menu open from a bar goes along with it. (Unfolding: on the way in, the edge of the screen puts it right anyway.)
+    page = browser.new_page(viewport=narrow, device_scale_factor=2)
+    page.goto(args.url.rstrip('/') + '/playground/bars.html')
+    page.wait_for_function("window.__menu && document.querySelector('#more [data-lens]').dataset.glass === 'live'", timeout=15000)
+    page.evaluate('__menu.set(true)')
+    page.wait_for_timeout(700)
+    late(page, narrow, wide, f'header {{ width: {narrow["width"]}px !important; box-sizing: border-box !important }}')
+    box = page.evaluate(BOX, '#more-panel')
+    page.evaluate("dispatchEvent(new Event('resize'))")
+    page.wait_for_timeout(100)
+    again = page.evaluate(BOX, '#more-panel')
+    assert box == again and box['x'] > narrow['width'], f'{name}: the menu stayed where its bar was ({box}, then {again})'
+    page.close()
+    print(f'  {name}: glass and menus of a bar that moves after a fold go with it ok')
 
 
 def anchored(page, name):
@@ -634,6 +777,10 @@ with sync_playwright() as playwright:
         page.close()
         if not args.only or 'inside' in args.only:
             inside(browser, name)
+        if not args.only or 'corners' in args.only:
+            corners(browser, name)
+        if not args.only or 'fold' in args.only:
+            fold(browser, name)
         # Only Chromium takes touches from a test.
         if name == 'chromium' and (not args.only or 'touch' in args.only):
             touch(browser, name)
