@@ -844,7 +844,10 @@ export function createGlassEngine({
     }
     return mover;
   }
-  /** Room for a batch of lenses, in steps, so a lens that grows (a menu opening) seldom resizes it. */
+  /**
+   * Room for a batch of lenses, in steps, so a lens that grows (a menu opening) seldom resizes it. It
+   * shrinks at once when it's far too large: copying a lens out of it costs Safari by the whole canvas.
+   */
   function sizeMover(canvas: HTMLCanvasElement, width: number, height: number) {
     const wasteful = canvas.width * canvas.height > 8 * width * height;
     if (canvas.width >= width && canvas.height >= height && !wasteful) return;
@@ -1968,6 +1971,7 @@ export function createGlassEngine({
           paintedY = NaN,
           // Where the lens was when its glass was last presented.
           presentedLens: Rect | undefined,
+          drawnAt = -Infinity,
           // When the lens last moved (relative to the scene), for `inMotion`.
           movedAt = -Infinity,
           // When the lens last went across the page, and when up or down it.
@@ -2006,8 +2010,9 @@ export function createGlassEngine({
           depth = 0;
         // The panel's glass, when the renderer lays it under this one.
         let laidOn: PanelGlass | undefined,
-          // Where the content on that glass was when read, by the element around the lens.
-          contentAt: Rect | undefined,
+          // Where the content on that glass was when read, by the element around the lens, and that
+          // element's size in the layout.
+          contentAt: (Rect & { layout: string }) | undefined,
           contentPaints = false,
           // For a menu over a panel: the panel's content around the glass in it (see `strata`), and that
           // glass, laid between.
@@ -2015,7 +2020,24 @@ export function createGlassEngine({
           fields: NonNullable<DisplayList['glass']> = [],
           // Laying it failed: this lens reads and paints all that's under it instead.
           alone = false,
-          drawings = 0;
+          drawings = 0,
+          // A re-read put off (`later`).
+          pending: ReturnType<typeof setTimeout> | undefined;
+        /**
+         * Read what's under this glass again, but not yet. A menu reads all of the panel it's over at once.
+         * Beside it, the button that opened it springs back for half a second, and doing that on each of
+         * those frames painted the whole sheet 55 times as a list opened: 124 MB of uploads. So changes
+         * that stay inside other glass wait until the menu has opened, and then come four times a second.
+         */
+        const later = () => {
+          pending ??= setTimeout(() => {
+            pending = undefined;
+            if (!alive) return;
+            if (performance.now() - movedAt < 300) return later();
+            aroundDirty = true;
+            wake();
+          }, 250);
+        };
         /**
          * Something in there changed: content, or (`glassAt`, its place on the screen) other glass,
          * which drew again. That counts only where this lens shows it. Two fields in a sheet otherwise
@@ -2038,12 +2060,31 @@ export function createGlassEngine({
           for (const button of covered) if (button.contains(changed)) return;
           // Glass laid under this one is laid as it is: only the rest is read again.
           const laid = at && laidOn && (changed === laidOn.host || (!around && fields.some((field) => field.host === changed)));
+          if (!laid && !around && (at || within)) return later();
           if (!laid) aroundDirty = true;
           wake();
+        };
+        /** The nearest element around `el` that has a box: a popover's trigger is in a `display: contents`. */
+        const boxAround = (el: Element) => {
+          let box = el.parentElement!;
+          while (!box.getClientRects().length && box.parentElement) box = box.parentElement;
+          return box;
         };
         const placeOf = (el: Element, world: { x: number; y: number }): Rect => {
           const r = el.getBoundingClientRect();
           return { x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height };
+        };
+        /**
+         * Where the popover this glass is in will be once it has grown open: its box without its own
+         * transform. All of what it will lie on is painted at once then, and no more than that.
+         */
+        const openBox = (world: { x: number; y: number }): Rect | undefined => {
+          if (!(over instanceof HTMLElement) || !over.hasAttribute('popover')) return undefined;
+          const { offsetWidth: width, offsetHeight: height } = over,
+            now = placeOf(over, world),
+            [ox, oy] = getComputedStyle(over).transformOrigin.split(' ').map(parseFloat);
+          const box = { x: now.x - ox * (1 - now.width / width), y: now.y - oy * (1 - now.height / height), width, height };
+          return Number.isFinite(box.x + box.y) ? box : undefined;
         };
         /** The panel's own glass under this one, once drawn; only the page's renderer can lay it. */
         const panelUnder = () => {
@@ -2090,8 +2131,9 @@ export function createGlassEngine({
             /* The glass is drawn; the tone waits for the next measurement. */
           }
         };
+        const sizeOf = (el: Element) => `${(el as HTMLElement).offsetWidth}/${(el as HTMLElement).offsetHeight}`;
         // Where the layout has the host, whatever its own transform.
-        const layoutOf = () => `${host.offsetLeft}/${host.offsetTop}/${host.offsetWidth}/${host.offsetHeight}`;
+        const layoutOf = () => `${host.offsetLeft}/${host.offsetTop}/${sizeOf(host)}`;
         let layout = '';
         /**
          * A page lens's place in scene space, measured once per content version (but for versions
@@ -2290,6 +2332,18 @@ export function createGlassEngine({
           }
           const inMotion = stamp - movedAt < 300;
           if (inMotion) motionUntil = Math.max(motionUntil, movedAt + 300);
+          // Glass in a list that is growing open (a search field) grows with it, its last picture too, and
+          // is drawn again only now and then. On every frame, it was half of what the opening dropped:
+          // Safari pays for each lens copied out of the shared canvas.
+          if (
+            presentedLens &&
+            stamp - sizedAt < 100 &&
+            stamp - drawnAt < 100 &&
+            lens.width < 1.3 * presentedLens.width &&
+            over?.hasAttribute('popover') &&
+            (around ??= beneath(host))
+          )
+            return void wake();
           // The frame's size: exact, but in steps while a panel's changes on every frame (a menu
           // growing), so its canvas and the one it's drawn on are seldom reallocated. A thumb's stays
           // exact: its hairline would soften.
@@ -2322,10 +2376,28 @@ export function createGlassEngine({
           if (on && base) {
             // The content on that glass moves with the element around the lens, seldom under it; under a
             // menu, with the panel.
-            const at = placeOf(around ? around.holder.parentElement! : on.host, world);
-            const still = contentAt && Math.abs(at.width - contentAt.width) + Math.abs(at.height - contentAt.height) < 0.5;
-            const shift = (rect: Rect, by: number) =>
-              ({ ...rect, x: rect.x + by * (at.x - contentAt!.x), y: rect.y + by * (at.y - contentAt!.y) });
+            const carrier = around ? boxAround(around.holder) : on.host,
+              at = { ...placeOf(carrier, world), layout: sizeOf(carrier) };
+            // While a panel grows open (`transform`), what's in it grows along, so the last picture does
+            // too. (Read again on each frame, a search field in a list cost 1.2 MB a frame.) It's read
+            // again before it gets soft, and once the panel is at rest.
+            const was = contentAt,
+              grown = !!was && Math.abs(at.width - was.width) + Math.abs(at.height - was.height) >= 0.5,
+              soft = !!was && Math.max(at.width / was.width, at.height / was.height) >= 2;
+            const still = was?.layout === at.layout && (!grown || (inMotion && !soft));
+            if (still && grown) wake();
+            /** A place in the picture, where that is now (1), or the other way around (-1). */
+            const shift = (rect: Rect, by: 1 | -1): Rect => {
+              const [from, to] = by > 0 ? [contentAt!, at] : [at, contentAt!],
+                x = from.width ? to.width / from.width : 1,
+                y = from.height ? to.height / from.height : 1;
+              return {
+                x: to.x + (rect.x - from.x) * x,
+                y: to.y + (rect.y - from.y) * y,
+                width: rect.width * x,
+                height: rect.height * y,
+              };
+            };
             // (`dirtyPixels`: a video in there has a new frame. A full invalidation: a font, a theme.)
             const stale = aroundDirty || dirtyPixels || !still || fullAt > readVersion;
             if (stale || scale < nextScale || !area || !contains(area, shift(need, -1))) {
@@ -2341,8 +2413,8 @@ export function createGlassEngine({
                 contentPaints = paints(list);
                 if (contentPaints) paintSheet(area, list, small);
               } else {
-                // All of the panel at once: a menu grows over it as it opens.
-                area = unite(expand(need, 16), expand(at, padding + 16));
+                // All that the menu will lie on, at once.
+                area = unite(expand(need, 16), expand(openBox(world) ?? at, padding + 16));
                 list = readScene(root, area, sources, {
                   only: overlay(on.host),
                   over,
@@ -2356,7 +2428,7 @@ export function createGlassEngine({
                   const layer = parts[i] ?? { canvas: document.createElement('canvas'), key: `part${i}/${id}`, paints: false, revision: 0 };
                   layer.paints = paints(part);
                   if (layer.paints) {
-                    paintInto(layer.canvas, area!, part, false);
+                    paintInto(layer.canvas, area!, part, true);
                     layer.revision++;
                   }
                   return layer;
@@ -2447,7 +2519,10 @@ export function createGlassEngine({
               const beside = steady ? 16 : roamed && !inMotion ? 80 : wanders ? 32 : 16;
               const mx = inMotion && !steady && stamp - acrossAt < 300 ? 160 : beside,
                 my = inMotion && !steady && stamp - downAt < 300 ? 160 : beside;
-              area = { x: need.x - mx, y: need.y - my, width: need.width + 2 * mx, height: need.height + 2 * my };
+              const box = inMotion && !steady ? openBox(world) : undefined;
+              area = box
+                ? unite(expand(need, 16), expand(box, padding + 16))
+                : { x: need.x - mx, y: need.y - my, width: need.width + 2 * mx, height: need.height + 2 * my };
             }
             scale = nextScale;
             dirtyPixels = true;
@@ -2519,14 +2594,15 @@ export function createGlassEngine({
           paintInto(sheet, area, list, small);
           texture++;
         }
-        function paintInto(sheet: HTMLCanvasElement, area: Rect, list: DisplayList, small: boolean) {
+        function paintInto(sheet: HTMLCanvasElement, area: Rect, list: DisplayList, inMemory: boolean) {
           // Text is measured lazily while painting.
           const measured = list.measurements,
             painting = performance.now();
-          // The first call decides where the canvas lives. In memory, WebKit hands a small one to
-          // WebGL without waiting for the GPU: 0.2 ms instead of 1 ms on every frame of a dragged
-          // thumb. Large ones paint better on the GPU, and go to the worker anyway.
-          if (small) sheet.getContext('2d', { willReadFrequently: true });
+          // The first call decides where the canvas lives. In memory, WebKit hands one to WebGL without
+          // waiting for the GPU: 0.2 ms instead of 1 ms on every frame of a dragged thumb, and 1 ms
+          // instead of 4 for each layer under a menu. Large ones paint better on the GPU, and those of
+          // a lens's own go to the worker anyway.
+          if (inMemory) sheet.getContext('2d', { willReadFrequently: true });
           raster(sheet, area, scale, list);
           counters.flowingRasterMs += performance.now() - painting;
           counters.uploads++;
@@ -2676,6 +2752,7 @@ export function createGlassEngine({
                 settleWhenLive(host);
                 last = key;
                 presentedLens = lens;
+                drawnAt = performance.now();
                 if (mine && !now) mine.drawn = picture;
                 // Glass inside this glass shows it.
                 if (insiders.size) for (const tell of insiders) tell(host, { glassAt: bounds });
@@ -2708,6 +2785,7 @@ export function createGlassEngine({
             alive = false;
             look.dispose();
             tone.dispose();
+            clearTimeout(pending);
             insiders.delete(insider);
             frames.delete(flow);
             lenses.delete(host);

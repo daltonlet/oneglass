@@ -1,7 +1,8 @@
 /**
  * Selects with a search field over their options: near the top of the page, halfway down and low in a
  * sheet (short lists, which open below their buttons), and at the page's end. On a phone the field brings up the
- * keyboard, and the panel has to fit what's left of the screen. `?worker=off`, `?debug`.
+ * keyboard, and the panel has to fit what's left of the screen. The sheet has a field of its own too, low enough
+ * for the keyboard to cover it. `?worker=off`, `?debug`.
  * tests/keyboard_browser.py runs on this page.
  */
 import { bindDialog, bindSelect, createGlassEngine, type PresetName } from 'oneglass';
@@ -28,7 +29,8 @@ const words = '<p>Copy that the panels lie over, so there is something to see th
 document.getElementById('page')!.innerHTML =
   `<div class="place">${select('top')}<button class="lg-button" id="open" data-lens="field">Sheet</button></div>${words.repeat(5)}` +
   `<div class="place">${select('middle', TREES.slice(0, 6))}</div>${words.repeat(14)}<div class="place">${select('end')}</div>${words}`;
-document.getElementById('form')!.innerHTML = select('inner', TREES.slice(0, 6));
+document.getElementById('form')!.innerHTML =
+  `${select('inner', TREES.slice(0, 6))}<input class="search" id="own" type="text" placeholder="Notes" aria-label="Notes" />`;
 
 const engine = createGlassEngine({ worker: params.get('worker') !== 'off', debug: params.has('debug') }),
   scene = engine.createScene({ root: document });
