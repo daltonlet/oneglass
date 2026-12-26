@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.4
+
+Menus, selects and popovers open with their real glass from the first frame, also on a busy phone. No API changes.
 
 ### Fixed
 
