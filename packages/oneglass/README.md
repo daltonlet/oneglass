@@ -298,6 +298,7 @@ import { GlassButton, GlassMenu, GlassSegmentedControl, GlassSlider, GlassSwitch
 <GlassSegmentedControl label="View" items={['Day', 'Week', 'Month']} value={view} onChange={setView} />
 <GlassButton icon={<ShareIcon />}>Share</GlassButton>
 <GlassButton variant="filled" loading={saving} onClick={save}>Save</GlassButton>
+<GlassButton as={Link} href="/settings">Settings</GlassButton>
 <GlassMenu
   label="Sort"
   items={[
@@ -306,6 +307,8 @@ import { GlassButton, GlassMenu, GlassSegmentedControl, GlassSlider, GlassSwitch
   ]}
 />
 ```
+
+A `GlassButton` with an `href` is a link that looks and presses the same. For navigation without a page load, pass your router's link as `as`, as above.
 
 Also `GlassToolbar` (buttons sharing one capsule), `GlassPageControl` (the dots under a set of pages), `GlassStepper` (− and + that repeat while held), `GlassInput` and `GlassSearchField` (an icon, a clear button, a shortcut hint; Escape clears a search), `GlassCheckbox`, `GlassRadioGroup`, `GlassProgress` and `GlassSpinner`.
 
@@ -353,7 +356,7 @@ Without React, `bindSwitch`, `bindSlider`, `bindSegmented`, `bindStepper`, `bind
 
 The menu is built from three primitives, exported for your own selects, listboxes and popovers:
 
-- `anchorPopover(anchor, surface, options)` puts a surface in the top layer beside an anchor. It chooses the side at open and keeps it, places the surface in page coordinates so it scrolls with the page on the compositor (fixed for an anchor in a fixed bar, followed in element scrollers), grows and shrinks it with spring-eased Web Animations, and dismisses on Escape, a press outside, or a tap outside on touch (a swipe still scrolls).
+- `anchorPopover(anchor, surface, options)` puts a surface in the top layer beside an anchor. It chooses the side at open and keeps it, places the surface in page coordinates so it scrolls with the page on the compositor (fixed for an anchor in a fixed bar, followed in element scrollers), grows and shrinks it with spring-eased Web Animations, and dismisses on Escape, a press outside, or a tap outside on touch (a swipe still scrolls). That press goes no further, unless `absorb` is `false`.
 - `listNavigation(list)` keeps one highlight (`data-active`) following the pointer and focus, with roving focus, arrows, Home, End and typeahead.
 - `pressDragSelect(trigger, options)` lets the user press, drag to an item and release to pick it, after a 0.16 s hold on touch.
 
@@ -400,6 +403,7 @@ import { GlassActionSheet, GlassButton, GlassDialog, GlassPopover, GlassSelect, 
 
 - **They show what they cover.** A panel's glass sees the page and the glass on it, buttons and bars included, and a slider or field inside a panel sits on the panel's own glass.
 - **They stay out of your way.** Dialogs and sheets are native `<dialog>`s and the rest use the `popover` attribute, so there's no portal, no z-index and no focus trap to set up. The page behind a dialog is inert, and focus comes back to the trigger.
+- **The press that closes one does nothing else,** as in iOS: a tap outside a menu, select, popover or action sheet doesn't also press the button under it. A swipe still scrolls. Pass `absorb={false}` to a menu, select or popover to let the press through.
 - **An alert has to be answered** unless you pass `dismissible`; Escape presses its `cancel` action. A sheet closes with a drag down, a press outside or Escape, and its content scrolls first.
 - **They move on the compositor,** as Web Animations of `transform` and `opacity`, and can be interrupted anywhere. With reduced motion they fade.
 
@@ -534,16 +538,16 @@ A scroll container for glass to follow ([guide](#scroll-containers)). Takes `as`
 | --- | --- |
 | `GlassSwitch` | `label` (accessible name), `checked` + `onChange` or `defaultChecked`, `name` and `value` (default `on`) for forms, `aria-describedby`, `id`, `className`, `disabled` |
 | `GlassSlider` | `label`, `value` + `onChange` or `defaultValue` (50), `min` (0), `max` (100), `step` (1), `name`, `aria-describedby`, `id`, `className` (sets the width; default 200 px), `disabled` |
-| `GlassMenu` | `label` (button content), `aria-label` (when `label` isn't text), `items: { label, description?, href?, onSelect?, checked?, destructive?, heading?, separator?, disabled?, icon? }[]`, `cover` (default `true`), `open` + `onOpenChange` or uncontrolled, `preset` (default `regular`), `material`, `side` (default `below`), `align` (default `auto`), `className` |
-| `GlassSelect` | `label`, `options: { value, label, description?, icon?, disabled? }[]`, `value` + `onChange` or `defaultValue`, `placeholder` (`Select`), `name`, `size` (default `lg`), `disabled`, and the menu's `side`, `align`, `preset` and `material` |
+| `GlassMenu` | `label` (button content), `aria-label` (when `label` isn't text), `items: { label, description?, href?, onSelect?, checked?, destructive?, heading?, separator?, disabled?, icon? }[]`, `cover` (default `true`), `open` + `onOpenChange` or uncontrolled, `preset` (default `regular`), `material`, `side` (default `below`), `align` (default `auto`), `absorb` (default `true`), `className` |
+| `GlassSelect` | `label`, `options: { value, label, description?, icon?, disabled? }[]`, `value` + `onChange` or `defaultValue`, `placeholder` (`Select`), `name`, `size` (default `lg`), `disabled`, and the menu's `side`, `align`, `absorb`, `preset` and `material` |
 | `GlassDialog` | `trigger`, `title`, `message`, `actions: { label, role?, onSelect?, disabled? }[]` (`role`: `cancel` or `destructive`; default a single OK), children (a field, say), `dismissible`, `width` (320), `open` + `onOpenChange`, `preset`, `material`, `className` |
 | `GlassSheet` | `trigger`, `title` or `aria-label`, `detent` (`fit`, `medium` or `large`; default `fit`), `dismissible` (default `true`), children, and `open`, `onOpenChange`, `preset`, `material`, `className` as above |
 | `GlassActionSheet` | `trigger`, `title`, `message`, `actions` as on `GlassDialog`, `side` (default `above`), `align` (default `center`), and the same `open` to `className` |
-| `GlassPopover` | `trigger`, `aria-label`, children, `side` (default `below`), `align` (default `center`), and the same `open` to `className` |
+| `GlassPopover` | `trigger`, `aria-label`, children, `side` (default `below`), `align` (default `center`), `absorb` (default `true`), and the same `open` to `className` |
 | `GlassToolbar` | `label`, `items: { label, icon?, onSelect?, active?, separator?, disabled? }[]`, `preset` (default `regular`), `material` |
 | `GlassPageControl` | `count`, `value` + `onChange` or `defaultValue` (0), `label` (`Page`), `preset` (default `field`), `material` |
 | `GlassSegmentedControl` | `label`, `items` (strings, or `{ value, label }`), `value` + `onChange` or `defaultValue`, `name`, `size` (`sm` 28, `md` 32, `lg` 40 px), `disabled`, `className`, `style` |
-| `GlassButton` | `variant` (`glass` or `filled`), `destructive`, `tint`, `size` (`sm` 28, `md` 32, `lg` 40 px; default `lg`), `icon` (alone: a round icon button, which needs `aria-label`), `loading`, `preset` (default `field`), `material`, and every `<button>` prop |
+| `GlassButton` | `variant` (`glass` or `filled`), `destructive`, `tint`, `size` (`sm` 28, `md` 32, `lg` 40 px; default `lg`), `icon` (alone: a round icon button, which needs `aria-label`), `loading`, `preset` (default `field`), `material`, `href` (a link), `as` (a router's link, or any component that passes on `ref`, `className`, `style` and `data-*`), and every prop of what it renders, a `<button>` by default |
 | `GlassStepper` | `label`, `value` + `onChange` or `defaultValue` (0), `min`, `max`, `step` (1), `name`, `disabled`, `decrementLabel`, `incrementLabel` |
 | `GlassInput`, `GlassSearchField` | `icon`, `trailing`, `clearable` (a search field's default), `shortcut` (a hint such as `⌘K`), `onClear`, `size`, `preset` (default `field`), and every `<input>` prop |
 | `GlassCheckbox` | `indeterminate`, `onChange(checked)`, children (its label), and every checkbox prop |

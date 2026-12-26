@@ -266,6 +266,7 @@ function Anchored({
   side,
   align,
   cover,
+  absorb,
   label,
   labelledBy,
   className,
@@ -274,7 +275,7 @@ function Anchored({
   children,
   ...props
 }: TriggerProps &
-  Pick<PopoverBindingOptions, 'side' | 'align' | 'cover'> & {
+  Pick<PopoverBindingOptions, 'side' | 'align' | 'cover' | 'absorb'> & {
     label?: string;
     labelledBy?: string;
     children: ReactNode;
@@ -286,9 +287,9 @@ function Anchored({
     props,
     (onOpenChange) => {
       const button = host.current?.firstElementChild as HTMLElement | null;
-      return button ? bindPopover(button, panel.current!, { side, align, cover, onOpenChange }) : undefined;
+      return button ? bindPopover(button, panel.current!, { side, align, cover, absorb, onOpenChange }) : undefined;
     },
-    [side, align, cover],
+    [side, align, cover, absorb],
   );
   return (
     <>
@@ -320,6 +321,12 @@ export interface GlassPopoverProps extends TriggerProps {
   side?: 'below' | 'above';
   /** Which edges of the trigger and panel line up. @default 'center' */
   align?: 'start' | 'end' | 'center' | 'auto';
+  /**
+   * Whether a press outside only closes it, as in iOS: the button or link under it isn't pressed.
+   * `false` lets it through.
+   * @default true
+   */
+  absorb?: boolean;
 }
 /**
  * A panel of anything beside the element that opens it. A press on something marked
@@ -452,6 +459,12 @@ interface AnchorProps extends PanelProps {
    * @default true
    */
   cover?: boolean;
+  /**
+   * Whether a press outside only closes it, as in iOS: the button or link under it isn't pressed.
+   * `false` lets it through.
+   * @default true
+   */
+  absorb?: boolean;
 }
 export interface GlassMenuProps extends AnchorProps {
   /** The button's content: text, an icon, or both. */
@@ -474,6 +487,7 @@ export function GlassMenu({
   side,
   align,
   cover,
+  absorb,
   className,
   ...props
 }: GlassMenuProps) {
@@ -482,11 +496,11 @@ export function GlassMenu({
     panel = useRef<HTMLDivElement>(null),
     latest = useRef(items);
   latest.current = items;
-  usePanel(props, (onOpenChange) => bindMenu(button.current!, panel.current!, { side, align, cover, onOpenChange }), [
-    side,
-    align,
-    cover,
-  ]);
+  usePanel(
+    props,
+    (onOpenChange) => bindMenu(button.current!, panel.current!, { side, align, cover, absorb, onOpenChange }),
+    [side, align, cover, absorb],
+  );
   const name = ariaLabel ?? (typeof label === 'string' ? label : undefined);
   // The glass lies behind its label, so it has to be asked; controls.css turns what lies over it.
   const scheme = preset === 'regular' ? 'backdrop' : undefined;
@@ -599,6 +613,7 @@ export function GlassSelect({
   side,
   align,
   cover,
+  absorb,
   className,
   ...props
 }: GlassSelectProps) {
@@ -619,6 +634,7 @@ export function GlassSelect({
         side,
         align,
         cover,
+        absorb,
         value: current,
         onOpenChange,
         onChange(next) {
@@ -627,7 +643,7 @@ export function GlassSelect({
           latest.current?.(next);
         },
       }),
-    [side, align, cover],
+    [side, align, cover, absorb],
   );
   useClientLayoutEffect(() => control.current?.choose(current));
   return (

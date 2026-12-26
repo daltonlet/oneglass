@@ -1,3 +1,4 @@
+import { absorbPress } from './absorb';
 import { covered, reducedMotion, springEasing, springTransform, type SpringSpec } from './motion';
 import { addPageRules } from './page-rules';
 import { fixedOrigin, followers, KEYBOARD_SCROLL_MS, TOOLBARS, typingIn, visibleArea } from './viewport';
@@ -46,6 +47,13 @@ export interface PopoverOptions {
    * focus to the anchor).
    */
   onDismiss?: (reason: 'outside' | 'escape' | 'hidden') => void;
+  /**
+   * Whether a press outside only closes the surface, as in iOS: the button or link under it isn't
+   * pressed. A touch that scrolls still scrolls, and leaves the surface open. `false` lets the press
+   * through.
+   * @default true
+   */
+  absorb?: boolean;
   /** Called after the popover opens or starts to close. */
   onOpenChange?: (open: boolean) => void;
 }
@@ -452,6 +460,7 @@ export function anchorPopover(
     'pointerdown',
     (e) => {
       if (!outside(e)) return;
+      if (options.absorb !== false && e.isPrimary && e.button === 0) absorbPress(e);
       if (e.pointerType === 'touch') outsideTouch = e.pointerId;
       else dismiss('outside');
     },

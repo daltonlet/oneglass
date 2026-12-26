@@ -5,8 +5,10 @@ import {
   useId,
   useLayoutEffect,
   useRef,
-  type ButtonHTMLAttributes,
+  type ComponentPropsWithoutRef,
+  type ComponentPropsWithRef,
   type CSSProperties,
+  type ElementType,
   type ForwardedRef,
   type InputHTMLAttributes,
   type ReactNode,
@@ -93,8 +95,7 @@ export function GlassSpinner({ size = 'md', label = 'Loading', className, style 
   );
 }
 
-/** Props for `GlassButton`. */
-export interface GlassButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'color'> {
+interface GlassButtonOwnProps {
   /**
    * `glass` is Apple's control glass (`field`) that answers a press; `filled` is a solid accent
    * capsule.
@@ -117,15 +118,37 @@ export interface GlassButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonEl
   material?: GlassMaterial;
 }
 /**
+ * Props for `GlassButton`: its own, and those of what it renders, a `<button>` unless `href` or `as`
+ * says otherwise (`GlassButtonProps<'a'>`, `GlassButtonProps<typeof Link>`).
+ */
+export type GlassButtonProps<T extends ElementType = 'button'> = GlassButtonOwnProps & {
+  /**
+   * The element or component to render: a router's link, for navigation without a page load. It has to
+   * pass `ref`, `className`, `style` and `data-*` on to its element.
+   * @default 'button', or 'a' with an `href`
+   */
+  as?: T;
+} & Omit<ComponentPropsWithoutRef<T>, keyof GlassButtonOwnProps | 'as' | 'color'>;
+type RefOf<T extends ElementType> = ComponentPropsWithRef<T> extends { ref?: infer R } ? R : never;
+interface GlassButtonComponent {
+  /** A link that looks and presses like the button. */
+  (props: GlassButtonProps<'a'> & { as?: 'a'; href: string; ref?: RefOf<'a'> }): ReactNode;
+  <T extends ElementType = 'button'>(props: GlassButtonProps<T> & { ref?: RefOf<T> }): ReactNode;
+}
+/**
  * A button in Apple's control glass, which grows, flexes and lights up under a press (or a
- * filled accent capsule that does the same). Needs `oneglass/controls.css`.
+ * filled accent capsule that does the same). With an `href` it's a link that looks and feels the
+ * same; `as` renders a router's link. Needs `oneglass/controls.css`.
  *
  * @example
  * <GlassButton icon={<Share />}>Share</GlassButton>
  * <GlassButton variant="filled" onClick={save}>Save</GlassButton>
+ * <GlassButton href="https://example.com">Website</GlassButton>
+ * <GlassButton as={Link} href="/settings">Settings</GlassButton>
  */
 export const GlassButton = forwardRef(function GlassButton(
   {
+    as,
     variant = 'glass',
     destructive,
     tint,
@@ -137,19 +160,19 @@ export const GlassButton = forwardRef(function GlassButton(
     className,
     style,
     children,
-    type = 'button',
     ...rest
-  }: GlassButtonProps,
-  ref: ForwardedRef<HTMLButtonElement>,
+  }: GlassButtonProps<ElementType>,
+  ref: ForwardedRef<HTMLElement>,
 ) {
+  const Element = (as ?? (rest.href === undefined ? 'button' : 'a')) as ElementType;
   const filled = variant === 'filled' || destructive;
-  const host = useRef<HTMLButtonElement | null>(null);
+  const host = useRef<HTMLElement | null>(null);
   // A filled button has no lens to answer the press, so it binds the press itself.
   useClientLayoutEffect(() => {
     if (!filled || !host.current) return;
     const press = bindPress(host.current);
     return () => press.dispose();
-  }, [filled]);
+  }, [filled, Element]);
   const content = (
     <>
       {leading && (
@@ -164,8 +187,8 @@ export const GlassButton = forwardRef(function GlassButton(
     </>
   );
   const props = {
+    ...(Element === 'button' && { type: 'button' }),
     ...rest,
-    type,
     className: className ? `lg-button ${className}` : 'lg-button',
     'data-variant': filled ? 'filled' : 'glass',
     'data-size': size,
@@ -176,21 +199,21 @@ export const GlassButton = forwardRef(function GlassButton(
     style: (tint ? { ...style, [filled ? '--lg-tint' : '--lg-button-ink']: tint } : style) as CSSProperties,
   };
   const setRef = (element: HTMLElement | null) => {
-    host.current = element as HTMLButtonElement | null;
-    assign(ref, element as HTMLButtonElement | null);
+    host.current = element;
+    assign(ref, element);
   };
   if (filled)
     return (
-      <button {...props} ref={setRef}>
+      <Element {...props} ref={setRef}>
         {content}
-      </button>
+      </Element>
     );
   return (
-    <Glass as="button" preset={preset} material={material} interactive {...props} ref={setRef}>
+    <Glass as={Element} preset={preset} material={material} interactive {...props} ref={setRef}>
       {content}
     </Glass>
   );
-});
+}) as GlassButtonComponent;
 
 /** A segment of a `GlassSegmentedControl`. */
 export interface GlassSegment {

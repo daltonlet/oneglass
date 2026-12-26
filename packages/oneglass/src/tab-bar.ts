@@ -1,3 +1,4 @@
+import { absorbing } from './absorb';
 import { inkFade } from './adaptive';
 import type { GlassScene, Lens } from './index';
 import { mixMaterial, normalize, parseColor, type GlassMaterial } from './material';
@@ -419,7 +420,8 @@ export function createTabBar(scene: GlassScene, host: HTMLElement, initial: TabB
   scroller.addEventListener(
     'touchstart',
     (e) => {
-      if (e.touches.length !== 1) return;
+      // (A tap that only closes a menu isn't a press here.)
+      if (e.touches.length !== 1 || absorbing()) return;
       touching = true;
       if (gesture && gesture.moved) {
         // Catching a fling: continue from where the lens is.

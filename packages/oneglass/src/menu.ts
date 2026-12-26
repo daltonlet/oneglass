@@ -16,6 +16,12 @@ export interface MenuOptions {
    * @default true
    */
   cover?: boolean;
+  /**
+   * Whether a press outside only closes the menu, as in iOS: the button or link under it isn't
+   * pressed. `false` lets it through.
+   * @default true
+   */
+  absorb?: boolean;
   /** What the panel is: a menu of links and actions, or a select's list of options. @default 'menu' */
   role?: 'menu' | 'listbox';
   /** The item focus starts on when the panel opens from the keyboard. @default the first */
@@ -58,6 +64,7 @@ export function bindMenu(button: HTMLButtonElement, panel: HTMLElement, options:
     side: options.side,
     align: options.align,
     cover: options.cover ?? true,
+    absorb: options.absorb,
     content: panel.querySelector<HTMLElement>('[data-popover-content],.lg-menu-content'),
     onDismiss: (reason) => set(false, reason === 'escape'),
   });
@@ -159,7 +166,7 @@ export function bindMenu(button: HTMLButtonElement, panel: HTMLElement, options:
 }
 
 /** Options for `bindSelect`. */
-export interface SelectOptions extends Pick<MenuOptions, 'onOpenChange' | 'side' | 'align' | 'cover'> {
+export interface SelectOptions extends Pick<MenuOptions, 'onOpenChange' | 'side' | 'align' | 'cover' | 'absorb'> {
   /** The chosen option's value. */
   value?: string;
   /** Called with the value the user picks. */
@@ -197,6 +204,7 @@ export function bindSelect(button: HTMLButtonElement, panel: HTMLElement, option
     side: options.side,
     align: options.align,
     cover: options.cover,
+    absorb: options.absorb,
     role: 'listbox',
     start: chosen,
     onSelect: (item) => {

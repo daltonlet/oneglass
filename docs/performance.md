@@ -153,6 +153,25 @@ A fast Mac never showed the circle. The Simulator does, at its own slow pace: ta
 
 Two ways to be fooled here, both of which happened: opening things by script skips the press, and macOS keeps compiled shaders on disk, so after a few loads a first visit can't be reproduced unless the shaders' source changes.
 
+Then scrolling inside a sheet (2026-12-26). Every field in it was drawn again on every frame of a scroll, for a picture that had barely changed. The pictures ride along with their fields, so what matters is what lies beneath and stays behind:
+
+- **A sheet with a background of its own** (an app's own CSS sheet, 80 % opaque or more). The glass shows that background and what scrolls with it, so its picture stays right at any distance: measured, within 0.6 levels of 255 on average. It's kept while the scroller moves (`coveredIn` in `carried.ts`), and drawn when the scroll has rested for 100 ms, only if something else changed or an edge had cut it off. A field coming in from behind the edge is drawn at most every 100 ms.
+- **A sheet of glass** (`GlassSheet`). The page shows through it, so a kept picture drifts: in dark mode by 5, 9 and 13 levels after 16, 32 and 64 px, and up to 35 in one field. So the fields take turns, the longest waiting first (`turns`): each about every 40 ms, which is a fifth of them in a frame at 120 Hz and up to half when frames are late. At 500 px a second they trail by 5 px on average, and at 1,500 by 13. A field that was last drawn at the scroller's edge doesn't wait: it had the bare page beside the panel in it, and in the Simulator the page's text could be seen sliding in with it.
+- **Glass over a picture** (chips scrolling over a photo) is drawn on every frame, as before.
+- **Glass on the page under a sheet** was drawn whenever something scrolled in the sheet over it. It never shows that, so now it isn't (`liesOver`).
+
+The same app page in Safari's WebKit (440 × 796 @2, production build, the second of two scripted scrolls of 2 s through a sheet with 11 or 12 glass fields):
+
+| Scrolling                               | 0.4.4                                  | Now                       |
+| --------------------------------------- | -------------------------------------- | ------------------------- |
+| The app's own sheet, light              | 73 fps, 48 late frames, 279 MB         | 120 fps, 0 late, 0 MB     |
+| The app's own sheet, dark               | 71 fps, 60 late frames, 326 MB         | 120 fps, 0 late, 0 MB     |
+| `GlassSheet`, light, main thread        | 120 fps, 211 ms, 816 draws             | 120 fps, 83 ms, 335 draws |
+| `GlassSheet`, dark, main thread         | 120 fps, 161 ms, 820 draws             | 120 fps, 81 ms, 336 draws |
+| A sheet with no glass over the page's   | 120 fps, 654 ms, 53 MB                 | 120 fps, 14 ms, 0 MB      |
+
+(Late: over 20 ms.) `bars_browser.py --only carried` counts the work and compares every field with a full repaint afterwards, and as it comes in from the edge.
+
 What counts as a bar: a `fixed` or `sticky` element with a positive `z-index`, on its own rather than inside something transformed, translucent, filtered or cut off by a scroller. For glass on the page it also has to cover less than half the screen. Everything else is painted as before.
 
 Left: with the page moving, a sheet's glass still draws at full size each frame, and so does the glass of a select open over it. Without any of our glass the same page runs at 112–114 fps. `tests/bars_browser.py` counts the work (the list with a search field is its `search` part).

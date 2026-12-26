@@ -5,7 +5,8 @@
  * Modeled on a real page where scrolling, and the sheet over a moving page, lagged
  * (docs/performance.md, "Bars and panels"). `?worker=off`, `?debug`; `?inline` puts a select and a
  * menu in the page's third band, to scroll with it under both bars; `?search` puts a list with a glass
- * search field in the sheet. tests/bars_browser.py runs on this page.
+ * search field in the sheet; `?long` makes the form too long for the sheet, and adds the same form in a sheet
+ * of the app's own (press "Two") and a row of glass chips over a picture. tests/bars_browser.py runs on this page.
  */
 import {
   bindDialog,
@@ -94,6 +95,24 @@ if (inline)
           .join('')}</div></div></div>`,
   );
 
+const long = params.has('long');
+if (long) {
+  const rows = (id: string) =>
+    Array.from(
+      { length: 12 },
+      (_, i) => `<div class="field"><span>Row ${i + 1}</span>
+        <button class="lg-button" id="${id}${i + 1}" type="button" data-lens="field">Choice ${i + 1}</button></div>`,
+    ).join('');
+  document.getElementById('note')!.insertAdjacentHTML('afterend', rows('row'));
+  document.querySelector('#plain .fields')!.innerHTML = rows('own');
+  document
+    .querySelector('.band')!
+    .insertAdjacentHTML(
+      'beforeend',
+      `<div class="chips">${Array.from({ length: 9 }, (_, i) => `<button class="lg-button" id="chip${i + 1}" data-lens="field">Chip ${i + 1}</button>`).join('')}</div>`,
+    );
+}
+
 const engine = createGlassEngine({ worker: params.get('worker') !== 'off', debug: params.has('debug') }),
   scene = engine.createScene({ root: document });
 const lenses: Record<string, Lens> = {};
@@ -132,6 +151,8 @@ if (finder)
 
 for (const button of document.querySelectorAll('.band > .lg-button'))
   button.addEventListener('click', () => sheet.set(true));
+const plain = document.getElementById('plain')!;
+if (long) document.getElementById('two')!.addEventListener('click', () => (sheet.set(false), (plain.hidden = false)));
 // "One" sets the page moving under the open sheet, to and fro, until pressed again.
 let from: number | undefined;
 document.getElementById('one')!.addEventListener('click', () => {
@@ -153,4 +174,5 @@ Object.assign(window, {
   __selects: selects,
   __finder: finder,
   __lenses: lenses,
+  __plain: plain,
 });

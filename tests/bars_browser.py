@@ -23,6 +23,13 @@ sheet woke each other for as long as it was open. So:
 - tap: by touch, with the button springing under the finger on every frame, that's still so for the
   select and for the fields around it, and nothing is compiled in the first openings: the page did
   that while it was idle;
+- back: a button that a menu opened over has its own glass again when the menu closes, also when something
+  had its glass measured while the menu held it small;
+- carried: scrolling a form in a sheet draws at most half of its fields a frame, none of them far from where
+  it is, and paints nothing but those that come into view, which show the sheet as soon as they're in it and
+  not the page beside it; in a sheet with a background of its own it draws only those that come into view;
+  chips scrolling over a picture still follow it on every frame; and all of them show what a full repaint
+  shows once they rest;
 - order: a bar behind the glass still shows in it (the sheet's, over the header), and one that covers
   it doesn't;
 - menu: a menu opened from a bar shows that bar, as it does with the bar painted into the page (no
@@ -38,7 +45,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
 parser.add_argument('--channel')
-parser.add_argument('--only', nargs='+', help='still scroll drift same select search late tap changes order menu ride')
+parser.add_argument('--only', nargs='+', help='still scroll drift same select search late tap changes order menu ride back carried')
 parser.add_argument('--verbose', action='store_true')
 args = parser.parse_args()
 
@@ -464,11 +471,109 @@ def ride(page, name):
     assert set(after) == {tall}, f'{name}: the list was cut from {tall} px to {after}'
 
 
+def back(page, name):
+    page.goto(args.url.rstrip('/') + '/playground/bars.html?inline')
+    page.wait_for_function("document.querySelector('#act [data-glass-lens]')?.dataset.glass === 'live'", timeout=10000)
+    page.wait_for_timeout(700)
+    for what, during in (('left alone', ''), ('measured while it was small', "document.querySelector('#act').parentElement.classList.toggle('seen')")):
+        page.evaluate(KEEP, ['#act', 'before'])
+        page.evaluate("document.querySelector('#act').click()")
+        page.wait_for_timeout(700)
+        page.evaluate(during)
+        page.wait_for_timeout(300)
+        page.keyboard.press('Escape')
+        page.wait_for_timeout(900)
+        page.evaluate(KEEP, ['#act', 'after'])
+        mean, most = difference(page, 'before', 'after', name)
+        print(f'  {name}: a button {what}, after its menu closed: mean {mean:.2f}, 99.9% within {most}')
+        assert mean < 0.5 and most <= 8, f'{name}: a button {what} came back with other glass ({mean:.2f}, {most})'
+
+
+# Scroll an element on for 100 frames, then say how far each glass showing in it was from where it was drawn, at worst.
+CARRY = """(async () => {
+  const s = document.querySelector('%s'), across = %s, at = () => across ? s.scrollLeft : s.scrollTop;
+  const drawn = new Map(), port = s.getBoundingClientRect(), far = [], hosts = [...s.querySelectorAll('[data-glass-lens]')];
+  for (const [kind, name] of [[CanvasRenderingContext2D, 'drawImage'], [ImageBitmapRenderingContext, 'transferFromImageBitmap']]) {
+    const was = kind.prototype[name];
+    kind.prototype[name] = function (...a) { const host = this.canvas.closest?.('[data-glass-lens]'); if (host) drawn.set(host, at()); return was.apply(this, a); };
+  }
+  for (const host of hosts) drawn.set(host, at());
+  for (let i = 0; i < 100; i++) {
+    if (across) s.scrollLeft += %d; else s.scrollTop += %d;
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r)));
+    for (const host of hosts) { const b = host.getBoundingClientRect(); if (b.bottom < port.bottom && b.top > port.top && b.left >= port.left && b.right <= port.right) far.push(Math.abs(at() - drawn.get(host))); }
+  }
+  far.sort((a, b) => a - b); window.__far = far[Math.floor(far.length * .98)];
+  return 100; })"""
+SHOWN = """([s, stem]) => { const port = document.querySelector(s).getBoundingClientRect();
+  return [...document.querySelectorAll(s + ' [data-glass-lens]')].filter(h => { const b = h.getBoundingClientRect(); return h.id.startsWith(stem) && b.top > port.top && b.bottom < port.bottom && b.left >= port.left && b.right <= port.right; }).map(h => h.id); }"""
+
+
+def carried(page, name):
+    page.goto(args.url.rstrip('/') + '/playground/bars.html?long')
+    page.wait_for_function("window.__sheet && ['#back', '#tabs', '#chip1'].every(s => document.querySelector(s).dataset.glass === 'live')", timeout=10000)
+    page.wait_for_timeout(700)
+
+    def rest(where, stem, what):
+        shown = page.evaluate(SHOWN, [where, stem])
+        assert len(shown) >= 2, f'{name}: {what}: only {shown} in view'
+        matches(page, f'{name}, {what}', 'at rest', {id: '#' + id for id in shown})
+
+    chips = page.evaluate(WORK, CARRY % ('.chips', 'true', 5, 0))
+    print(f'  {name}: chips scrolled over a picture for 100 frames: {chips}, {page.evaluate("__far"):.0f} px behind')
+    assert chips['frames'] >= 100 and page.evaluate('__far') <= 10, f'{name}: chips no longer show the picture they pass over: {chips}'
+    page.wait_for_timeout(400)
+    rest('.chips', 'chip', 'chips')
+
+    opened(page)
+    page.wait_for_timeout(300)
+    form = page.evaluate(WORK, CARRY % ('#sheet .lg-sheet-content', 'false', 0, 5))
+    far = page.evaluate('__far')
+    print(f'  {name}: the form in the sheet scrolled for 100 frames: {form}, {far:.0f} px behind')
+    assert form['uploads'] <= 12 and form['reads'] <= 2, f'{name}: scrolling the sheet read and painted it again: {form}'
+    assert form['frames'] <= 550, f'{name}: every field was drawn on every frame: {form}'
+    assert far <= 35, f'{name}: a field was drawn {far} px from where it is'
+    page.wait_for_timeout(400)
+    rest('#sheet .lg-sheet-content', 'row', 'the form')
+    # A field is drawn half out of the sheet, over the bare page, and a frame later it's in.
+    for id in ('row4', 'row5', 'row6', 'row7'):
+        page.evaluate("""async (id) => {
+          const s = document.querySelector('#sheet .lg-sheet-content'), frame = () => new Promise(r => requestAnimationFrame(() => setTimeout(r)));
+          const below = () => document.getElementById(id).getBoundingClientRect().bottom - s.getBoundingClientRect().bottom;
+          s.scrollTop += below() - 60; await new Promise(r => setTimeout(r, 300));
+          for (const to of [20, 18, 16, -20]) { s.scrollTop += below() - to; await frame(); }
+        }""", id)
+        page.evaluate(KEEP, ['#' + id, id + ' in'])
+        page.wait_for_timeout(400)
+        page.evaluate(KEEP, ['#' + id, id])
+        mean, most = difference(page, id + ' in', id, f'{name} {id}')
+        print(f'  {name}: {id} just in from the edge, against at rest: mean {mean:.2f}, 99.9% within {most}')
+        assert mean < 3 and most < 40, f'{name}: {id} still showed the page beside the sheet ({mean:.2f}, {most})'
+    closed(page)
+
+    page.evaluate('__plain.hidden = false')
+    page.wait_for_function("document.querySelector('#own1').dataset.glass === 'live'", timeout=4000)
+    page.wait_for_timeout(900)
+    own = page.evaluate(WORK, CARRY % ('#plain .fields', 'false', 0, 5))
+    print(f"  {name}: the form in an app's own sheet scrolled for 100 frames: {own}")
+    assert own['frames'] <= 30 and own['MB'] <= 50, f'{name}: glass that a scroller carries was drawn again: {own}'
+    # As it was carried, before it has rested: already right.
+    shown = page.evaluate(SHOWN, ['#plain .fields', 'own'])
+    for id in shown:
+        page.evaluate(KEEP, ['#' + id, id + ' carried'])
+    page.wait_for_timeout(500)
+    rest('#plain .fields', 'own', "an app's own sheet")
+    for id in shown:
+        mean, most = difference(page, id + ' carried', id, f'{name} {id}')
+        print(f'  {name}: {id} as it was carried, against at rest: mean {mean:.2f}, 99.9% within {most}')
+        assert mean < 1.5, f'{name}: {id} was wrong while it was carried ({mean:.2f}, {most})'
+
+
 with sync_playwright() as playwright:
     for name in args.browsers:
         browser = getattr(playwright, name).launch(**({'channel': args.channel} if args.channel and name == 'chromium' else {}))
         failures = []
-        for part in (still, scroll, drift, same, select, search, late, tap, changes, order, menu, ride):
+        for part in (still, scroll, drift, same, select, search, late, tap, changes, order, menu, ride, back, carried):
             if args.only and part.__name__ not in args.only:
                 continue
             page = browser.new_page(viewport={'width': 440, 'height': 860}, device_scale_factor=2)
