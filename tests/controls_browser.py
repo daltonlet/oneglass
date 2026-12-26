@@ -13,10 +13,12 @@ It checks:
   form field;
 - the stepper's limits (its buttons disable at min and max), checkbox and radio keyboards, and the
   text and search fields' clear button and Escape;
+- a link in a button's clothes: it looks and presses the same, isn't dragged away by its address, and
+  Enter follows it;
 - interactive glass: a press grows the element (CSS `scale`), marks it pressed and thickens its
   veil (`pressed`), and lets go after release; pressing, hovering and typing cost the scene no invalidation.
 `--react` runs the showcase's controls: segmented, stepper, a filled button's loading state, the
-search field and an interactive card.
+search field, an interactive card, and a button that is a router's link.
 """
 import argparse
 from playwright.sync_api import sync_playwright
@@ -249,6 +251,37 @@ def interactive(page, name, selector='#regular', canvas=True):
     print(f'  {name}: interactive ok')
 
 
+LOOK = """s => { const at = document.querySelector(s), c = getComputedStyle(at), r = at.getBoundingClientRect();
+  return [Math.round(r.height), c.color, c.fontSize, c.lineHeight, c.borderRadius, c.textDecorationLine, c.boxShadow, c.cursor]; }"""
+
+
+def link(page, name):
+    live(page, '#button-link')
+    # A page that underlines its links under the pointer.
+    page.add_style_tag(content='a:hover { text-decoration: underline }')
+    page.hover('#button-link')
+    a, b = page.evaluate(LOOK, '#button-link'), page.evaluate(LOOK, '#button-glass')
+    assert a == b, f'{name}: a link looks different from a button: {a} {b}'
+    interactive(page, f'{name} link', '#button-link', canvas=False)
+    assert page.evaluate('location.hash') == '#button-stage', f'{name}: the link wasn\'t followed'
+    page.evaluate("location.hash = ''")
+    # Pulled about, a link would be dragged by its address, which cancels the press.
+    x, y = center(page, '#button-link')
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 12, y + 6, steps=8)
+    page.wait_for_timeout(200)
+    assert page.get_attribute('#button-link', 'data-pressed') == '', f'{name}: dragging a link let go of it'
+    page.mouse.move(x, y, steps=4)
+    page.mouse.up()
+    page.evaluate("location.hash = ''")
+    page.focus('#button-link')
+    page.keyboard.press('Enter')
+    page.wait_for_function("location.hash === '#button-stage'", timeout=2000)
+    page.mouse.move(5, 5)
+    print(f'  {name}: a link as a button ok')
+
+
 def guarded(page, name):
     """Turbopack compiles light-dark() away, and the controls' colors with it, outside an @supports that asks for it."""
     loose = page.evaluate("""() => {
@@ -279,6 +312,7 @@ def vanilla(browser, name):
     choices(page, name)
     fields(page, name)
     interactive(page, name)
+    link(page, name)
     assert not errors, f'{name}: page errors {errors}'
     page.close()
 
@@ -314,6 +348,15 @@ def react(browser, name):
     page.wait_for_selector('.lg-input[data-filled]', timeout=2000)
     page.click('.lg-input[data-filled] .lg-input-clear')
     assert search.input_value() == '', f'{name} react: clear left text'
+    # Last: a button that is Next's Link, which goes without loading the page again.
+    away = page.locator('a.lg-button[href="/sandbox"]')
+    away.scroll_into_view_if_needed()
+    page.wait_for_function("document.querySelector('a.lg-button[href=\"/sandbox\"]').dataset.glass === 'live'", timeout=8000)
+    assert away.get_attribute('type') is None, f'{name} react: a link with a type'
+    page.evaluate('window.__same = true')
+    away.click()
+    page.wait_for_url('**/sandbox', timeout=20000)
+    assert page.evaluate('window.__same'), f'{name} react: the link loaded the page again'
     assert not [e for e in errors if 'Load cannot follow' not in e and 'cancelled' not in e], f'{name} react: page errors {errors}'
     print(f'  {name} react: ok')
     page.close()

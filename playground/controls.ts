@@ -75,6 +75,7 @@ output.textContent = 'Week';
 // Buttons: glass ones are interactive lenses; filled ones bind the press alone.
 const buttons = [
   scene.attachLens(element('button-glass'), { preset: 'field' }, { interactive: true }),
+  scene.attachLens(element('button-link'), { preset: 'field' }, { interactive: true }),
   scene.attachLens(element('button-icon'), { preset: 'field' }, { interactive: true }),
   scene.attachLens(element('button-loading'), { preset: 'field' }, { interactive: true }),
 ];

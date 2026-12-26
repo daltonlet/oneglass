@@ -1,8 +1,8 @@
 /**
  * Everything that opens over the page, built from the engine alone: dialog, sheet, action sheet,
  * popover, menu and select, with a toolbar and a page control. `?scheme=dark|light`, `?photo` (a
- * gradient behind it all), `?long` (a sheet whose content scrolls), `?field` (a field in the alert). tests/panels_browser.py runs on
- * this page.
+ * gradient behind it all), `?long` (a sheet whose content scrolls), `?field` (a field in the alert), `?through` (a press
+ * outside a popover or menu also presses what it lands on). tests/panels_browser.py runs on this page.
  */
 import {
   bindDialog,
@@ -38,7 +38,7 @@ for (const host of document.querySelectorAll<HTMLElement>('[data-lens]')) {
     host,
     look === 'backdrop'
       ? scene.attachLens(host, { preset: 'regular', scheme: 'backdrop' }, { fixed: false })
-      : scene.attachLens(host, { preset: look as PresetName }, { interactive: host.matches('button') }),
+      : scene.attachLens(host, { preset: look as PresetName }, { interactive: host.matches('button, a') }),
   );
 }
 const toolbar = scene.attachLens($('toolbar'), { preset: 'regular' });
@@ -48,7 +48,11 @@ lenses.set($('level-glass'), level);
 
 const log = $('log');
 const say = (what: string) => (log.textContent = what);
-const opens = (name: string) => ({ onOpenChange: (open: boolean) => say(`${name} ${open ? 'open' : 'closed'}`) });
+const absorb = !params.has('through');
+const opens = (name: string) => ({
+  absorb,
+  onOpenChange: (open: boolean) => say(`${name} ${open ? 'open' : 'closed'}`),
+});
 const panels = {
   alert: bindDialog($<HTMLDialogElement>('alert'), opens('alert')),
   sheet: bindDialog($<HTMLDialogElement>('sheet'), { presentation: 'sheet', ...opens('sheet') }),
@@ -56,6 +60,7 @@ const panels = {
   popover: bindPopover($('pop'), $('popover'), { align: 'center', ...opens('popover') }),
   menu: bindMenu($<HTMLButtonElement>('menu-button'), $('menu'), opens('menu')),
   select: bindSelect($<HTMLButtonElement>('select-button'), $('select'), {
+    absorb,
     value: 'm',
     field: $<HTMLInputElement>('size'),
     onChange: (value) => say(`size ${value}`),

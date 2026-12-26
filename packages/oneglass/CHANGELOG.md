@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+Sheets full of glass scroll smoothly, a glass button can be a link, and the press that closes a menu does nothing else.
+
+### Added
+
+- `GlassButton` takes an `href`, which makes it a link, and `as` for a router's: `<GlassButton as={Link} href="/settings">`. It looks and presses like the button, and takes the props of what it renders.
+
+### Changed
+
+- The press that closes a menu, select, popover or action sheet no longer also presses what's under it, as in iOS. A swipe still scrolls, with the panel open, and the next press works at once. `absorb={false}` lets the press through as before, on `GlassMenu`, `GlassSelect` and `GlassPopover`, and in the engine's `bindMenu`, `bindSelect`, `bindPopover` and `anchorPopover`.
+
+### Faster
+
+- **Glass that scrolls inside a sheet keeps its picture** instead of being drawn again on every frame. In Safari, scrolling an app's sheet with 11 glass fields went from 71–73 fps to 120, with nothing repainted. In `GlassSheet`, where the page shows through, the fields take turns: under half of the drawing.
+- A button on the page isn't drawn again because something scrolls in the sheet over it.
+
+### Fixed
+
+- A button that a menu or select had opened over could keep a blurry picture of its glass after the menu closed, the one it had while it was small.
+
 ## 0.4.4
 
 Menus, selects and popovers open with their real glass from the first frame, also on a busy phone. No API changes.

@@ -300,6 +300,10 @@
   width: var(--lg-h);
   padding: 0;
 }
+/* (A page's own `a:hover` outranks one class.) */
+:where(a).lg-button:hover {
+  text-decoration: none;
+}
 .lg-button-icon {
   flex: none;
   width: 20px;

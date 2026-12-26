@@ -744,6 +744,12 @@ export function bindPress(element: HTMLElement, options: PressOptions = {}) {
   window.addEventListener('pointermove', (e) => e.pointerId === pointer?.id && track(e), on);
   window.addEventListener('pointerup', release, on);
   window.addEventListener('pointercancel', release, on);
+  // A link would be dragged by its address, which cancels the pointer: it's a button here.
+  element.addEventListener(
+    'dragstart',
+    (e) => e.target === element && !element.hasAttribute('draggable') && e.preventDefault(),
+    on,
+  );
   function endKey(now = false) {
     if (!key) return;
     clearTimeout(key.timer);

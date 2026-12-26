@@ -1,4 +1,5 @@
 'use client';
+import Link from 'next/link';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   Glass,
@@ -70,12 +71,13 @@ export function Components() {
         />
         <Part
           name="GlassButton"
-          note="Apple's control glass. A press grows it, a drag stretches it toward your finger, and it lights up where you touch."
+          note="Apple's control glass. A press grows it, a drag stretches it toward your finger, and it lights up where you touch. With an href, or as your router's Link, it's a link."
           demo={<Buttons />}
           art
           code={`<GlassButton icon={<Share />}>Share</GlassButton>
 <GlassButton variant="filled">Done</GlassButton>
-<GlassButton destructive>Delete</GlassButton>`}
+<GlassButton destructive>Delete</GlassButton>
+<GlassButton as={Link} href="/sandbox">Sandbox</GlassButton>`}
         />
         <Part
           name="GlassInput · GlassSearchField"
@@ -379,6 +381,9 @@ function Buttons() {
       </GlassButton>
       <GlassButton destructive size="md">
         Delete
+      </GlassButton>
+      <GlassButton as={Link} href="/sandbox">
+        Sandbox
       </GlassButton>
     </div>
   );

@@ -9,7 +9,9 @@ no full invalidation and a handful of sheets. Nothing in it makes iOS Safari cut
 toolbars (a backdrop, or something fixed crossing the bottom edge). Then the rules of each: focus goes in and comes back,
 Escape, a press outside, the page behind stays put, a sheet follows a drag and leaves on a flick or
 past halfway but not when a slider in it is dragged, the action sheet opens over its button, and the select keeps its form field, its
-checkmark and its keys in step. `--react` runs the showcase's own panels.
+checkmark and its keys in step. The press that closes a popover, menu, select or action sheet does nothing to what it
+lands on (`absorb`), while a script's click, the keyboard and a swipe still get through. `--react` runs the showcase's
+own panels.
 """
 import argparse
 from playwright.sync_api import sync_playwright
@@ -18,7 +20,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--react')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
-parser.add_argument('--only', nargs='+', help='opening edges alert sheet anchored select bars inside touch')
+parser.add_argument('--only', nargs='+', help='opening edges alert sheet anchored select bars absorb inside touch')
 parser.add_argument('--verbose', action='store_true')
 args = parser.parse_args()
 
@@ -322,6 +324,120 @@ def select(page, name):
     print(f'  {name}: select ok')
 
 
+# Every event the button under a press hears of, and whether it ever looked pressed.
+HEARS = """id => {
+  const at = document.getElementById(id), heard = (window.__heard = []);
+  for (const type of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click', 'focus'])
+    at.addEventListener(type, () => heard.push(type));
+  new MutationObserver(() => 'pressed' in at.dataset && heard.push('pressed')).observe(at, { attributes: true, attributeFilter: ['data-pressed'] });
+}"""
+
+
+def absorb(page, name):
+    """The press that closes a panel doesn't press what it lands on; the next one does."""
+    middle = lambda selector: page.evaluate("s => { const r = document.querySelector(s).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }", selector)
+    page.evaluate(HEARS, 'ask')
+    page.evaluate(HEARS.replace('__heard', '__link'), 'link')
+    page.evaluate("location.hash = ''")
+    for panel in ('menu', 'popover', 'actions', 'select'):
+        for target in ('ask', 'link'):
+            page.evaluate('name => __panels[name].set(true)', panel)
+            page.wait_for_timeout(450)
+            x, y = middle(f'#{target}')
+            if page.evaluate('([x, y, id]) => document.elementFromPoint(x, y)?.closest("button, a")?.id !== id', [x, y, target]):
+                closed(page, panel)  # The panel lies over it.
+                continue
+            page.mouse.move(x, y)
+            page.mouse.down()
+            page.wait_for_timeout(700 if panel == 'menu' else 60)
+            page.mouse.up()
+            gone(page, panel)
+            what = f'{name}: the press that closed the {panel}'
+            assert page.evaluate('[__heard, __link].flat()') == [], f'{what} reached #{target}: {page.evaluate("[__heard, __link]")}'
+            assert not page.evaluate('__panels.alert.open') and page.evaluate('location.hash') == '', f'{what} pressed #{target}'
+    # The next press is a press again, however soon.
+    page.evaluate('__panels.menu.set(true)')
+    page.wait_for_timeout(450)
+    x, y = middle('#ask')
+    page.mouse.click(x, y)
+    page.mouse.click(x, y)
+    page.wait_for_function('__panels.alert.open', timeout=2000)
+    assert 'pressed' in page.evaluate('__heard'), f'{name}: {page.evaluate("__heard")}'
+    closed(page, 'alert')
+    # A script's click isn't the user's press, nor is a key's.
+    page.evaluate('__panels.popover.set(true)')
+    page.wait_for_timeout(300)
+    page.evaluate("document.getElementById('ask').click()")
+    page.wait_for_function('__panels.alert.open', timeout=2000)
+    closed(page, 'alert')
+    closed(page, 'popover')
+    # `absorb: false` lets it through.
+    page.goto(args.url.rstrip('/') + '/playground/panels.html?photo&scheme=light&through')
+    page.wait_for_function("window.__panels && document.querySelector('#ask').dataset.glass === 'live'", timeout=8000)
+    page.evaluate('__panels.menu.set(true)')
+    page.wait_for_timeout(450)
+    page.mouse.click(*middle('#ask'))
+    page.wait_for_function('__panels.alert.open && !__panels.menu.open', timeout=2000)
+    print(f'  {name}: a press that closes a panel is absorbed')
+
+
+def absorb_touch(browser, name):
+    """By touch: a tap outside only closes, a swipe scrolls with the panel open, and the tab bar keeps its tab."""
+    context = browser.new_context(viewport={'width': 440, 'height': 900}, device_scale_factor=2, has_touch=True, is_mobile=True)
+    page = context.new_page()
+    page.goto(args.url.rstrip('/') + '/playground/panels.html?scheme=light')
+    page.wait_for_function("window.__panels && document.querySelector('#ask').dataset.glass === 'live'", timeout=8000)
+    page.evaluate(HEARS, 'ask')
+    page.evaluate('__panels.menu.set(true)')
+    page.wait_for_timeout(500)
+    fingers = context.new_cdp_session(page)
+    send = lambda type, *at: fingers.send('Input.dispatchTouchEvent', {'type': type, 'touchPoints': [{'x': x, 'y': y} for x, y in at]})
+    middle = lambda selector: page.evaluate("s => { const r = document.querySelector(s).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }", selector)
+    x, y = middle('#ask')
+    send('touchStart', (x, y))
+    for i in range(1, 13):
+        send('touchMove', (x, y - 8 * i))
+        page.wait_for_timeout(16)
+    send('touchEnd')
+    page.wait_for_timeout(300)
+    assert page.evaluate('scrollY') > 40, f'{name}: a swipe from a button beside an open menu should scroll, not {page.evaluate("scrollY")}'
+    assert page.evaluate('__panels.menu.open'), f'{name}: scrolling closed the menu'
+    page.evaluate('scrollTo(0, 0)')
+    page.wait_for_timeout(300)
+    page.touchscreen.tap(*middle('#ask'))
+    gone(page, 'menu')
+    page.wait_for_timeout(200)
+    heard = page.evaluate('__heard')
+    assert heard == [] and not page.evaluate('__panels.alert.open'), f'{name}: the tap that closed the menu reached the button: {heard}'
+    page.touchscreen.tap(*middle('#ask'))
+    page.wait_for_function('__panels.alert.open', timeout=2000)
+    # The tab bar listens to touches themselves.
+    page.goto(args.url.rstrip('/') + '/playground/tabbar.html?tuner=off')
+    page.wait_for_selector('[role=tab]')
+    page.wait_for_timeout(900)
+    page.evaluate("""async () => {
+      const { anchorPopover } = await import('oneglass');
+      const button = document.body.appendChild(document.createElement('button')), panel = document.body.appendChild(document.createElement('div'));
+      button.style.cssText = 'position: fixed; left: 20px; top: 200px';
+      panel.style.cssText = 'width: 120px; height: 80px';
+      window.__note = anchorPopover(button, panel);
+      __note.set(true);
+    }""")
+    page.wait_for_timeout(500)
+    chosen = "[...document.querySelectorAll('[role=tab]')].findIndex(t => t.getAttribute('aria-selected') === 'true')"
+    before = page.evaluate(chosen)
+    other = page.evaluate(f"(() => {{ const r = document.querySelectorAll('[role=tab]')[{(before + 1) % 2}].getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }})()")
+    page.touchscreen.tap(*other)
+    page.wait_for_timeout(500)
+    assert not page.evaluate('__note.open'), f'{name}: a tap on the tab bar should close the panel'
+    assert page.evaluate(chosen) == before, f'{name}: the tap that closed a panel changed the tab'
+    page.touchscreen.tap(*other)
+    page.wait_for_timeout(500)
+    assert page.evaluate(chosen) != before, f'{name}: the next tap should change the tab'
+    context.close()
+    print(f'  {name}: a tap that closes a panel is absorbed, a swipe scrolls')
+
+
 def bars(page, name):
     page.wait_for_timeout(400)
     page.focus('#toolbar button >> nth=0')
@@ -511,7 +627,7 @@ with sync_playwright() as playwright:
         page.goto(args.url.rstrip('/') + '/playground/panels.html?photo&scheme=light')
         page.wait_for_function("window.__panels && document.querySelector('#ask').dataset.glass === 'live'", timeout=8000)
         page.wait_for_timeout(900)
-        for part in (opening, edges, alert, sheet, anchored, select, bars):
+        for part in (opening, edges, alert, sheet, anchored, select, bars, absorb):
             if not args.only or part.__name__ in args.only:
                 part(page, name)
         assert not errors, f'{name}: page errors {errors}'
@@ -522,6 +638,8 @@ with sync_playwright() as playwright:
         if name == 'chromium' and (not args.only or 'touch' in args.only):
             touch(browser, name)
             touch_over(browser, name)
+        if name == 'chromium' and (not args.only or 'absorb' in args.only):
+            absorb_touch(browser, name)
         if args.react:
             react(browser, name)
         browser.close()
