@@ -138,14 +138,16 @@ Then the user's recording of the same list on their iPhone (2026-12-26, dark): n
 
 At first the animations were created at once and held back by their `startTime`. That looked right in the Simulator, but on the iPhone the rows stayed at their first step until the end: invisible for a beat, then (without their fade) too large and suddenly right. WebKit does that with its threaded animations flag on. A stand-in now holds the panel instead, and nothing moves a start time (`menu_browser.py` checks).
 
-In Safari's WebKit on a Mac, dark (440 × 860 @2, 2 loads of 3 openings), frames missed at 120 Hz:
+In Safari's WebKit on a Mac, dark (440 × 860 @2, two rounds of 2 loads of 3 openings, the second with the packed 0.4.4), frames missed at 120 Hz:
 
-| Opening                                 | 0.4.3         | Now         |
+| Opening                                 | 0.4.3         | 0.4.4       |
 | --------------------------------------- | ------------- | ----------- |
-| A select with a field in a sheet, first | 15–18         | 9           |
-| The same, later                         | 10–12, 17 MB  | 6–7, 4.7 MB |
+| A select with a field in a sheet, first | 15–19         | 9–10        |
+| The same, later                         | 10–13, 17 MB  | 6–7, 4.7 MB |
 | A plain select in a sheet               | 3–5, 8.2 MB   | 0–1, 0.9 MB |
-| A select with a field on the page       | 6–9, 6–7.6 MB | 5, 1.7 MB   |
+| A select with a field on the page       | 6–9, 6–7.6 MB | 5–8, 2.2 MB |
+
+The last one misses about as many as before, but elsewhere. In light mode its longest frame grew from 24 to 38 ms, and it's now within 50 ms of the tap, before the list shows at all. While the list grows there's one frame of 17 ms, where there were two of 16–25.
 
 A fast Mac never showed the circle. The Simulator does, at its own slow pace: tap, record with `simctl recordVideo`, and look at the frames one by one.
 
