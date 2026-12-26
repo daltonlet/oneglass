@@ -503,10 +503,13 @@ export function frostGrid(sigma: number, scale: number) {
  * Backdrop pixels per CSS pixel that are enough for a material: a wide blur leaves nothing finer. A
  * panel's glass frosts all it shows, its clear layer too, so its backdrop is painted and uploaded at
  * a quarter of the pixels or less. (Opening a sheet uploaded 46 MB in Safari, in frames of 35 ms.)
+ * Two pixels of blur are enough for that: of the finest detail one pixel per CSS pixel can't hold, less
+ * than a millionth gets through. (At four, dark panels, whose clear layer is blurred by 2.2, read four
+ * times what light ones did.)
  */
 export function backdropDetail(m: ResolvedMaterial) {
   if (m.inspection || m.blur < 0.3) return Infinity;
-  return (m.clarity > 0 ? Math.min(m.blur, m.clarityBlur) : m.blur) >= 4 ? 1 : Infinity;
+  return (m.clarity > 0 ? Math.min(m.blur, m.clarityBlur) : m.blur) >= 2 ? 1 : Infinity;
 }
 /** How far past the glass the frost is kept in the direction the glass moves, in CSS px. */
 const FROST_AHEAD = 64;

@@ -73,6 +73,8 @@ def stability(page, btn, label, bars=False):
     page.wait_for_function(SETTLED, arg=btn, timeout=5000)
     side = page.evaluate(f"btn => ({PANEL})(btn).dataset.side", btn)
     assert side == 'below', f'{label}: opened {side}'
+    # The opening's last draws (sharp at rest, then the tone's reading) come up to 0.3 s after it ends.
+    page.wait_for_timeout(500)
     # The button moves 120 px down (past where 'below' would no longer fit) and back, twice.
     run = page.evaluate(TRACK, {'btn': btn, 'frames': 120, 'dy': 6})
     assert run['sides'] == ['below'], f'{label}: side flipped while scrolling {run}'
@@ -134,6 +136,9 @@ with sync_playwright() as playwright:
         browser = getattr(playwright, name).launch()
         try:
             page = browser.new_page(viewport={'width': 440, 'height': 796}, device_scale_factor=3)
+            # Safari with threaded animations misses a change of start time, and shows the first step until the end.
+            page.add_init_script("""{ const time = Object.getOwnPropertyDescriptor(Animation.prototype, 'startTime'); window.__moved = 0;
+              Object.defineProperty(Animation.prototype, 'startTime', { ...time, set(to) { window.__moved++; time.set.call(this, to); } }); }""")
             errors = []
             page.on('pageerror', lambda e: errors.append(str(e)))
             print(name)
@@ -156,6 +161,13 @@ with sync_playwright() as playwright:
             assert props and props <= {'transform', 'opacity'}, early
             assert early['width'] < early['full'], f'not growing from the button: {early}'
             assert early['exclude'], 'the panel should be left out of the scene'
+            # Its rows come in with it, not after: it never opens empty. (Growth starts two frames in.)
+            rows = page.evaluate(f"""async btn => {{ const p = ({PANEL})(btn), c = p.querySelector('.lg-menu-content'), out = [];
+              for (let i = 0; i < 3; i++) await new Promise(r => requestAnimationFrame(r));
+              const all = [p, c].flatMap(e => e.getAnimations());
+              for (const at of [0, 30, 60, 90]) {{ for (const a of all) {{ a.pause(); a.currentTime = at; }} out.push([+getComputedStyle(p).opacity, +getComputedStyle(c).opacity]); }}
+              for (const a of all) a.play(); return out; }}""", btn)
+            assert all(row == 1 for _, row in rows) and rows[-1][0] == 1, f'the panel opens without its rows: {rows}'
             page.wait_for_function(SETTLED, arg=btn, timeout=5000)
             glass = page.evaluate("() => { const c = document.querySelector('#menu-glass canvas'), r = c.getBoundingClientRect(), p = document.getElementById('links').getBoundingClientRect(); return [r.width, p.width, document.getElementById('menu-glass').dataset.glass]; }")
             assert abs(glass[0] - glass[1]) < 1 and glass[2] == 'live', glass
@@ -199,6 +211,7 @@ with sync_playwright() as playwright:
             page.mouse.up()
             page.wait_for_function("location.hash === '#panel'", timeout=3000)
             page.wait_for_function("document.getElementById('links').hidden", timeout=3000)
+            assert not page.evaluate('__moved'), 'the start time of an animation was changed'
             print('  bindMenu: grows on the compositor, keyboard, typeahead, press-drag-select, dismissal')
 
             # ---- GlassMenu on the showcase ----
@@ -222,6 +235,7 @@ with sync_playwright() as playwright:
                 page.click(rbtn)
                 page.get_by_role('menuitemcheckbox', name='Oldest').click()
                 page.wait_for_selector('text=Sort: Oldest')
+                assert not page.evaluate('__moved'), 'the start time of an animation was changed'
                 print('  GlassMenu: picks, and the same placement checks')
             assert not errors, errors
         finally:

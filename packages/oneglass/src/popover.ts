@@ -38,7 +38,7 @@ export interface PopoverOptions {
   /** Rida's contents menu: opens over ζ0.75 r0.35 (just past full size), closes over ζ0.8 r0.49. */
   openSpring?: SpringSpec;
   closeSpring?: SpringSpec;
-  /** An element inside the surface whose content fades and settles in as it opens. */
+  /** An element inside the surface whose content settles into place as it opens. */
   content?: HTMLElement | null;
   /**
    * Called for a press outside the anchor and the surface, Escape, or the anchor scrolling out
@@ -299,7 +299,6 @@ export function anchorPopover(
       from = { opacity: s.opacity, transform: s.transform };
     melt?.cancel();
     melt = undefined;
-    if (anchor.matches('[data-glass-lens]') || anchor.querySelector('[data-glass-lens]')) covered.add(anchor);
     const small = reducedMotion() ? 'none' : 'scale(0.6)';
     if (over)
       melt = anchor.animate([from, { opacity: 0, transform: small }], {
@@ -316,9 +315,33 @@ export function anchorPopover(
       animation.onfinish = () => {
         if (melt !== animation) return;
         melt = undefined;
-        covered.delete(anchor);
+        // (Open again already, and about to take the button over once more.)
+        if (!opened) covered.delete(anchor);
       };
     }
+  }
+
+  /**
+   * Keep the surface at its seed, unseen, until the page has drawn the frame that opens it, then `start`.
+   * That frame is the longest of all: the page lays the surface out, and its glass is read and drawn. An
+   * animation runs from the start of the frame it's created in, and the browser runs these without the
+   * page: after a frame of 160 ms on an iPhone a list was first seen at 92 % of its size.
+   *
+   * A stand-in holds it, since the glass follows running animations. The real ones are created after it,
+   * not created here and moved: Safari with threaded animations misses a change of `startTime`, and shows
+   * the first step until the animation is over (the rows of a list, too large and then suddenly right).
+   */
+  function afterFirstFrame(start: () => void) {
+    const seeded = { transform: seedScale(), opacity: 0 };
+    const held = (motion = [surface.animate([seeded, seeded], { duration: 1e6 })]);
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        // (Closed meanwhile.)
+        if (motion !== held) return;
+        start();
+        held[0].cancel();
+      }),
+    );
   }
 
   function show() {
@@ -329,29 +352,36 @@ export function anchorPopover(
     if (holder) followers.add(follow);
     place(true);
     surface.dataset.state = 'open';
-    hand(true);
+    // The glass is read without the button from the start.
+    if (cover && (anchor.matches('[data-glass-lens]') || anchor.querySelector('[data-glass-lens]'))) covered.add(anchor);
     // A style change the glass engine sees: a lens inside re-measures, finds the animation and
     // follows it frame by frame until it ends.
     surface.style.pointerEvents = '';
     if (reducedMotion()) {
+      hand(true);
       motion = [surface.animate([{ opacity: from?.opacity ?? 0 }, { opacity: 1 }], { duration: 120 })];
       return;
     }
+    if (from) open(from);
+    else afterFirstFrame(open);
+  }
+
+  /** Grow to full size, from the seed or from where an interrupted animation left the surface. */
+  function open(from?: { transform: string; opacity: string }) {
+    hand(true);
     const grow = springTransform(options.openSpring ?? popoverOpen, from?.transform ?? seedScale(), 'none');
     motion = [
       surface.animate(grow.keyframes, grow.duration),
       surface.animate([{ opacity: from?.opacity ?? 0 }, { opacity: 1 }], { duration: 90, easing: 'linear' }),
     ];
-    // The content settles from 1.3× as the surface grows (no blur: a filter on a large layer
-    // costs a repaint every frame on some GPUs).
+    // The content is there from the first frame, and settles from a little larger as the surface grows.
+    // (No fade of its own: the surface fades in over its first 90 ms. No blur: a filter on a large layer
+    // costs a repaint every frame on some GPUs.)
     if (options.content && !from)
       motion.push(
         options.content.animate(
-          [
-            { opacity: 0, transform: 'scale(1.3)' },
-            { opacity: 1, transform: 'none' },
-          ],
-          { duration: 360, delay: 30, easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)', fill: 'backwards' },
+          [{ transform: 'scale(1.15)' }, { transform: 'none' }],
+          { duration: 360, easing: 'cubic-bezier(0.2, 0.9, 0.3, 1)' },
         ),
       );
   }

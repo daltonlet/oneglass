@@ -650,15 +650,72 @@ const expandCorners = (corners: Corners | undefined, d: number) =>
 // Shapes are drawn this far away and their shadows offset back, so only the shadow lands.
 const AWAY = 32768;
 /**
+ * One shadow of a box, unclipped. Canvas shadow blur and offsets ignore the transform, so they are
+ * scaled (and turned) to the canvas's pixels here.
+ */
+function castShadow(ctx: PaintContext, s: Shadow, b: Rect, r: Corners | undefined) {
+  const m = ctx.getTransform(),
+    x = s.x + AWAY;
+  ctx.shadowColor = s.color;
+  ctx.shadowBlur = s.blur * Math.hypot(m.a, m.b);
+  ctx.shadowOffsetX = x * m.a + s.y * m.c;
+  ctx.shadowOffsetY = x * m.b + s.y * m.d;
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  const shape = (d: number) => ({ x: b.x - d - AWAY, y: b.y - d, width: b.width + 2 * d, height: b.height + 2 * d });
+  if (s.inset) {
+    // A frame around the box with the (shrunken) box as its hole: its shadow falls inward.
+    const big = Math.max(b.width, b.height) + s.blur * 2 + Math.abs(s.x) + Math.abs(s.y) + 64;
+    const outer = shape(big);
+    ctx.rect(outer.x, outer.y, outer.width, outer.height);
+    boxPath(ctx, shape(-s.spread), expandCorners(r, -s.spread));
+    ctx.fill('evenodd');
+  } else {
+    rounded(ctx, shape(s.spread), expandCorners(r, s.spread));
+    ctx.fill();
+  }
+}
+/** Shadows blurred by more than this many canvas pixels are painted small and scaled up. */
+const SOFT_SHADOW = 16;
+/**
+ * Soft shadows, painted once at about 4 pixels per standard deviation and kept: scaled up, they're the
+ * same to within a level. Safari blurs a shadow on the CPU at full size in the canvases that are kept in
+ * memory (`paintInto`). A sheet's own shadow, 50 px wide, took 28 ms there on a Mac, in the first frame
+ * of every menu opened over the sheet, and several times that on an iPhone. Keyed by what decides the
+ * pixels; the least recently used of 64 goes first.
+ */
+const softShadows = new Map<string, AnyCanvas>();
+function softShadow(ctx: PaintContext, s: Shadow, b: Rect, r: Corners | undefined) {
+  const res = SOFT_SHADOW / 2 / s.blur;
+  // All of an outer shadow (to three standard deviations), or what an inset one shows in its box.
+  const region = s.inset ? b : grow(b, Math.max(0, s.spread) + 1.5 * s.blur + Math.max(Math.abs(s.x), Math.abs(s.y)));
+  const width = Math.ceil(region.width * res),
+    height = Math.ceil(region.height * res);
+  if (!(width > 0 && height > 0) || width * height > 1e6) return false;
+  const key = [s.inset, s.x, s.y, s.blur, s.spread, s.color, b.width, b.height, JSON.stringify(r)].join('|');
+  let kept = softShadows.get(key);
+  if (kept) softShadows.delete(key);
+  else {
+    kept = newCanvas(width, height);
+    const small = kept.getContext('2d', { willReadFrequently: true }) as PaintContext;
+    small.setTransform(res, 0, 0, res, -region.x * res, -region.y * res);
+    castShadow(small, s, b, r);
+    if (softShadows.size >= 64) softShadows.delete(softShadows.keys().next().value!);
+  }
+  softShadows.set(key, kept);
+  ctx.drawImage(kept, region.x, region.y, width / res, height / res);
+  return true;
+}
+/**
  * Shadows as CSS draws them. Outer ones sit beneath the box and are clipped out of it (they don't
- * show through a translucent background); inset ones fall inside the padding box. Canvas shadow
- * blur and offsets ignore the transform, so they are scaled to the tile's pixels here.
+ * show through a translucent background); inset ones fall inside the padding box.
  */
 function shadowPainter(shadows: Shadow[], b: Rect, r: Corners | undefined, inset: boolean): Painter | undefined {
   const layers = shadows.filter((s) => s.inset === inset);
   if (!layers.length) return;
   return (ctx) => {
-    const m = ctx.getTransform();
+    const m = ctx.getTransform(),
+      scale = Math.hypot(m.a, m.b);
     // CSS paints the first shadow on top.
     for (let i = layers.length - 1; i >= 0; i--) {
       const s = layers[i];
@@ -670,24 +727,7 @@ function shadowPainter(shadows: Shadow[], b: Rect, r: Corners | undefined, inset
         boxPath(ctx, b, r);
       }
       ctx.clip('evenodd');
-      ctx.shadowColor = s.color;
-      ctx.shadowBlur = s.blur * Math.hypot(m.a, m.b);
-      ctx.shadowOffsetX = (s.x + AWAY) * m.a;
-      ctx.shadowOffsetY = s.y * m.d;
-      ctx.fillStyle = '#000';
-      ctx.beginPath();
-      const shape = (d: number) => ({ x: b.x - d - AWAY, y: b.y - d, width: b.width + 2 * d, height: b.height + 2 * d });
-      if (inset) {
-        // A frame around the box with the (shrunken) box as its hole: its shadow falls inward.
-        const big = Math.max(b.width, b.height) + s.blur * 2 + Math.abs(s.x) + Math.abs(s.y) + 64;
-        const outer = shape(big);
-        ctx.rect(outer.x, outer.y, outer.width, outer.height);
-        boxPath(ctx, shape(-s.spread), expandCorners(r, -s.spread));
-        ctx.fill('evenodd');
-      } else {
-        rounded(ctx, shape(s.spread), expandCorners(r, s.spread));
-        ctx.fill();
-      }
+      if (!(s.blur * scale > SOFT_SHADOW && softShadow(ctx, s, b, r))) castShadow(ctx, s, b, r);
       ctx.restore();
     }
   };
