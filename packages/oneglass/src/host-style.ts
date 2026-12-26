@@ -1,5 +1,5 @@
 /**
- * What a lens reads from its element's computed style: the corner radius the glass should take
+ * What a lens reads from its element's computed style: the corner radii the glass should take
  * when its material leaves `radius` unset, and whether the element's color scheme is dark. Also
  * shared listeners for the media queries that change how glass resolves.
  */
@@ -17,14 +17,15 @@ function length(value: string, basis: number) {
   return value.trim().endsWith('%') ? (n / 100) * basis : n;
 }
 
-/** The largest corner's radius in CSS px, elliptical corners taking their shorter axis. */
-export function cssRadius(style: CSSStyleDeclaration, width: number, height: number) {
-  let radius = 0;
-  for (const corner of corners) {
+/** Corner radii in CSS px: top left, top right, bottom right, bottom left. */
+export type Corners = [number, number, number, number];
+
+/** Each corner's radius in CSS px, elliptical corners taking their shorter axis. */
+export function cssRadii(style: CSSStyleDeclaration, width: number, height: number) {
+  return corners.map((corner) => {
     const [h = '0', v = h] = (style[corner] || '0').split(/\s+/);
-    radius = Math.max(radius, Math.min(length(h, width), length(v, height)));
-  }
-  return radius;
+    return Math.min(length(h, width), length(v, height));
+  }) as Corners;
 }
 
 const darkQuery = '(prefers-color-scheme: dark)',
@@ -56,7 +57,7 @@ export function onMediaChange(listener: () => void, signal: AbortSignal) {
 
 /** The style-derived context of one lens host. */
 export interface HostStyle {
-  radius: number;
+  corners: Corners;
   dark: boolean;
   /** The element's layout size, for presets whose rim is sized to the glass. */
   size: { width: number; height: number };
@@ -65,5 +66,5 @@ export function readHostStyle(host: HTMLElement): HostStyle {
   const style = getComputedStyle(host),
     width = host.offsetWidth,
     height = host.offsetHeight;
-  return { radius: cssRadius(style, width, height), dark: usesDarkScheme(style), size: { width, height } };
+  return { corners: cssRadii(style, width, height), dark: usesDarkScheme(style), size: { width, height } };
 }

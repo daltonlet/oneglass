@@ -9,7 +9,7 @@ import { onMediaChange, prefersReducedTransparency } from './host-style';
 import { lensMaterial, type MaterialChangeOptions } from './lens-material';
 import { chromeElastic } from './scroll-elastic';
 import { elementScroll } from './scroll-source';
-import { visibleArea } from './viewport';
+import { onLateLayout, visibleArea } from './viewport';
 import {
   contains,
   expand,
@@ -1878,6 +1878,8 @@ export function createGlassEngine({
     };
     window.addEventListener('resize', reposition, { signal });
     window.visualViewport?.addEventListener('resize', reposition, { signal });
+    // Bars that moved only now were read, and their glass measured, where they had been.
+    onLateLayout(() => invalidate('late-layout'), signal);
     window.visualViewport?.addEventListener('scroll', wake, { signal });
     // Chrome on macOS rubber-bands an element scroller in the compositor: its scrollTop stays at
     // the edge and nothing in layout moves, so a lens beside it would show the content standing

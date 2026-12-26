@@ -1,3 +1,5 @@
+import type { Corners } from './host-style';
+
 /**
  * The look of a piece of glass. Every field is optional: unset fields take the preset's value
  * when a preset is used, and otherwise the default listed here. Lengths are CSS pixels, angles
@@ -49,7 +51,7 @@ export interface GlassMaterial {
 
   /**
    * Corner radius of the glass, in CSS px. Left unset, it follows the element's CSS
-   * `border-radius` (the largest corner, percentages resolved), so a pill styled with
+   * `border-radius` (each corner's own, percentages resolved), so a pill styled with
    * `border-radius: 999px` gets pill-shaped glass with nothing more to set. Set it to give the glass
    * a different shape from the box. A value above half the short side makes a pill or circle.
    * @default the element's border-radius
@@ -423,6 +425,8 @@ export type ResolvedMaterial = { [K in Numeric]: number } & {
   tintColor: string;
   /** `tintColor` as linear-ish sRGB channels in 0..1, resolved on the page. */
   tintRGB: [number, number, number];
+  /** Where the corners differ, each one's radius; `radius` is then the largest. */
+  corners?: Corners;
 };
 
 export const defaults: ResolvedMaterial = {
@@ -895,8 +899,8 @@ export const presetGroups: { name: 'apple' | 'oneglass'; label: string; presets:
 export interface MaterialContext {
   /** Whether the element's used color scheme is dark. */
   dark: boolean;
-  /** The element's CSS border-radius in CSS px, for a material that leaves `radius` unset. */
-  radius?: number;
+  /** The element's CSS border-radius in CSS px, corner by corner, for a material that leaves `radius` unset. */
+  corners?: Corners;
   /** The element's size in CSS px, for presets whose rim is sized to the glass (`regular`, `clear`). */
   size?: { width: number; height: number };
   /** The user asked for reduced transparency: make the glass nearly opaque. */
@@ -991,8 +995,10 @@ export function resolveMaterial(material: GlassMaterial, context: MaterialContex
     ...(material.pressed ? preset?.pressed : undefined),
     ...ownFields(material, preset),
   };
-  if (merged.radius === undefined && context.radius !== undefined) merged.radius = context.radius;
+  const own = merged.radius === undefined ? context.corners : undefined;
+  if (own) merged.radius = Math.max(...own);
   const out = normalize(merged);
+  if (own?.some((r) => r !== own[0])) out.corners = own;
   if (context.reduceTransparency && !out.inspection) {
     // As iOS does: the material turns nearly opaque, in the scheme's system background.
     out.clarity = 0;

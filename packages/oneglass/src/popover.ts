@@ -1,7 +1,7 @@
 import { absorbPress } from './absorb';
 import { covered, reducedMotion, springEasing, springTransform, type SpringSpec } from './motion';
 import { addPageRules } from './page-rules';
-import { fixedOrigin, followers, KEYBOARD_SCROLL_MS, TOOLBARS, typingIn, visibleArea } from './viewport';
+import { fixedOrigin, followers, KEYBOARD_SCROLL_MS, onLateLayout, TOOLBARS, typingIn, visibleArea } from './viewport';
 
 export type PopoverSide = 'below' | 'above';
 
@@ -520,6 +520,7 @@ export function anchorPopover(
   // doesn't.
   const replace = () => opened && place();
   window.addEventListener('resize', replace, on);
+  onLateLayout(replace, events.signal);
   // (iOS scrolls the page, Chrome only the visual viewport.)
   const vv = window.visualViewport;
   vv?.addEventListener('scroll', () => keyboardMoving() && replace(), on);

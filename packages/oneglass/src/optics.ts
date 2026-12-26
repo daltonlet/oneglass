@@ -13,7 +13,7 @@ void main() {
 // Material uniforms shared by every program that shades glass.
 const MATERIAL = `
 uniform vec4 optics;   // refraction, blur, dispersion, bevel
-uniform vec4 shape;    // radius, curvature, magnify x, magnify y
+uniform vec4 shape;    // radius (the largest corner's), curvature, magnify x, magnify y
 uniform vec4 tone;     // lift, gain, curve, saturation
 uniform vec4 tinting;  // tint, rgb
 uniform vec4 gleam;    // specular, width, power, glint
@@ -134,6 +134,7 @@ uniform sampler2D softly; // the clear layer's own, lighter frost
 uniform float softened;  // whether it has one
 uniform vec2 softOrigin, softSpan;
 uniform vec2 edging;     // outline, its share along the top and bottom
+uniform vec4 corners;    // each corner's radius: top left, top right, bottom right, bottom left
 ${MATERIAL}
 out vec4 color;
 vec4 sampleAt(vec2 p) { return texture(backdrop, (origin + p) / sheetSize); }
@@ -182,19 +183,21 @@ void main() {
   if (any(lessThan(p, clipBox.xy)) || any(greaterThan(p, clipBox.zw))) { color = vec4(0.0); return; }
   vec2 halfSize = (lensSize - vec2(shapeInset.y + shapeInset.w, shapeInset.x + shapeInset.z)) * 0.5;
   vec2 shapeCenter = vec2(shapeInset.w, shapeInset.x) + halfSize;
-  float r = min(shape.x, min(halfSize.x, halfSize.y));
+  // The corner this quarter of the glass has. (Along the middles, where quarters meet, it has no say.)
+  vec2 local = p - shapeCenter, n;
+  vec2 pair = local.y < 0.0 ? corners.xy : corners.wz;
+  vec2 r = min(vec2(local.x < 0.0 ? pair.x : pair.y, shape.x), min(halfSize.x, halfSize.y)); // its own, the largest
   // The outline runs just outside the glass, which makes room for it inside the element's box.
   float room = edging.x > 0.0 && inspection < 0.5 ? min(${OUTLINE_WIDTH}, 0.1 * min(halfSize.x, halfSize.y)) : 0.0;
   halfSize -= room;
   r = max(r - room, 0.0);
-  vec2 local = p - shapeCenter, n;
-  float sd = roundedBox(local, halfSize, r, form.y, n);
+  float sd = roundedBox(local, halfSize, r.x, form.y, n);
   float aa = max(fwidth(sd), 0.001);
   float coverage = clamp(0.5 - sd / aa, 0.0, 1.0);
   if (coverage <= 0.0 && sd >= room) { color = vec4(0.0); return; }
   if (inspection > 0.5) { color = sampleAt(p); color.a *= coverage; return; }
   float depth = max(-sd, 0.0);
-  float x = bevelShare(depth, halfSize, r);
+  float x = bevelShare(depth, halfSize, r.y);
   float profile = bend(x);
   vec2 straight = shapeCenter + local / shape.zw;
   vec2 bent = straight + n * reached(profile, depth, halfSize, n);
@@ -747,6 +750,7 @@ export function makeOptics(
     layerKey = '';
   function setMaterial(at: (key: string) => WebGLUniformLocation | null, m: ResolvedMaterial) {
     gl.uniform4f(at('optics'), m.refraction, m.blur, m.dispersion, m.bevel);
+    gl.uniform4fv(at('corners'), m.corners ?? [m.radius, m.radius, m.radius, m.radius]);
     gl.uniform4f(at('shape'), m.radius, m.curvature, m.magnify, m.magnifyY || m.magnify);
     gl.uniform4f(at('tone'), m.lift, m.gain, m.curve, m.saturation);
     gl.uniform4f(at('tinting'), m.tint, ...m.tintRGB);
