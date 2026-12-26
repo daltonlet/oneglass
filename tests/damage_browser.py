@@ -17,6 +17,9 @@ A real change in the same place is still seen.
 A theme set around a scroller (a class or an attribute on its wrapper) reaches the glass in it, and
 moving that wrapper reads nothing.
 
+Things that painted nothing and now do (hidden and then shown, faded in from nothing, then both once
+more) show in the glass over them, though nothing around them changed.
+
 And re-reads while scrolling: the flowing glass reads the page again as lenses come into view,
 skipping subtrees whose extent (recorded by the last read of the same content) misses the area.
 After scrolling through the page, every on-screen panel must match a full repaint.
@@ -50,6 +53,12 @@ NEST = """() => { const s = document.createElement('div'); s.id = 'nest';
   document.querySelector('.bench-field').prepend(s); }"""
 SCROLL_NEST = """async (by) => { const s = document.getElementById('nest');
   for (let i = 0; i < 12; i++) { s.scrollTop += by / 12; await new Promise(r => requestAnimationFrame(r)); } }"""
+# One box that isn't displayed and one that's transparent, side by side over the bands: under the bar, and read by the panels there.
+UNSEEN = """() => { const h = document.createElement('div');
+  h.innerHTML = `<div id="gone" hidden style="position:absolute;left:0;width:50%;top:900px;height:420px;background:#e11"></div>
+    <div id="clear" style="position:absolute;left:50%;width:50%;top:900px;height:420px;background:#11e;opacity:0;transition:opacity .25s"></div>`;
+  document.querySelector('.bench-field').append(h); }"""
+SEEN = "(on) => { document.getElementById('gone').hidden = !on; document.getElementById('clear').style.opacity = on ? 1 : 0; }"
 # A scroller with a scene of its own, whose colors come from a theme attribute on its wrapper.
 THEMED = """() => { const t = document.createElement('div'); t.id = 'themed'; t.dataset.theme = 'light';
   // The page's own glass leaves it out, so what's counted is the scroller's.
@@ -143,6 +152,30 @@ with sync_playwright() as playwright:
             scrolled = page.evaluate(PANELS)
             page.evaluate(FULL)
             assert scrolled and scrolled == page.evaluate(PANELS), 'panels painted from skipping re-reads differ from a full repaint'
+            page.close()
+
+            # What was hidden or transparent when the glass last read it, and isn't now.
+            page = browser.new_page(viewport={'width': 440, 'height': 796}, device_scale_factor=3)
+            page.goto(f'{args.url}/playground/bench.html?n=12')
+            page.wait_for_function('window.__bench')
+            page.evaluate(UNSEEN)
+            page.evaluate('__bench.ready()')
+            page.evaluate("() => scrollBy(0, document.getElementById('clear').getBoundingClientRect().top - 20)")
+            page.wait_for_timeout(1500)
+            full_reads = lambda: page.evaluate("__bench.engine.stats().invalidations.mutation ?? 0")
+            without, bare, before = page.evaluate(PANELS), bar(), full_reads()
+            for time in ('first', 'second'):
+                page.evaluate(SEEN, True)
+                page.wait_for_timeout(1200)
+                shown, shown_bar = page.evaluate(PANELS), bar()
+                assert full_reads() == before, 'showing them repainted everything, so this tests nothing'
+                assert shown != without and shown_bar != bare, f'the glass did not see hidden content appear ({time} time)'
+                if time == 'first':
+                    page.evaluate(SEEN, False)
+                    page.wait_for_timeout(1200)
+                    assert page.evaluate(PANELS) == without and bar() == bare, 'the glass still shows what is hidden again'
+            page.evaluate(FULL)
+            assert shown == page.evaluate(PANELS) and shown_bar == bar(), 'the glass over what appeared differs from a full repaint'
             page.close()
 
             # Writes that change nothing: no damage, no invalidation, no scene read.

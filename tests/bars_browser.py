@@ -27,7 +27,8 @@ sheet woke each other for as long as it was open. So:
   had its glass measured while the menu held it small;
 - carried: scrolling a form in a sheet draws at most half of its fields a frame, none of them far from where
   it is, and paints nothing but those that come into view, which show the sheet as soon as they're in it and
-  not the page beside it; in a sheet with a background of its own it draws only those that come into view;
+  not the page beside it; in a sheet with a background of its own it draws only those that come into view,
+  also when the sheet itself is what scrolls, and they show that background, not the page behind it;
   chips scrolling over a picture still follow it on every frame; and all of them show what a full repaint
   shows once they rest;
 - order: a bar behind the glass still shows in it (the sheet's, over the header), and one that covers
@@ -509,6 +510,12 @@ SHOWN = """([s, stem]) => { const port = document.querySelector(s).getBoundingCl
   return [...document.querySelectorAll(s + ' [data-glass-lens]')].filter(h => { const b = h.getBoundingClientRect(); return h.id.startsWith(stem) && b.top > port.top && b.bottom < port.bottom && b.left >= port.left && b.right <= port.right; }).map(h => h.id); }"""
 
 
+# How colorful a kept picture is: how far apart its red, green and blue are, on average.
+TINT = """(name) => { const d = __kept[name].data; let sum = 0;
+  for (let i = 0; i < d.length; i += 4) sum += Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]);
+  return +(sum / (d.length / 4)).toFixed(1); }"""
+
+
 def carried(page, name):
     page.goto(args.url.rstrip('/') + '/playground/bars.html?long')
     page.wait_for_function("window.__sheet && ['#back', '#tabs', '#chip1'].every(s => document.querySelector(s).dataset.glass === 'live')", timeout=10000)
@@ -567,6 +574,34 @@ def carried(page, name):
         mean, most = difference(page, id + ' carried', id, f'{name} {id}')
         print(f'  {name}: {id} as it was carried, against at rest: mean {mean:.2f}, 99.9% within {most}')
         assert mean < 1.5, f'{name}: {id} was wrong while it was carried ({mean:.2f}, {most})'
+
+    # The same sheet, scrolling itself instead of a box in it: its fields aren't fixed glass, over the page.
+    page.goto(args.url.rstrip('/') + '/playground/bars.html?long=self')
+    page.wait_for_function("window.__sheet && document.querySelector('#back').dataset.glass === 'live'", timeout=10000)
+    page.evaluate('__plain.hidden = false')
+    page.wait_for_function("document.querySelector('#own1').dataset.glass === 'live'", timeout=4000)
+    page.wait_for_timeout(900)
+    own = page.evaluate(WORK, CARRY % ('#plain', 'false', 0, 5))
+    page.wait_for_timeout(400)
+    tints = {}
+    for id in page.evaluate(SHOWN, ['#plain', 'own']):
+        page.evaluate(KEEP, ['#' + id, id])
+        tints[id] = page.evaluate(TINT, id)
+    print(f"  {name}: the same in a sheet that scrolls itself: {own}, colors in the white sheet's fields {tints}")
+    assert len(tints) >= 2 and max(tints.values()) < 12, f"{name}: fields in a sheet that scrolls itself show the page behind it: {tints}"
+    # Closed, and opened again under half the screen, where it counts as a bar; twice.
+    for time in ('second', 'third'):
+        page.evaluate("__plain.hidden = true; __plain.style.top = '460px'; __plain.scrollTop = 0")
+        page.wait_for_timeout(500)
+        page.evaluate('__plain.hidden = false')
+        page.wait_for_timeout(900)
+        tints = {}
+        for id in page.evaluate(SHOWN, ['#plain', 'own']):
+            page.evaluate(KEEP, ['#' + id, id])
+            tints[id] = page.evaluate(TINT, id)
+        print(f'  {name}: that sheet open a {time} time, lower: colors {tints}')
+        assert len(tints) >= 2 and max(tints.values()) < 12, f'{name}: the sheet is missing from its fields the {time} time: {tints}'
+    assert own['frames'] <= 30 and own['MB'] <= 50, f'{name}: glass that a scroller carries was drawn again: {own}'
 
 
 with sync_playwright() as playwright:

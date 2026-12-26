@@ -127,13 +127,22 @@
         background: #fffffff0;
         backdrop-filter: blur(20px);
       }
-      #plain[hidden] {
+      #plain[hidden],
+      #plain.self[hidden] {
         display: none;
       }
       #plain .fields {
         flex: 1;
         min-height: 0;
         overflow-y: auto;
+      }
+      /* The sheet itself scrolls (?long=self). */
+      #plain.self {
+        display: block;
+        overflow-y: auto;
+      }
+      #plain.self .fields {
+        overflow: visible;
       }
       #plain footer {
         padding: 14px;
@@ -198,9 +207,12 @@
         </div>
       </div>
     </dialog>
-    <div id="plain" hidden>
-      <div class="fields"></div>
-      <footer>A dark footer</footer>
+    <!-- (In a wrapper, as in an app: opening it changes nothing around it.) -->
+    <div>
+      <div id="plain" hidden>
+        <div class="fields"></div>
+        <footer>A dark footer</footer>
+      </div>
     </div>
     <script type="module" src="/playground/bars.ts"></script>
   </body>

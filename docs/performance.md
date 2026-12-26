@@ -162,7 +162,7 @@ Then scrolling inside a sheet (2026-12-26). Every field in it was drawn again on
 
 The same app page in Safari's WebKit (440 × 796 @2, production build, the second of two scripted scrolls of 2 s through a sheet with 11 or 12 glass fields):
 
-| Scrolling                               | 0.4.4                                  | Now                       |
+| Scrolling                               | 0.4.4                                  | 0.5.0                     |
 | --------------------------------------- | -------------------------------------- | ------------------------- |
 | The app's own sheet, light              | 73 fps, 48 late frames, 279 MB         | 120 fps, 0 late, 0 MB     |
 | The app's own sheet, dark               | 71 fps, 60 late frames, 326 MB         | 120 fps, 0 late, 0 MB     |
