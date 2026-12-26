@@ -107,13 +107,33 @@ Then a finger found two more, on `playground/bars.html` in the same WebKit (440 
 | Uploads for one opening       | 245 MB             | 8 MB              |
 | First frame of the first sheet | 155 ms            | 35–50 ms          |
 
-Every opening still starts with a frame of about 28 ms, most of it handing the sheet's content to WebGL in three layers. Painting those in memory instead made it slower (36 ms).
+Every opening still started with a frame of about 28 ms, most of it handing the sheet's content to WebGL in three layers. Painting those in memory instead made it slower (36 ms) as long as each held the whole sheet; see the next part.
+
+Then a select with a glass search field, as an app builds one from `GlassPopover` and `GlassSearchField` (2026-12-25). It dropped about 45 frames on every opening from a sheet, where a plain select dropped 2. The field is glass on the list's glass on the sheet's, and all three change size while the list opens:
+
+- **The list read the whole sheet again on every frame.** The button beside it springs back for half a second, and each step was a change in the sheet: 55 repaints, 124 MB. Changes that stay inside other glass now wait until the list has opened (`later`).
+- **The field read the list again at every size.** A panel that grows by a transform takes its content along, so the last picture is scaled with it, and read again before it gets soft and once at rest.
+- **The list painted all of the sheet to begin with.** Now it's what the list will lie on once it's open (`openBox`). Layers of that size are faster in memory: about 1 ms each to WebGL instead of 4.
+- **The field was drawn again on every frame.** Lenses in motion share one WebGL canvas, and Safari takes as long to copy a small lens out of it as the whole canvas is large. So one copy less counts for more than what the copy holds, and the shared canvas has to stay small. A field in a list that's growing is now drawn about ten times a second; its last picture grows with it meanwhile.
+
+The same app page in Safari's WebKit (440 × 860 @2, production build, 3 loads), frames missed at 120 Hz:
+
+| Opening a select with a search field | 0.4.2                      | Now                      |
+| ------------------------------------ | -------------------------- | ------------------------ |
+| In a sheet, first                    | 43–46                      | 7–11                     |
+| In a sheet, later                    | 44–48                      | 6–8                      |
+| In a sheet, engine and uploads       | 344–353 ms, 152–160 MB     | 66–73 ms, 6 MB           |
+| On the page, first                   | 12–15                      | 9–11                     |
+| On the page, later                   | 6                          | 5–7                      |
+| On the page, engine and uploads      | 128–133 ms, 47 MB          | 60–70 ms, 3.5 MB         |
+
+With no glass at all it misses 1 or 2. What's left is mostly copying. Measure with the Simulator shut down: a page running in it takes frames from this one.
 
 Two ways to be fooled here, both of which happened: opening things by script skips the press, and macOS keeps compiled shaders on disk, so after a few loads a first visit can't be reproduced unless the shaders' source changes.
 
 What counts as a bar: a `fixed` or `sticky` element with a positive `z-index`, on its own rather than inside something transformed, translucent, filtered or cut off by a scroller. For glass on the page it also has to cover less than half the screen. Everything else is painted as before.
 
-Left: with the page moving, a sheet's glass still draws at full size each frame, and so does the glass of a select open over it. Without any of our glass the same page runs at 112–114 fps. `tests/bars_browser.py` counts the work.
+Left: with the page moving, a sheet's glass still draws at full size each frame, and so does the glass of a select open over it. Without any of our glass the same page runs at 112–114 fps. `tests/bars_browser.py` counts the work (the list with a search field is its `search` part).
 
 ## Checking
 

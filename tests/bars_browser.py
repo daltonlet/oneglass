@@ -15,6 +15,9 @@ sheet woke each other for as long as it was open. So:
 - select: a select opened from the sheet doesn't repaint the sheet around it, does nothing once it's
   open, follows the page and the sheet's own scrolling without repainting as the page moves, and shows
   what a full repaint shows;
+- search: a list with a glass search field (glass on the list's glass on the sheet's), opened from the
+  sheet by touch, repaints neither the sheet nor itself as it grows, does nothing once it's open, and
+  shows what a full repaint shows, the field too, also as the page moves under all three;
 - tap: by touch, with the button springing under the finger on every frame, that's still so for the
   select and for the fields around it, and nothing is compiled in the first openings: the page did
   that while it was idle;
@@ -33,7 +36,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
 parser.add_argument('--channel')
-parser.add_argument('--only', nargs='+', help='still scroll drift same select tap changes order menu ride')
+parser.add_argument('--only', nargs='+', help='still scroll drift same select search tap changes order menu ride')
 parser.add_argument('--verbose', action='store_true')
 args = parser.parse_args()
 
@@ -196,6 +199,38 @@ TAP = """(async () => { const el = document.querySelector('%s'), b = el.getBound
   el.dispatchEvent(new PointerEvent('pointerdown', {...at, buttons: 1})); await new Promise(r => setTimeout(r, 70));
   el.dispatchEvent(new PointerEvent('pointerup', at)); el.dispatchEvent(new MouseEvent('click', {...at, detail: 1}));
   await new Promise(r => setTimeout(r, 800)); return 0; })"""
+
+
+def search(page, name):
+    glass = {'list': '#owner-glass', 'field': '#owner-field'}
+    # (A made-up finger can't be captured.)
+    page.add_init_script("Element.prototype.setPointerCapture = () => {};")
+    page.goto(args.url.rstrip('/') + '/playground/bars.html?search')
+    page.wait_for_function("window.__finder && document.querySelector('#back').dataset.glass === 'live'", timeout=10000)
+    page.wait_for_timeout(2500)
+    opened(page)
+    for when in ('first', 'second'):
+        work = page.evaluate(WORK, TAP % '#owner')
+        print(f'  {name}: a {when} tap on a list with a search field: {work}')
+        assert page.evaluate('__finder.open'), f'{name}: the tap should open the list'
+        assert work['MB'] <= 20, f'{name}: glass repainted as the list opened: {work}'
+        page.wait_for_timeout(600)
+        if when == 'first':
+            page.evaluate('__finder.set(false)')
+            page.wait_for_timeout(900)
+    work = page.evaluate(WORK, WAIT)
+    print(f'  {name}: the list open and still: {work}')
+    assert work['uploads'] <= 2 and work['frames'] <= 4, f'{name}: an open list keeps drawing: {work}'
+    matches(page, name, 'once open', glass)
+    work = page.evaluate(WORK, SCROLL % 6)
+    print(f'  {name}: 90 frames of the page moving under all of it: {work}')
+    assert work['MB'] <= 60, f'{name}: the list repainted as the page moved: {work}'
+    page.wait_for_timeout(500)
+    matches(page, name, 'after the page moved', glass)
+    page.evaluate('__finder.set(false)')
+    page.wait_for_timeout(900)
+    matches(page, name, 'after the list closed')
+    closed(page)
 
 
 def tap(page, name):
@@ -385,7 +420,7 @@ with sync_playwright() as playwright:
     for name in args.browsers:
         browser = getattr(playwright, name).launch(**({'channel': args.channel} if args.channel and name == 'chromium' else {}))
         failures = []
-        for part in (still, scroll, drift, same, select, tap, changes, order, menu, ride):
+        for part in (still, scroll, drift, same, select, search, tap, changes, order, menu, ride):
             if args.only and part.__name__ not in args.only:
                 continue
             page = browser.new_page(viewport={'width': 440, 'height': 860}, device_scale_factor=2)

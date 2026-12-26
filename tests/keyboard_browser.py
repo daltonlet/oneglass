@@ -16,7 +16,12 @@ touch there too: only a real keyboard scrolls the page to the field.)
   screen whole; the person's own scrolling, later, carries it along with the page as ever;
 - typing: letters, Home and End stay in the field, rows that don't match are gone, the field doesn't
   move as the list under it shrinks, and the arrows lead from it into the rows that are left;
-- pinch: zooming the page in moves nothing.
+- pinch: zooming the page in moves nothing;
+- held: over a page that scrolls itself, a sheet with a field in use stays where it is on the screen, and
+  so does the list open from it: a phone moves its view over what's fixed first, by the keyboard's
+  height, and took them along. It goes along with the browser's own scroll to the field, and back to its
+  place once the keyboard is gone;
+- own: a field low in the sheet comes out from under the keyboard, over a page that is moving too.
 """
 import argparse
 from playwright.sync_api import sync_playwright
@@ -25,7 +30,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
 parser.add_argument('--channel')
-parser.add_argument('--only', nargs='+', help='fits pans late typing pinch')
+parser.add_argument('--only', nargs='+', help='fits pans late typing pinch held own')
 args = parser.parse_args()
 
 WIDTH, HEIGHT, KEYBOARD, INSET = 440, 796, 322, 16
@@ -206,11 +211,83 @@ def pinch(page, name):
     closed(page, 'top')
 
 
+# Move the page `by` px as a phone with its keyboard up does: the view over the page first, `most` px at
+# most, and then the page. Where things are on the screen at each step, a frame after.
+MOVE = """async ({by, steps, height, most, ids}) => {
+  const vv = visualViewport, from = {view: vv.offsetTop, page: scrollY}, seen = [];
+  for (let i = 1; i <= steps; i++) {
+    const at = from.view + from.page + by * i / steps, view = Math.min(most, Math.max(0, at - from.page));
+    scrollTo(0, at - view);
+    for (const [key, value] of [['height', height], ['offsetTop', view], ['pageTop', scrollY + view]])
+      Object.defineProperty(vv, key, {value, configurable: true});
+    vv.dispatchEvent(new Event('scroll'));
+    await new Promise(r => requestAnimationFrame(() => setTimeout(r)));
+    seen.push(ids.map(id => Math.round((document.querySelector(id).getBoundingClientRect().top - view) * 10) / 10));
+  }
+  return seen;
+}"""
+PLACE = "document.querySelector('#sheet .lg-dialog-place')"
+UP = {'height': HEIGHT - KEYBOARD, 'offsetTop': 0}
+
+
+def landed(page, name, rest):
+    """The keyboard goes, and the sheet is back, fixed to the screen."""
+    page.evaluate('document.activeElement.blur()')
+    page.evaluate(VIEW, None)
+    page.wait_for_function(f"getComputedStyle({PLACE}).position === 'fixed'", timeout=4000)
+    now = page.evaluate("document.querySelector('#sheet .lg-dialog-panel').getBoundingClientRect().top")
+    print(f'  {name}: with the keyboard gone the sheet is back at {now:.0f}')
+    assert abs(now - rest) <= 1, f'the sheet is at {now}, not back at {rest}'
+
+
+def held(page, name):
+    ids = ['#sheet .lg-dialog-panel', '#inner-panel']
+    page.evaluate('scrollTo(0, 100)')
+    opened(page, 'inner')
+    rest = page.evaluate("document.querySelector('#sheet .lg-dialog-panel').getBoundingClientRect().top")
+    page.wait_for_timeout(300)
+    page.evaluate(VIEW, UP | {'pageTop': page.evaluate('scrollY')})
+    # The browser's own scroll to the field: everything on the screen goes up with it.
+    own = page.evaluate(MOVE, {'by': 50, 'steps': 1, 'height': HEIGHT - KEYBOARD, 'most': KEYBOARD, 'ids': ids})[-1]
+    assert abs(own[0] - (rest - 50)) <= 1, f"the sheet is at {own[0]} after the browser's own scroll by 50 px from {rest}"
+    page.wait_for_timeout(700)
+    seen = [own]
+    for by in (700, -640):
+        seen += page.evaluate(MOVE, {'by': by, 'steps': 40, 'height': HEIGHT - KEYBOARD, 'most': KEYBOARD, 'ids': ids})
+    # (The list may fit itself to the screen again as the first of them comes.)
+    for i, what in enumerate(('sheet', 'list')):
+        tops = [at[i] for at in seen[1:]]
+        print(f'  {name}: the {what} over the moving page: {min(tops):.1f} to {max(tops):.1f}')
+        assert max(tops) - min(tops) <= 1, f'the {what} moved with the page: {tops}'
+    assert abs(seen[1][0] - own[0]) <= 1, f'the sheet jumped from {own[0]} to {seen[1][0]} as the page began to move'
+    landed(page, name, rest)
+    closed(page, 'inner')
+
+
+def own(page, name):
+    page.click('#open')
+    page.wait_for_function("document.querySelector('#sheet .lg-dialog-panel').getAnimations().length === 0")
+    page.wait_for_timeout(300)
+    rest, bottom = page.evaluate("[document.querySelector('#sheet .lg-dialog-panel'), document.querySelector('#own')].map((el, i) => el.getBoundingClientRect()[i ? 'bottom' : 'top'])")
+    assert bottom > HEIGHT - KEYBOARD, f'the field ends at {bottom}, which no keyboard covers'
+    page.evaluate("window.__moving = true; (function move(n) { if (!__moving) return; scrollTo(0, 200 + 150 * Math.sin(n / 20)); requestAnimationFrame(() => move(n + 1)); })(0)")
+    page.wait_for_timeout(300)
+    page.evaluate("document.querySelector('#own').focus({preventScroll: true})")
+    page.evaluate(VIEW, {'height': HEIGHT - KEYBOARD})
+    page.wait_for_timeout(1200)
+    field = page.evaluate("(r => [r.top, r.bottom])(document.querySelector('#own').getBoundingClientRect())")
+    print(f'  {name}: a field that ended at {bottom:.0f} is at {field[0]:.0f} to {field[1]:.0f} of {HEIGHT - KEYBOARD}')
+    assert field[0] >= 0 and field[1] <= HEIGHT - KEYBOARD - 10, f'the keyboard covers the field: {field}'
+    page.evaluate('window.__moving = false')
+    landed(page, name, rest)
+    page.evaluate('__sheet.set(false)')
+
+
 with sync_playwright() as playwright:
     for name in args.browsers:
         browser = getattr(playwright, name).launch(**({'channel': args.channel} if args.channel and name == 'chromium' else {}))
         failures = []
-        for part in (fits, pans, late, typing, pinch):
+        for part in (fits, pans, late, typing, pinch, held, own):
             if args.only and part.__name__ not in args.only:
                 continue
             page = browser.new_page(viewport={'width': WIDTH, 'height': HEIGHT}, device_scale_factor=2)

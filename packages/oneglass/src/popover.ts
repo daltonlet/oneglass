@@ -1,6 +1,6 @@
 import { covered, reducedMotion, springEasing, springTransform, type SpringSpec } from './motion';
 import { addPageRules } from './page-rules';
-import { fixedOrigin, typingIn, visibleArea } from './viewport';
+import { fixedOrigin, followers, KEYBOARD_SCROLL_MS, TOOLBARS, typingIn, visibleArea } from './viewport';
 
 export type PopoverSide = 'below' | 'above';
 
@@ -52,10 +52,6 @@ export interface PopoverOptions {
 
 /** The least height a surface keeps while something is typed into it: a field and four rows. */
 const TYPING_ROOM = 240;
-/** How long (ms) after a keyboard comes up the browser may still scroll the page for the field. */
-const KEYBOARD_SCROLL_MS = 500;
-/** More than a phone browser's toolbars change the height by as they slide away. A keyboard takes more. */
-const TOOLBARS = 150;
 
 /** Rida's contents menu springs. */
 export const popoverOpen: SpringSpec = { dampingRatio: 0.75, response: 0.35 };
@@ -125,6 +121,9 @@ export function anchorPopover(
     followPage = false,
     // The sticky element the anchor is in: the page carries it until it's stuck.
     sticky: HTMLElement | undefined,
+    // What holds the dialog the anchor is in on the screen. A sheet lies in the page while it moves, or
+    // while it's typed in (`dialog.ts`), and then so does what opened from it.
+    holder: HTMLElement | null = null,
     // The anchor's distance from the top of the screen when the surface opened, and that screen's size.
     openedAt = 0,
     openedIn = { width: 0, height: 0 },
@@ -144,6 +143,7 @@ export function anchorPopover(
     mode = topLayer ? 'page' : 'fixed';
     followPage = !topLayer;
     sticky = undefined;
+    holder = topLayer ? anchor.closest<HTMLElement>('.lg-dialog-place') : null;
     for (let el: HTMLElement | null = anchor; el && el !== document.body; el = el.parentElement) {
       const position = getComputedStyle(el).position;
       if (position === 'fixed') {
@@ -216,10 +216,11 @@ export function anchorPopover(
       openedIn = view;
     }
     if (sticky && topLayer) mode = stuck() ? 'fixed' : 'page';
+    if (holder) mode = getComputedStyle(holder).position === 'absolute' ? 'page' : 'fixed';
     // The room there is with the anchor where it was at open, wherever the page has carried both since.
     // (Safari's toolbars slide as the page scrolls. A list whose button had come near the top by then
     // was cut down to two rows.)
-    const at = typing || mode === 'fixed' ? b.top - view.y : openedAt,
+    const at = typing || holder || mode === 'fixed' ? b.top - view.y : openedAt,
       below = view.height - inset - (at + b.height + gap),
       above = at - gap - inset;
     if (choose) {
@@ -273,6 +274,7 @@ export function anchorPopover(
     if (options.content) options.content.style.transformOrigin = `${ox}px ${oy}px`;
   }
 
+  const follow = () => place(false, false);
   const keyboardMoving = () => performance.now() - keyboardAt < KEYBOARD_SCROLL_MS;
 
   const seedScale = () =>
@@ -324,6 +326,7 @@ export function anchorPopover(
     surface.hidden = false;
     if (topLayer && !surface.matches(':popover-open')) surface.showPopover();
     context();
+    if (holder) followers.add(follow);
     place(true);
     surface.dataset.state = 'open';
     hand(true);
@@ -365,6 +368,7 @@ export function anchorPopover(
       motion = [];
       if (topLayer && surface.matches(':popover-open')) surface.hidePopover();
       surface.hidden = true;
+      followers.delete(follow);
     };
     if (reducedMotion()) {
       const fade = surface.animate([{ opacity: from?.opacity ?? 1 }, { opacity: 0 }], {
@@ -511,6 +515,7 @@ export function anchorPopover(
       motion = [];
       melt?.cancel();
       covered.delete(anchor);
+      followers.delete(follow);
       if (topLayer && surface.matches(':popover-open')) surface.hidePopover();
     },
   };

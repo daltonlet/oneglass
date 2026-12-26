@@ -176,6 +176,9 @@ export function strata(list: DisplayList, on: Element): DisplayList[] {
   return layers.map((ops) => ({ ...list, ops }));
 }
 
+/** Whether a transform only moves and scales: then an element's box on the page is all there is to it. */
+const upright = (m: DOMMatrixReadOnly) => m.a > 0 && m.d > 0 && Math.abs(m.b) < 1e-4 && Math.abs(m.c) < 1e-4;
+
 /** The top-layer element a lens is in, if any: a dialog, or a menu's or select's popover. */
 export const overlay = (host: Element) => host.parentElement?.closest('[popover],dialog') ?? undefined;
 
@@ -1580,7 +1583,7 @@ export function readScene(
   function walkInto(el: Element): Extent {
     if (el.hasAttribute('data-glass-canvas') && el.parentElement && (options.over || options.through?.has(el.parentElement))) {
       const shows = () => getComputedStyle(el).visibility !== 'hidden';
-      if (options.laid && (el.parentElement === options.on || (!frame && !grouped && !spill && !clipText && options.laid(el.parentElement)))) {
+      if (options.laid && (el.parentElement === options.on || ((!frame || upright(frame)) && !grouped && !spill && !clipText && options.laid(el.parentElement)))) {
         const rect = local(el.getBoundingClientRect());
         if (shows()) (list.glass ??= []).push({ host: el.parentElement, at: ops.length, rect, clip: clipNow });
         return false;

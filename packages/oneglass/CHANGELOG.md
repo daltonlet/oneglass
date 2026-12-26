@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Faster
+
+- **A select or popover with a glass search field in it opens smoothly from a sheet.** In Safari an opening dropped about 45 frames and now drops 6 to 8, with 6 MB of drawing instead of 155. On the page itself, 47 MB is now 3.5.
+
+### Fixed
+
+- With a phone's keyboard up, a sheet over a page that scrolls itself stays where it is on the screen, and so does the list open from it. Both used to be carried off the top with the page.
+- A field low in a sheet stays clear of the keyboard over such a page too, also when you step to it with the keyboard's arrows.
+
 ## 0.4.2
 
 Menus and selects stay in place while the page scrolls or a phone's keyboard comes up, and show the bar they open from. No API changes.

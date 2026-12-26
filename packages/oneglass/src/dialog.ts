@@ -1,5 +1,5 @@
-import { reducedMotion, rubberBand, springTransform, type SpringSpec } from './motion';
-import { typingIn } from './viewport';
+import { animator, reducedMotion, rubberBand, Spring, springTransform, type SpringSpec } from './motion';
+import { fixedLag, followers, KEYBOARD_SCROLL_MS, keyboardUp, typingIn, visibleArea } from './viewport';
 
 /** Options for `bindDialog`. */
 export interface DialogOptions {
@@ -108,34 +108,131 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
    * the screen, and within a second of a touch, iOS Safari cuts the page off at its toolbar and fills
    * the strip behind it with a flat color. So while it moves, the holder lies in the page instead, at
    * the same spot, and keeps to it if a script scrolls the page. Not while something is being typed in
-   * it: Safari would scroll the page to the field. (A slider has focus once it's been dragged, but no
-   * keyboard.)
+   * it, unless `typed` has it there already: Safari would scroll the page to the field. (A slider has
+   * focus once it's been dragged, but no keyboard.)
    */
   let level = 0,
     settling = 0;
   const pin = (still: boolean) => {
-    if (!sheet || still === !holder.style.position) return;
+    if (!sheet || still === !holder.style.position || (still && typed)) return;
     if (!still && typingIn(panel)) return;
-    level = holder.getBoundingClientRect().top;
-    holder.style.position = still ? '' : 'absolute';
+    lie(!still);
+  };
+  /** In the page, or fixed to the screen, at the same spot. */
+  const lie = (inPage: boolean) => {
+    glide.dispose();
+    level = levelNow();
+    holder.style.position = inPage ? 'absolute' : '';
     holder.style.inset = '';
     keep();
   };
+  const levelNow = () => holder.getBoundingClientRect().top - (holder.style.position ? 0 : fixedLag()) - screenTop();
   const keep = () => {
-    if (holder.style.position) holder.style.inset = `${level - dialog.getBoundingClientRect().top}px 0 auto`;
+    if (holder.style.position)
+      holder.style.inset = `${level + screenTop() - dialog.getBoundingClientRect().top}px 0 auto`;
+    for (const follow of followers) follow();
   };
-  if (sheet)
-    addEventListener(
-      'scroll',
-      () => {
-        if (!holder.style.position) return;
-        keep();
-        // A script that scrolls on every frame has yet to in this one.
-        cancelAnimationFrame(settling);
-        settling = requestAnimationFrame(keep);
-      },
-      on,
-    );
+
+  /**
+   * With a phone's keyboard up, what is fixed to the screen isn't still either. The browser moves its
+   * view over the fixed elements as the page scrolls, by up to the keyboard's height, and only then the
+   * page under them: over a page that scrolls itself, a sheet went off the top as someone typed in it.
+   * So from when the keyboard comes until it's gone (`typed`), the first scroll that isn't the browser's
+   * own puts the sheet in the page too, held where it was on what the keyboard leaves of the screen. Not
+   * sooner: to show a field low in a sheet, Safari moves its view over a fixed one by the keyboard's
+   * height at most, but scrolls one that lies in the page right up to the middle.
+   */
+  let typed = false,
+    // When the keyboard or the focus last moved, after which the browser may scroll once to show the field;
+    // when the page last scrolled; and when a scroll of the browser's began.
+    askedAt = -Infinity,
+    scrolledAt = -Infinity,
+    yieldedAt = -Infinity;
+  const screenTop = () => (typed ? visibleArea().y : 0);
+  const typing = () => {
+    askedAt = performance.now();
+    if (typed === keyboardUp()) return;
+    if (!typed) {
+      if (!opened || !typingIn(panel)) return;
+      typed = true;
+      level = levelNow();
+      return;
+    }
+    level += screenTop();
+    typed = false;
+    if (opened && !motion.length && !grab?.moved) land();
+  };
+  /** Fix it to the screen again, at the bottom: from wherever it was held, it glides there first. */
+  const land = () => {
+    if (typed || !holder.style.position) return;
+    // (Not measured: the page may have scrolled again, unheard yet.)
+    const held = level;
+    lie(false);
+    const rest = levelNow();
+    if (Math.abs(rest - held) < 1 || reducedMotion()) return;
+    lie(true);
+    level = held;
+    keep();
+    home.snap(held);
+    home.to(rest);
+    glide.wake();
+  };
+  // (The holder moves, not the panel, so what opened from the sheet goes along.)
+  const home = new Spring(0, sheetSpring, { displacement: 0.25, speed: 4 });
+  const glide = animator((dt) => {
+    const going = home.step(dt);
+    level = home.value;
+    keep();
+    if (!going && !motion.length && !grab?.moved) pin(true);
+    return going;
+  });
+  /** Bring the field in use out from under the keyboard, the sheet with it, when the browser's scroll for it is undone. */
+  const reveal = () => {
+    const field = document.activeElement;
+    if (!field || !typingIn(panel) || over(field)) return;
+    const { top, bottom } = field.getBoundingClientRect(),
+      view = visibleArea(),
+      hidden = bottom + 16 - view.y - view.height;
+    if (hidden <= 0) return;
+    if (!glide.running) home.snap(level);
+    home.to(level - Math.min(hidden, Math.max(0, top - view.y - 16)));
+    if (reducedMotion()) level = home.target;
+    else glide.wake();
+  };
+  const scrolled = () => {
+    const now = performance.now(),
+      quiet = now - scrolledAt > 250;
+    scrolledAt = now;
+    if (!holder.style.position && !typed) return;
+    if (typed) {
+      const asked = now - askedAt < KEYBOARD_SCROLL_MS || !typingIn(panel);
+      if (!holder.style.position) {
+        // The page was still, and the browser scrolls it to show the field (or back, as the keyboard
+        // goes): the sheet goes along. A page that is on the move already doesn't take it.
+        if (quiet) yieldedAt = asked ? now : -Infinity;
+        if (now - yieldedAt < 350) {
+          level = levelNow();
+          return;
+        }
+        const held = level;
+        lie(true);
+        level = held;
+      }
+      if (asked) reveal();
+    }
+    keep();
+    // A script that scrolls on every frame has yet to in this one.
+    cancelAnimationFrame(settling);
+    settling = requestAnimationFrame(keep);
+  };
+  if (sheet) {
+    addEventListener('scroll', scrolled, on);
+    // (iOS scrolls the page, Chrome only the visual viewport.)
+    window.visualViewport?.addEventListener('scroll', scrolled, on);
+    window.visualViewport?.addEventListener('resize', typing, on);
+    panel.addEventListener('focusin', () => (askedAt = performance.now()), on);
+    panel.addEventListener('focusout', () => (askedAt = performance.now()), on);
+  }
 
   /** How far down a sheet has to go to be gone. */
   const travel = () => panel.offsetHeight + (parseFloat(getComputedStyle(panel).bottom) || 0) + 12;
@@ -154,7 +251,7 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
     if (!opened) return;
     for (const animation of motion) animation.cancel();
     motion = [];
-    pin(true);
+    land();
     if (document.activeElement === dialog) panel.focus({ preventScroll: true });
   };
   const gone = () => {
@@ -163,6 +260,7 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
     for (const animation of motion) animation.cancel();
     motion = [];
     panel.style.transform = dim.style.opacity = '';
+    typed = false;
     pin(true);
   };
 
@@ -407,6 +505,7 @@ export function bindDialog(dialog: HTMLDialogElement, options: DialogOptions = {
     },
     dispose() {
       events.abort();
+      glide.dispose();
       opened = false;
       gone();
       if (added) dim.remove();

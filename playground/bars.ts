@@ -4,10 +4,19 @@
  * menu that opens from the header, over it.
  * Modeled on a real page where scrolling, and the sheet over a moving page, lagged
  * (docs/performance.md, "Bars and panels"). `?worker=off`, `?debug`; `?inline` puts a select and a
- * menu in the page's third band, to scroll with it under both bars. tests/bars_browser.py runs on this
- * page.
+ * menu in the page's third band, to scroll with it under both bars; `?search` puts a list with a glass
+ * search field in the sheet. tests/bars_browser.py runs on this page.
  */
-import { bindDialog, bindMenu, bindSelect, createGlassEngine, type Lens, type PresetName } from 'oneglass';
+import {
+  bindDialog,
+  bindInput,
+  bindMenu,
+  bindPopover,
+  bindSelect,
+  createGlassEngine,
+  type Lens,
+  type PresetName,
+} from 'oneglass';
 
 const params = new URLSearchParams(location.search);
 document.getElementById('bands')!.innerHTML = Array.from(
@@ -48,6 +57,30 @@ const select = ([id, [label, , options]]: [
       </div>
     </div></div>`;
 document.getElementById('selects')!.innerHTML = Object.entries(SELECTS).map(select).join('');
+// A list with a search field, as an app builds one from `GlassPopover` and `GlassSearchField`: the field is glass
+// on the list's glass, which is on the sheet's.
+const search = params.has('search');
+if (search)
+  document.getElementById('selects')!.insertAdjacentHTML(
+    'beforeend',
+    `<div class="field"><span>Owner</span><div class="lg-select">
+      <span class="lg-trigger"><button class="lg-button" id="owner" type="button" data-lens="field"><span><span class="lg-select-face">
+        <span class="lg-select-value">Dot Swan</span>${mark('M1.6 5 5 1.6 8.4 5M1.6 9 5 12.4 8.4 9', '10 14', 'lg-select-chevrons')}
+      </span></span></button></span>
+      <div class="lg-panel lg-popover finder" id="owner-panel" aria-label="Owner" data-glass-exclude hidden>
+        <span class="lg-panel-glass" id="owner-glass" data-lens="menu"></span>
+        <div class="lg-panel-content">
+          <label class="lg-input" id="owner-field" data-lens="field"><input id="owner-search" type="search" placeholder="Search" aria-label="Search" /></label>
+          <div class="results">${['Ann Hale', 'Ben Ito', 'Cora Lund', 'Dot Swan', 'Eli Marsh', 'Fay Quinn', 'Gus Rowe']
+            .map(
+              (name) =>
+                `<button class="lg-menu-item" type="button" data-popover-close><span class="lg-menu-item-label">${name}</span></button>`,
+            )
+            .join('')}</div>
+        </div>
+      </div>
+    </div></div>`,
+  );
 const inline = params.has('inline');
 if (inline)
   document.querySelector('.band:nth-child(3)')!.insertAdjacentHTML(
@@ -92,6 +125,11 @@ if (inline) {
   bindMenu(document.getElementById('act') as HTMLButtonElement, document.getElementById('act-panel')!);
 }
 
+const finder =
+  search && bindPopover(document.getElementById('owner')!, document.getElementById('owner-panel')!, { align: 'start' });
+if (finder)
+  bindInput(document.getElementById('owner-field')!, document.getElementById('owner-search') as HTMLInputElement);
+
 for (const button of document.querySelectorAll('.band > .lg-button'))
   button.addEventListener('click', () => sheet.set(true));
 // "One" sets the page moving under the open sheet, to and fro, until pressed again.
@@ -113,5 +151,6 @@ Object.assign(window, {
   __sheet: sheet,
   __menu: menu,
   __selects: selects,
+  __finder: finder,
   __lenses: lenses,
 });

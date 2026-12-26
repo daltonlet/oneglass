@@ -89,6 +89,32 @@
         flex: 1;
         min-width: 0;
       }
+      .finder {
+        --lg-popover-width: 340px;
+        width: 340px;
+      }
+      .finder > .lg-panel-content {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        box-sizing: border-box;
+        max-height: inherit;
+        padding: 10px;
+      }
+      /* (iOS Safari zooms in on a field with smaller text.) */
+      .finder .lg-input {
+        flex: none;
+        font-size: 16px;
+      }
+      .results {
+        flex: 0 1 286px;
+        min-height: 0;
+        overflow-y: auto;
+        border-radius: 22px;
+      }
+      .results .lg-menu-item {
+        width: 100%;
+      }
       .note {
         margin: 0;
         padding: 10px 12px;
