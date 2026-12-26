@@ -6,7 +6,8 @@
  * (docs/performance.md, "Bars and panels"). `?worker=off`, `?debug`; `?inline` puts a select and a
  * menu in the page's third band, to scroll with it under both bars; `?search` puts a list with a glass
  * search field in the sheet; `?long` makes the form too long for the sheet, and adds the same form in a sheet
- * of the app's own (press "Two") and a row of glass chips over a picture. tests/bars_browser.py runs on this page.
+ * of the app's own (press "Two"; `?long=self` has that sheet itself scroll, not a box in it) and a row of glass
+ * chips over a picture. tests/bars_browser.py runs on this page.
  */
 import {
   bindDialog,
@@ -105,6 +106,7 @@ if (long) {
     ).join('');
   document.getElementById('note')!.insertAdjacentHTML('afterend', rows('row'));
   document.querySelector('#plain .fields')!.innerHTML = rows('own');
+  document.getElementById('plain')!.classList.toggle('self', params.get('long') === 'self');
   document
     .querySelector('.band')!
     .insertAdjacentHTML(

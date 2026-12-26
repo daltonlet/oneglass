@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 Sheets full of glass scroll smoothly, a glass button can be a link, and the press that closes a menu does nothing else.
 
@@ -19,6 +19,8 @@ Sheets full of glass scroll smoothly, a glass button can be a link, and the pres
 
 ### Fixed
 
+- Something hidden or fully transparent when the glass last read the page could stay missing from the glass over it once it showed (a sheet of your own, a banner, content fading in), until something larger changed.
+- Glass in a sheet or panel that is `position: fixed` and scrolls itself showed the page behind the panel instead of the panel's own background, and went wrong as it scrolled. (With the scroller inside the fixed element it was right.)
 - A button that a menu or select had opened over could keep a blurry picture of its glass after the menu closed, the one it had while it was small.
 
 ## 0.4.4

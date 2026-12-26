@@ -128,12 +128,15 @@ export function viewportCarrier(host: HTMLElement): HTMLElement | undefined {
       // Glass nested in other glass (a button in a glass navbar) stays flowing: each fixed lens
       // runs its own scroll sampler, and a bar of small buttons would start one each.
       if (el !== host && el.hasAttribute('data-glass-lens')) return undefined;
+      const scrolls = el !== host && !root && /auto|scroll/.test(s.overflowX + s.overflowY);
       if (s.position === 'fixed' || s.position === 'sticky') {
+        // A sheet that scrolls itself: the host scrolls with its content, over its background.
+        if (scrolls && s.position === 'fixed') return undefined;
         carrier = el;
         sticky = s.position === 'sticky';
       }
       // A scroll container below the carrier: the host scrolls inside it.
-      else if (el !== host && !root && /auto|scroll/.test(s.overflowX + s.overflowY)) return undefined;
+      else if (scrolls) return undefined;
       continue;
     }
     if (

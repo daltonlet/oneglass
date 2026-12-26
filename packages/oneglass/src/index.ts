@@ -1085,6 +1085,18 @@ export function createGlassEngine({
       for (const map of [flowExtents, documentExtents])
         for (const [el, extent] of map) if (extent && intersects(extent, rect)) map.delete(el);
     };
+    /**
+     * What painted nothing has no place a region could meet: hidden, or transparent. After a change to
+     * `el` it may paint, and so may what holds it; after one that restyles what's in it too (`inside`),
+     * so may that. Without this, a sheet opened by an attribute was never read: fields in it showed the
+     * page behind it.
+     */
+    const forgetEmpty = (el: Element, inside: boolean) => {
+      for (const map of [flowExtents, documentExtents]) {
+        for (let at: Element | null = el; at; at = at.parentElement) map.delete(at);
+        if (inside) for (const [other, extent] of map) if (extent === false && el.contains(other)) map.delete(other);
+      }
+    };
     // Fixed lenses share one document display list per content version.
     let documentCache: { version: number; layers: number; area: Rect; list: DisplayList } | undefined;
     // Headers and tab bars, painted apart from the page behind flowing glass.
@@ -1556,6 +1568,7 @@ export function createGlassEngine({
         if (removed) boxes.delete(el);
         if (removed || [...containers].some((c) => c === el || c.contains(el))) region = unite(region, box);
       }
+      for (const container of below < Infinity ? [element] : containers) forgetEmpty(container, true);
       for (const el of changed) {
         if (!el.isConnected) continue;
         const inside = el.getElementsByTagName('*');
@@ -1620,6 +1633,7 @@ export function createGlassEngine({
       });
       for (const bar of barsChanged) {
         const region = barRegion(bar);
+        forgetEmpty(bar, true);
         if (region) damage(region, 'mutation', panel && describe(bar), false, { bar });
       }
       barsChanged.clear();
@@ -1763,6 +1777,7 @@ export function createGlassEngine({
           animated.delete(target);
           // Its final state.
           if (state.rect && target.isConnected) {
+            forgetEmpty(target, false);
             const r = target.getBoundingClientRect();
             hurt(
               unite(state.rect, expand({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height }, 8)),
@@ -1779,6 +1794,7 @@ export function createGlassEngine({
           state.rect = undefined;
           continue;
         }
+        forgetEmpty(target, false);
         hurt(unite(state.rect, rect), promoted, leavesLenses(target, state), target);
         state.rect = rect;
         followed = true;
