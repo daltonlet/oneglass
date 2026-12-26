@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.3
+
+Selects with a search field open smoothly from a sheet, and a sheet stays put while you type in it. No API changes.
 
 ### Faster
 
