@@ -71,12 +71,19 @@ def materials(page, name):
         clearDark: m.resolveMaterial({variant: 'clear'}, {dark: true, size}),
         pressed: m.resolveMaterial({variant: 'regular', pressed: true}, {dark: false}),
         own: m.resolveMaterial({variant: 'regular', bevel: 5}, {dark: false, size}),
+        round: m.resolveMaterial({}, {dark: false, radius: 20}),
+        cut: m.resolveMaterial({}, {dark: false, corners: [20, 20, 8, 8]}),
+        even: m.resolveMaterial({}, {dark: false, corners: [9, 9, 9, 9]}),
+        set: m.resolveMaterial({radius: 5}, {dark: false, corners: [20, 20, 8, 8]}),
         blurs: [blur('regular'), blur('clear'), blur('field')],
       };
     }""")
     bare, large, dark = out['bare'], out['large'], out['clearDark']
     assert (bare['blur'], bare['lift'], bare['tint']) == (14.3, 0.518, 0), f'{name}: bare material isn\'t regular {bare}'
     assert bare['dome'] == 1 and bare['clarity'] == 0.32 and bare['dispersion'] == 0, f'{name}: regular rim {bare}'
+    # The element's radius, as one number or corner by corner; the material's own comes first.
+    shapes = {k: (out[k]['radius'], out[k].get('corners')) for k in ('round', 'cut', 'even', 'set')}
+    assert shapes == {'round': (20, None), 'cut': (20, [20, 20, 8, 8]), 'even': (9, None), 'set': (5, None)}, f'{name}: corners {shapes}'
     # Regular glass becomes frostier as it grows; what the material sets itself stays.
     # A blur of your own is the blur of everything: Apple's sharp layer would leave text legible over it.
     assert out['blurred']['blur'] == 20 and out['blurred']['clarity'] == 0, f"{name}: its own blur {out['blurred']}"
