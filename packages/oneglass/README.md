@@ -22,7 +22,7 @@ OneGlass reads the page beneath a glass element straight from the DOM, rebuilds 
 npm install oneglass
 ```
 
-> **Status:** pre-release (0.4). The API may still change before 1.0. Upgrading from 0.3? The default glass looks different: see the [changelog](https://github.com/daltonlet/oneglass/blob/main/packages/oneglass/CHANGELOG.md).
+> **Status:** pre-release (0.6). The API may still change before 1.0. Upgrading from 0.3? The default glass looks different: see the [changelog](https://github.com/daltonlet/oneglass/blob/main/packages/oneglass/CHANGELOG.md).
 
 ## Contents
 
