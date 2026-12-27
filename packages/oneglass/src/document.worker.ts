@@ -20,7 +20,7 @@ self.onmessage = ({ data }: MessageEvent<DirectMessage>) => {
       }
     } else if (data.kind === 'tile') {
       try {
-        const { stored, redraw } = target.tile(data.generation, data.index, data.image);
+        const { stored, redraw } = target.tile(data.generation, data.index, data.image, data.at);
         reply({ kind: 'tile', generation: data.generation, index: data.index, stored });
         if (redraw?.drawn) reply({ kind: 'drawn', result: redraw, ack: false });
       } finally {

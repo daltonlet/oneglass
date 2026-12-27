@@ -59,6 +59,15 @@ UNSEEN = """() => { const h = document.createElement('div');
     <div id="clear" style="position:absolute;left:50%;width:50%;top:900px;height:420px;background:#11e;opacity:0;transition:opacity .25s"></div>`;
   document.querySelector('.bench-field').append(h); }"""
 SEEN = "(on) => { document.getElementById('gone').hidden = !on; document.getElementById('clear').style.opacity = on ? 1 : 0; }"
+# Every glass on screen kept under a name, and the most any of its values differs from another's. What fades is a
+# layer meanwhile, and the bar's tiles are painted in part as it joins and leaves them: a gradient painted into a
+# smaller canvas rounds the odd pixel the other way.
+KEEP = """(name) => { (window.__kept ??= {})[name] = Object.fromEntries([...document.querySelectorAll('.bench-card canvas, #bench-bar canvas')]
+  .filter((v) => { const r = v.getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; })
+  .map((v) => { const t = document.createElement('canvas'); t.width = v.width; t.height = v.height; const x = t.getContext('2d'); x.drawImage(v, 0, 0);
+    return [v.closest('#bench-bar') ? 'bar' : v.parentElement.textContent, x.getImageData(0, 0, t.width, t.height).data]; })); }"""
+APART = """([a, b]) => Object.fromEntries(Object.entries(__kept[a]).map(([k, d]) => { const e = __kept[b][k];
+  let max = e?.length === d.length ? 0 : 255; for (let i = 0; i < d.length && max < 255; i++) max = Math.max(max, Math.abs(d[i] - e[i])); return [k, max]; }))"""
 # A scroller with a scene of its own, whose colors come from a theme attribute on its wrapper.
 THEMED = """() => { const t = document.createElement('div'); t.id = 'themed'; t.dataset.theme = 'light';
   // The page's own glass leaves it out, so what's counted is the scroller's.
@@ -163,19 +172,25 @@ with sync_playwright() as playwright:
             page.evaluate("() => scrollBy(0, document.getElementById('clear').getBoundingClientRect().top - 20)")
             page.wait_for_timeout(1500)
             full_reads = lambda: page.evaluate("__bench.engine.stats().invalidations.mutation ?? 0")
-            without, bare, before = page.evaluate(PANELS), bar(), full_reads()
+            before = full_reads()
+            page.evaluate(KEEP, 'without')
             for time in ('first', 'second'):
                 page.evaluate(SEEN, True)
                 page.wait_for_timeout(1200)
-                shown, shown_bar = page.evaluate(PANELS), bar()
+                page.evaluate(KEEP, 'shown')
+                seen = page.evaluate(APART, ['without', 'shown'])
                 assert full_reads() == before, 'showing them repainted everything, so this tests nothing'
-                assert shown != without and shown_bar != bare, f'the glass did not see hidden content appear ({time} time)'
+                assert seen['bar'] > 60 and max(v for k, v in seen.items() if k != 'bar') > 60, f'the glass did not see hidden content appear ({time} time): {seen}'
                 if time == 'first':
                     page.evaluate(SEEN, False)
                     page.wait_for_timeout(1200)
-                    assert page.evaluate(PANELS) == without and bar() == bare, 'the glass still shows what is hidden again'
+                    page.evaluate(KEEP, 'hidden')
+                    left = page.evaluate(APART, ['without', 'hidden'])
+                    assert max(left.values()) <= 2, f'the glass still shows what is hidden again: {left}'
             page.evaluate(FULL)
-            assert shown == page.evaluate(PANELS) and shown_bar == bar(), 'the glass over what appeared differs from a full repaint'
+            page.evaluate(KEEP, 'full')
+            apart = page.evaluate(APART, ['shown', 'full'])
+            assert max(apart.values()) <= 2, f'the glass over what appeared differs from a full repaint: {apart}'
             page.close()
 
             # Writes that change nothing: no damage, no invalidation, no scene read.

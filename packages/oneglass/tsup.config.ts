@@ -53,6 +53,7 @@ export default defineConfig([
       index: 'src/index.ts',
       'render.worker': 'src/render.worker.ts',
       'document.worker': 'src/document.worker.ts',
+      'picture.worker': 'src/picture.worker.ts',
     },
     dts: { entry: { index: 'src/index.ts' } },
     esbuildPlugins: [workerUrls],

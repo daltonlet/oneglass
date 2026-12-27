@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+Fixed glass copes with a busy page as it is: pictures far larger than they're shown, content that swaps with a blur, decoration that never stops moving. Nothing to change in your app.
+
+### Faster
+
+- **Content that comes and goes under fixed glass moves with it as a layer**, as long decorative animations already did. What fades, slides, scales or blurs as it enters or leaves (Motion, CSS transitions and animations, `element.animate()`, also when a script moves it by its `style`) is painted into the glass once; its movement, opacity and blur are then worked out on the GPU, off the page's main thread. A wall of logos that swap with a blur had kept Safari repainting and reading pixels back for as long as it was under the glass.
+- **Large pictures no longer hold up the page.** The first time a picture of 2 megapixels or more comes under glass, a worker decodes a copy of about the size it's shown at. Safari used to decode the whole file on the main thread: 55 to 90 ms for logos of 16 and 25 megapixels. Glass that hasn't shown yet waits for such pictures up to 0.6 seconds; after that they appear in it as soon as they're there. Where a worker can't have the file (a content security policy, another site's image without CORS), it's drawn as before.
+
+### Fixed
+
+- Fixed glass over a decorated landing page could keep the page busy all the time, above all in Safari:
+  - An element left with `filter: blur(0px)` by its entrance (Motion does this, and so does a CSS animation that fills forwards) was blurred by nothing again on every repaint.
+  - A repeated gradient, such as a dot grid, was drawn one dot at a time, the ones out of view included.
+  - Slow `transform` animations under the glass repainted it on every frame where they could have been moved as layers: inside a `mask-image`, with a moving `::before` or `::after`, near a large headline, or on a page with a lot of content after them.
+- Glass over something that moves by itself is drawn once per 120 Hz frame, not up to four times per page frame.
+- A blurred element could show faint light lines across it in the glass in Chrome, where the parts the glass is painted in meet.
+- Something small that keeps changing under fixed glass, such as a counter, repaints only its own place in the glass. It used to repaint the glass's whole width at every step.
+- What a script fades in or out (`element.animate()`) beside something already moving under the glass is followed there within about 50 ms, not up to a quarter second late, and what's paused is shown where it stopped, not a frame before.
+- Fixed glass shows what a scroll-driven animation (`animation-timeline: view()` or `scroll()`) reveals. A section still transparent when the glass read ahead was missing from it once it had scrolled there.
+
 ## 0.6.0
 
 A sheet's bottom corners match the phone's, and glass follows each corner of its element.

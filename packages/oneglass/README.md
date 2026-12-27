@@ -590,7 +590,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames`, `debug`,
 | `maxOutputScale` | `3` | Highest canvas pixels per CSS pixel for fixed lenses. `2` draws 44% of the pixels on a 3× phone, which suits frosted glass. |
 | `textureBudget` | 48 MB | Byte ceiling for each fixed lens's resident tiles. |
 | `reducedTransparency` | `true` | Honor `prefers-reduced-transparency`. |
-| `promote` | `true` | Draw content moved or faded by a long-running transform or opacity animation (a marquee, a carousel, a spinner, a pulsing glow) as its own layer under fixed glass, as the browser's compositor does, instead of repainting the glass's backdrop every frame. |
+| `promote` | `true` | Draw content moved, faded or blurred by an animation (a marquee, a pulsing glow, a card coming in) as its own layer under fixed glass, as the browser's compositor does, instead of repainting the glass's backdrop every frame. |
 | `fallback` | `true` | Add the fallback styles to the page: frosted CSS glass at the material's blur until each lens draws (or without WebGL 2), fading out as the glass fades in. |
 | `scrollPrediction` | `true` | Extrapolate the sampled scroll offset for fixed lenses. |
 | `scrollLatency` | `0` | Milliseconds of predicted lead. Raise only after checking on the target device. |
@@ -754,7 +754,7 @@ The engine repaints the page from the DOM. It reads:
 - opacity and `filter`: blur, drop shadow and the color functions (blurs are worked out at the resolution they need, and a filtered image, or in Safari any filtered element, is filtered once and kept, so a wall of blurred photos or a large blurred glow stays cheap);
 - gradient (or image) text, with `background-clip: text`;
 - inline SVG: paths and basic shapes, filled and stroked, with their transforms (icon sets such as Lucide work);
-- transitions and CSS or Web animations, followed frame by frame while they run on or near the screen;
+- transitions and CSS or Web animations, followed frame by frame while they run on or near the screen, and under fixed glass what scroll-driven animations reveal;
 - `<img>` images from the same origin, or served with CORS;
 - `<video>` and `<canvas>` elements you register.
 
@@ -763,7 +763,6 @@ It leaves out:
 - in-flow pseudo-elements and generated text (`content: "→"`): their boxes can't be measured;
 - 3D transforms, which draw at their on-screen bounding box;
 - SVG images, as `<img>` or CSS backgrounds, and inside inline SVG: text, images, `<use>`, gradients, patterns, clip paths, masks and filters;
-- scroll-driven animations;
 - other glass: lenses don't refract each other yet, except that a panel (menu, dialog, sheet, popover) shows the glass it covers, and glass inside a panel or control shows what it sits on;
 - `position: fixed` elements, and the sticky header carrying the glass, in the backdrop of a fixed lens;
 - anything under `data-glass-exclude`. Use it on content that changes constantly (a clock, a counter) so it doesn't trigger re-reads.
@@ -779,7 +778,8 @@ Turn on `inspection` to see exactly what a lens sampled.
 - Text is measured lazily, as tiles that contain it are first painted, so very long pages read only what comes near a lens.
 - Lower `maxOutputScale` to 2 for frosted glass on 3× phones, and `textureBudget` on memory-constrained devices.
 - A lens that moves (dragged, animated, or under a scroll panel beside it) is drawn on the page thread in the frame that moved it, then returns to the worker once it rests. On an iPhone 17 Pro Max, a 200 px magnifier moved every frame had its glass on time on 100% of frames at 120 Hz, for about 0.6 ms of main thread per frame.
-- Pages need no restructuring. A marquee, a carousel, a spinner or a pulsing glow under fixed glass is drawn as its own layer that the worker moves, as the browser's compositor does. Content painted over it keeps it on the repaint path, at up to 60 repaints a second under the glass. Images that load later, fonts, and the bursts of changes a page makes while it loads repaint only what they touch. An animation library writing styles every frame (Motion, GSAP) costs a repaint of the glass over the area the element moves through, not of the page.
+- Pages need no restructuring. A marquee, a carousel, a pulsing glow, or content that slides, fades or blurs in and out under fixed glass is drawn as its own layer that the worker moves, as the browser's compositor does. Content painted over it keeps it on the repaint path, at up to 60 repaints a second under the glass. Images that load later, fonts, and the bursts of changes a page makes while it loads repaint only what they touch. An animation library writing styles every frame (Motion, GSAP) moves such a layer too; where the element can't be one, it costs a repaint of the glass over the area it moves through, not of the page.
+- Pictures much larger than they're shown are fine. From 2 megapixels up, a worker decodes a copy at about the size it's shown at, so the page isn't held up while the browser decodes the file.
 
 ## Browser support
 

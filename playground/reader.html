@@ -145,6 +145,16 @@
         background: #15171c;
         transform: rotate(18deg);
       }
+      #dots .subject {
+        background:
+          linear-gradient(90deg, rgb(20 60 160 / 0.5) 1px, transparent 1px) 3px 5px / 20px 20px,
+          radial-gradient(#c2410c 2px, transparent 3px) 0 0 / 12px 12px,
+          #fff7ed;
+      }
+      #idle-filter .subject {
+        filter: grayscale(0) blur(0px) brightness(1);
+        background: linear-gradient(120deg, #f97316, #7c3aed);
+      }
       #filters .subject {
         display: grid;
         place-items: center;
@@ -246,6 +256,8 @@
       <div class="tile" id="pseudo"><b>::before / ::after</b><span class="subject"></span><span class="lens"></span></div>
       <div class="tile" id="filter"><b>filter: grayscale</b><span class="subject"></span><span class="lens"></span></div>
       <div class="tile" id="filters"><b>filter: chained</b><span class="subject">Filters</span><span class="lens"></span></div>
+      <div class="tile" id="dots"><b>dot grid</b><span class="subject"></span><span class="lens"></span></div>
+      <div class="tile" id="idle-filter"><b>filters that do nothing</b><span class="subject">Idle</span><span class="lens"></span></div>
       <div class="tile" id="blur"><b>filter: blur</b><span class="subject"></span><span class="lens"></span></div>
       <div class="tile" id="text-shadow"><b>text-shadow</b><span class="words">Shadowed text</span><span class="lens"></span></div>
       <div class="tile" id="rotated-shadow"><b>rotated text-shadow</b><span class="words">Tilted shadow</span><span class="lens"></span></div>
