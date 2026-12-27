@@ -187,6 +187,8 @@ interface Stats {
   /** Fixed-lens tiles painted for the first time under their strip, and painted again (evicted from the ring and back, or stale). */
   tilesFirst: number;
   tilesAgain: number;
+  /** Of the tiles painted, those painted only where something kept changing. */
+  tileParts: number;
   /** The last 24 repeat tile paints, with why each tile wasn't resident: for device diagnosis. */
   tileTrace: string[];
   /** Times a fixed lens's prefetch switched direction. */
@@ -357,6 +359,10 @@ const SMALL_LENS = 12_000;
 const GROWING_FROM = 1 / 4;
 /** ...and for as long as it moves once two of its frames were this far apart, in ms. */
 const GROWING_LATE_MS = 40;
+// How long a scroll-driven animation holds still, away from the glass, before it's repainted there.
+const SCROLLED_REST_MS = 100;
+// How often new animations are looked for while one near the screen is being followed.
+const NEWCOMER_MS = 50;
 /**
  * Glass that a scroller carries along, over a ground of its own, is drawn again once the scroller has
  * been still for this long, in ms, and as often while it comes in from behind the scroller's edge.
@@ -666,6 +672,7 @@ export function createGlassEngine({
     movingOnTime: 0,
     tilesFirst: 0,
     tilesAgain: 0,
+    tileParts: 0,
     tileTrace: [],
     prefetchFlips: 0,
     ringSlots: 0,
@@ -1015,7 +1022,7 @@ export function createGlassEngine({
         hide(): void;
         scroll(): void;
         invalidate?(): void;
-        damage?(rect: Rect, reason?: string): void;
+        damage?(rect: Rect, reason?: string, elements?: Map<Element, Extent | undefined>): void;
         live(source: SourceElement): void;
         /** This scroller around the lens moved it within its scene. */
         moved?(scroller: Element): void;
@@ -1073,17 +1080,41 @@ export function createGlassEngine({
     let extentsFull = -1;
     const flowExtents = new Map<Element, Extent>(),
       documentExtents = new Map<Element, Extent>();
+    // What the document's reads last said of an element whose extent was dropped since: where the
+    // tiles that haven't been painted since still show it. (Weak: a page that swaps logos for hours
+    // removes thousands of elements.)
+    let formerExtents = new WeakMap<Element, Extent>();
     const extents = (map: Map<Element, Extent>) => {
       if (extentsFull !== fullAt) {
         flowExtents.clear();
         documentExtents.clear();
+        formerExtents = new WeakMap();
         extentsFull = fullAt;
       }
       return map;
     };
+    const dropExtent = (map: Map<Element, Extent>, el: Element) => {
+      const extent = map.get(el);
+      if (extent === undefined) return;
+      if (map === documentExtents && sceneFixed.size) formerExtents.set(el, extent);
+      map.delete(el);
+    };
     const forgetExtents = (rect: Rect) => {
       for (const map of [flowExtents, documentExtents])
-        for (const [el, extent] of map) if (extent && intersects(extent, rect)) map.delete(el);
+        for (const [el, extent] of map) if (extent && intersects(extent, rect)) dropExtent(map, el);
+    };
+    /**
+     * Where `el` painted when the document was last read, or paints now (`fresh`): its own extent, or
+     * that of the nearest element around it that has one, which holds it (one just added has none).
+     */
+    const placeIn = (el: Element, fresh: boolean): Extent | undefined => {
+      const known = extents(documentExtents);
+      if (fresh && !el.isConnected) return false;
+      for (let at: Element | null = el; at; at = at.parentElement) {
+        const extent = known.get(at) ?? (fresh ? undefined : formerExtents.get(at));
+        if (extent !== undefined) return extent;
+      }
+      return undefined;
     };
     /**
      * What painted nothing has no place a region could meet: hidden, or transparent. After a change to
@@ -1093,8 +1124,8 @@ export function createGlassEngine({
      */
     const forgetEmpty = (el: Element, inside: boolean) => {
       for (const map of [flowExtents, documentExtents]) {
-        for (let at: Element | null = el; at; at = at.parentElement) map.delete(at);
-        if (inside) for (const [other, extent] of map) if (extent === false && el.contains(other)) map.delete(other);
+        for (let at: Element | null = el; at; at = at.parentElement) dropExtent(map, at);
+        if (inside) for (const [other, extent] of map) if (extent === false && el.contains(other)) dropExtent(map, other);
       }
     };
     // Fixed lenses share one document display list per content version.
@@ -1448,28 +1479,30 @@ export function createGlassEngine({
       reason = 'mutation',
       detail?: string,
       still = reason === 'scroll',
-      { bar, scroller }: { bar?: Element; scroller?: Element } = {},
+      { bar, scroller, elements }: { bar?: Element; scroller?: Element; /** What holds all that changed. */ elements?: Iterable<Element> } = {},
     ) {
       counters.damages++;
       note('region', reason, detail);
       version++;
       if (!still) placedSince = version;
       if (!still || reason !== 'animation') changedAt = version;
+      // (Asked before their extents are dropped.)
+      const were = elements && sceneFixed.size ? new Map([...elements].map((el) => [el, placeIn(el, false)])) : undefined;
       forgetExtents(rect);
       logDamage(rect, bar, scroller);
       // (Fixed glass reads the page without its fixed elements, so not what scrolls inside one.)
-      if (!scroller || !heldFixed(scroller)) for (const lens of lenses.values()) (lens.damage ?? lens.invalidate)?.call(lens, rect, reason);
+      if (!scroller || !heldFixed(scroller)) for (const lens of lenses.values()) (lens.damage ?? lens.invalidate)?.call(lens, rect, reason, were);
       wakeFor(rect, still && reason === 'animation');
     }
     /** Damage for flowing lenses only: a promoted layer moved, which fixed glass draws by itself. */
-    function damageFlowing(rect: Rect, reason = 'layer', detail?: string, still = false) {
+    function damageFlowing(rect: Rect, reason = 'layer', detail?: string, still = false, bar?: Element) {
       if (lenses.size === sceneFixed.size) return;
       counters.damages++;
       note('region', reason, detail);
       version++;
       if (!still) changedAt = placedSince = version;
       forgetExtents(rect);
-      logDamage(rect);
+      logDamage(rect, bar);
       for (const lens of lenses.values())
         if (!sceneFixed.has(lens as never)) (lens.damage ?? lens.invalidate)?.call(lens, rect);
       wakeFor(rect, still);
@@ -1501,9 +1534,12 @@ export function createGlassEngine({
      */
     // Why the last `damageRegion` couldn't confine its changes, for the debug panel.
     let unconfined = '';
+    // The boxes it confined them to, or undefined when it named only a region.
+    let confinedTo: Set<Element> | undefined;
     function damageRegion(
       records: readonly { target: Node; addedNodes: Iterable<Node>; removedNodes: Iterable<Node> }[],
     ): Rect | undefined {
+      confinedTo = undefined;
       const fail = (target: Node | null, why: string) => {
         if (panel) unconfined = `${describe(target)}: ${why}`;
         return undefined;
@@ -1577,6 +1613,7 @@ export function createGlassEngine({
         for (const child of inside) region = unite(region, now(child));
       }
       if (below < Infinity) region = unite(region, { x: -1e7, y: below, width: 2e7, height: 1e9 });
+      else confinedTo = containers;
       return region && expand(region, 2);
     }
     let rootWidth = element.clientWidth,
@@ -1639,7 +1676,7 @@ export function createGlassEngine({
       barsChanged.clear();
       if (!elsewhere.length) return wake();
       const region = damageRegion(elsewhere);
-      if (region) damage(region, 'mutation', panel && describe(elsewhere[0].target));
+      if (region) damage(region, 'mutation', panel && describe(elsewhere[0].target), false, { elements: confinedTo });
       else invalidate('mutation', panel && unconfined);
     });
     mutations.observe(element, {
@@ -1673,14 +1710,129 @@ export function createGlassEngine({
      * frame: where its element was and where it is now are damaged, so glass over it repaints
      * (fixed tiles away from the lens wait, as for a video), and once more when it ends, for its
      * final state. Found through `transitionrun` and `animationstart`, a scan at start, on pointer
-     * moves between elements and four times a second (for `element.animate()` and resumed ones); scroll-driven animations and content inside glass or
-     * `data-glass-exclude` are skipped. An endless animation under glass repaints it as a playing
+     * moves between elements and four times a second (for `element.animate()` and resumed ones).
+     * Scroll-driven ones are followed apart (`followScrolled`); content inside glass or
+     * `data-glass-exclude` is skipped. An endless animation under glass repaints it as a playing
      * video does. `stats().animatedFrames` counts frames that followed one.
      */
     const animated = new Map<Element, { rect?: Rect; farUntil: number; still?: boolean; stillUntil: number }>();
     let animationFrame = 0;
+    // Running, or paused so lately that it still moves on for a frame: a pause takes hold on the next one.
     const timeBased = (animation: Animation) =>
-      animation.playState === 'running' && animation.timeline === document.timeline;
+      (animation.playState === 'running' || (animation.playState === 'paused' && animation.pending)) &&
+      animation.timeline === document.timeline;
+    // Whether the animation leaves every lens where it was: it changes no layout, and holds no lens.
+    const leavesLenses = (target: Element, state: { still?: boolean; stillUntil: number }) => {
+      const now = performance.now();
+      if (state.still === undefined || now >= state.stillUntil) {
+        state.stillUntil = now + 250;
+        state.still =
+          !animatesLayout(target) &&
+          (!target.firstElementChild || ![...lenses.keys()].some((host) => target.contains(host)));
+      }
+      return state.still;
+    };
+    /** Where `el` is on the scene, with a little room. */
+    const placeOf = (el: Element, world: { x: number; y: number }): Rect => {
+      const r = el.getBoundingClientRect();
+      return expand({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height }, 8);
+    };
+    /**
+     * Scroll-driven animations (`animation-timeline: view()` or `scroll()`). They run on no clock, so
+     * what follows running animations never sees them: tiles painted ahead of a fixed bar while a
+     * section below was still transparent kept it that way, and the section was missing from the
+     * glass when it got there. So their progress is compared as the page scrolls. One that changed
+     * under a fixed lens damages it on that frame, as a running animation does. Anywhere else it
+     * waits until it has finished, or has held still for `SCROLLED_REST_MS`, and repaints once: most
+     * sections are revealed at the bottom of the screen, far from the bar they'll pass under.
+     */
+    interface Scrolled {
+      target: Element;
+      progress: number | null;
+      /** Where it was when last looked at, and all it has covered since it was last told. */
+      at: Rect;
+      covered?: Rect;
+      changedAt: number;
+      /** In something fixed, which fixed glass doesn't show (a reading progress bar). */
+      held: boolean;
+      still?: boolean;
+      stillUntil: number;
+    }
+    const scrolled = new Map<Animation, Scrolled>();
+    let scrolledFrame = 0;
+    const scrollDriven = (animation: Animation) =>
+      !!animation.timeline && !(typeof DocumentTimeline === 'function' && animation.timeline instanceof DocumentTimeline);
+    const progressOf = (animation: Animation) => animation.effect?.getComputedTiming().progress ?? null;
+    /** `started`: it began just now, so what the glass read may be from before. */
+    const followScroll = (animation: Animation, started = false) => {
+      const effect = animation.effect;
+      if (dead || scrolled.has(animation) || !(effect instanceof KeyframeEffect) || effect.pseudoElement) return;
+      const { target } = effect;
+      if (!target || target === element || !element.contains(target) || ignored(target)) return;
+      const at = placeOf(target, geometry(root));
+      scrolled.set(animation, {
+        target,
+        at,
+        progress: started ? NaN : progressOf(animation),
+        changedAt: 0,
+        held: heldFixed(target),
+        stillUntil: 0,
+      });
+    };
+    const lookScrolled = () => {
+      if (scrolled.size && !scrolledFrame && !document.hidden) scrolledFrame = requestAnimationFrame(followScrolled);
+    };
+    function followScrolled() {
+      scrolledFrame = 0;
+      if (dead || document.hidden) return;
+      const now = performance.now();
+      let world: ReturnType<typeof geometry> | undefined,
+        waiting = false;
+      for (const [animation, state] of scrolled) {
+        const { target } = state;
+        if (!target.isConnected || animation.playState === 'idle') {
+          scrolled.delete(animation);
+          continue;
+        }
+        const progress = progressOf(animation),
+          changed = progress !== state.progress;
+        if (!changed && !state.covered) continue;
+        if (changed) {
+          state.progress = progress;
+          state.changedAt = now;
+          const at = placeOf(target, (world ??= geometry(root)));
+          state.covered = unite(unite(state.covered, state.at), at);
+          state.at = at;
+        }
+        const covered = state.covered!,
+          still = leavesLenses(target, state);
+        if (state.held) {
+          state.covered = undefined;
+          forgetEmpty(target, false);
+          damageFlowing(covered, 'animation', panel && describe(target), still, barAround(target));
+          continue;
+        }
+        const rests = progress === null || progress <= 0 || progress >= 1 || now - state.changedAt >= SCROLLED_REST_MS;
+        const under = !rests && [...sceneFixed].some((fixed) => fixed.near(covered));
+        if (rests || under) {
+          state.covered = undefined;
+          forgetEmpty(target, false);
+          damage(covered, 'animation', panel && describe(target), still, {
+            bar: barAround(target),
+            elements: still ? [target] : undefined,
+          });
+          continue;
+        }
+        waiting = true;
+        if (!changed || lenses.size === sceneFixed.size) continue;
+        // Flowing glass on the screen follows it frame by frame.
+        const { clip, x, y } = (world ??= geometry(root));
+        if (!intersects(covered, { ...clip, x: clip.x - x, y: clip.y - y })) continue;
+        forgetEmpty(target, false);
+        damageFlowing(covered, 'animation', panel && describe(target), still);
+      }
+      if (waiting) lookScrolled();
+    }
     const follow = (target: EventTarget | null | undefined) => {
       if (dead || !(target instanceof Element) || !element.contains(target) || ignored(target)) return;
       const state = animated.get(target);
@@ -1688,6 +1840,7 @@ export function createGlassEngine({
       else animated.set(target, { farUntil: 0, stillUntil: 0 });
       if (!animationFrame && !document.hidden) animationFrame = requestAnimationFrame(followAnimations);
     };
+    let scannedAt = 0;
     function followAnimations() {
       animationFrame = 0;
       if (dead || document.hidden) return;
@@ -1699,9 +1852,9 @@ export function createGlassEngine({
         layersMoved = false;
       // This frame's damage, joined where one box costs no more than two: a spinner's eight fading
       // spokes were eight changes a frame, each one read, logged and told to every lens.
-      const hurts: { rect: Rect; flowingOnly: boolean; still: boolean; target: Element; bar?: Element }[] = [];
+      const hurts: { rect: Rect; flowingOnly: boolean; still: boolean; targets: Element[]; bar?: Element }[] = [];
       const size = (r: Rect) => r.width * r.height;
-      const hurt = (box: Rect, flowingOnly: boolean, still: boolean, target: Element, bar = barAround(target)) => {
+      const hurt = (box: Rect, flowingOnly: boolean, still: boolean, targets: Element[], bar = barAround(targets[0])) => {
         // Whole pixels, outward: scrolled by fractions, a box that stays put measures a hair apart.
         const x = Math.floor(box.x),
           y = Math.floor(box.y);
@@ -1711,19 +1864,9 @@ export function createGlassEngine({
             both = unite(other.rect, rect);
           if (other.flowingOnly !== flowingOnly || other.bar !== bar || size(both) > size(other.rect) + size(rect)) continue;
           hurts.splice(i, 1);
-          return hurt(both, flowingOnly, still && other.still, other.target, bar);
+          return hurt(both, flowingOnly, still && other.still, [...other.targets, ...targets], bar);
         }
-        hurts.push({ rect, flowingOnly, still, target, bar });
-      };
-      // Whether the animation leaves every lens where it was: it changes no layout, and holds no lens.
-      const leavesLenses = (target: Element, state: { still?: boolean; stillUntil: number }) => {
-        if (state.still === undefined || now >= state.stillUntil) {
-          state.stillUntil = now + 250;
-          state.still =
-            !animatesLayout(target) &&
-            (!target.firstElementChild || ![...lenses.keys()].some((host) => target.contains(host)));
-        }
-        return state.still;
+        hurts.push({ rect, flowingOnly, still, targets, bar });
       };
       for (const [target, state] of animated) {
         const running = target.isConnected && target.getAnimations().some(timeBased);
@@ -1783,7 +1926,7 @@ export function createGlassEngine({
               unite(state.rect, expand({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height }, 8)),
               promoted,
               state.still ?? false,
-              target,
+              [target],
             );
           }
           continue;
@@ -1795,26 +1938,53 @@ export function createGlassEngine({
           continue;
         }
         forgetEmpty(target, false);
-        hurt(unite(state.rect, rect), promoted, leavesLenses(target, state), target);
+        hurt(unite(state.rect, rect), promoted, leavesLenses(target, state), [target]);
         state.rect = rect;
         followed = true;
       }
       for (const h of hurts)
-        if (h.flowingOnly) damageFlowing(h.rect, 'animation', panel && describe(h.target), h.still);
-        else damage(h.rect, 'animation', panel && describe(h.target), h.still, { bar: h.bar });
+        if (h.flowingOnly) damageFlowing(h.rect, 'animation', panel && describe(h.targets[0]), h.still);
+        else
+          damage(h.rect, 'animation', panel && describe(h.targets[0]), h.still, {
+            bar: h.bar,
+            elements: h.still ? h.targets : undefined,
+          });
       if (followed) counters.animatedFrames++;
       if (layersMoved) for (const fixed of sceneFixed) fixed.layersMoved();
       if (animated.size) animationFrame = requestAnimationFrame(followAnimations);
+      // `element.animate()` fires no event. The poll below finds it, but up to a quarter second late, and
+      // tiles repainted only where a neighbor changes would show that: look more often meanwhile.
+      if (followed && now - scannedAt >= NEWCOMER_MS) {
+        scannedAt = now;
+        for (const animation of document.getAnimations())
+          if (timeBased(animation) && animation.effect instanceof KeyframeEffect) {
+            const { target } = animation.effect;
+            if (target && !animated.has(target)) follow(target);
+          }
+      }
     }
     const scanAnimations = () => {
       if (document.hidden || typeof document.getAnimations !== 'function') return;
       for (const animation of document.getAnimations())
         if (timeBased(animation) && animation.effect instanceof KeyframeEffect) follow(animation.effect.target);
+        else if (scrollDriven(animation)) followScroll(animation);
+      // Layout moves them along their timelines too.
+      lookScrolled();
       // A paused layer whose animation was then canceled.
       for (const el of layers.elements()) if (!animated.has(el) && !layers.animated(el)) layers.ended(el);
     };
     for (const type of ['transitionrun', 'animationstart'])
-      element.addEventListener(type, (event) => follow(event.target), { capture: true, signal });
+      element.addEventListener(
+        type,
+        (event) => {
+          const { target } = event;
+          const driven = target instanceof Element ? target.getAnimations().filter(scrollDriven) : [];
+          for (const animation of driven) followScroll(animation, true);
+          if (driven.length) lookScrolled();
+          follow(target);
+        },
+        { capture: true, signal },
+      );
     // Resuming a paused animation fires no event (a marquee paused on hover, as with Tailwind's
     // `group-hover:[animation-play-state:paused]`), so the pointer moving between elements, and a
     // poll four times a second, look again.
@@ -1836,6 +2006,7 @@ export function createGlassEngine({
     signal.addEventListener('abort', () => {
       clearInterval(animationPoll);
       cancelAnimationFrame(animationFrame);
+      cancelAnimationFrame(scrolledFrame);
       cancelAnimationFrame(pointerScan);
     });
     function syncScroll(event: Event) {
@@ -1867,6 +2038,7 @@ export function createGlassEngine({
       // It moved the lenses inside it, and no others.
       if (event.target instanceof Element && event.target !== root)
         for (const [host, lens] of lenses) if (event.target.contains(host)) lens.moved?.(event.target);
+      lookScrolled();
       wake();
     }
     document.addEventListener('scroll', syncScroll, { capture: true, passive: true, signal });
@@ -1915,7 +2087,7 @@ export function createGlassEngine({
       }
       if (layers.refreshInside(target)) return wake();
       const region = damageRegion([{ target, addedNodes: [], removedNodes: [] }]);
-      if (region) damage(region, 'load', panel && describe(target));
+      if (region) damage(region, 'load', panel && describe(target), false, { elements: confinedTo });
       else invalidate('load', panel && unconfined);
     }
     element.addEventListener('load', loaded, { capture: true, signal });
@@ -1987,6 +2159,7 @@ export function createGlassEngine({
               lensOptions.onScheme,
               layers,
               lensOptions,
+              (el) => placeIn(el, true),
             );
             fixedLenses.add(fixed);
             sceneFixed.add(fixed);

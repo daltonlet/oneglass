@@ -124,7 +124,8 @@ export interface DrawResult {
 export type DirectMessage =
   | { kind: 'open'; canvas: OffscreenCanvas }
   | { kind: 'strip'; strip: Strip }
-  | { kind: 'tile'; generation: number; index: number; image: ImageBitmap }
+  /** `at`: the image is only part of the tile, from this pixel of it; the rest stays as it is. */
+  | { kind: 'tile'; generation: number; index: number; image: ImageBitmap; at?: { x: number; y: number } }
   | { kind: 'chunk'; layer: number; key: string; image: ImageBitmap }
   /** Drop a promoted layer's chunks: the listed ones, or all of them. */
   | { kind: 'drop'; layer: number; keys?: string[] }
@@ -258,11 +259,17 @@ export function documentSurface(
       tileRevision++;
       last.dirty = true;
     },
-    /** Store a tile. Returns a redraw of the last view if the tile completed its coverage. */
-    tile(generation: number, index: number, image: TexImageSource): { stored: boolean; redraw?: DrawResult } {
+    /** Store a tile, or part of one held. Returns a redraw of the last view if the tile completed its coverage. */
+    tile(
+      generation: number,
+      index: number,
+      image: TexImageSource,
+      at?: { x: number; y: number },
+    ): { stored: boolean; redraw?: DrawResult } {
       if (!strip || generation !== strip.generation) return { stored: false };
       const slot = mod(index, strip.slots);
-      optics.upload(0, 0, slot * strip.tilePixels, image);
+      if (at && slots[slot] !== index) return { stored: false };
+      optics.upload(0, at?.x ?? 0, slot * strip.tilePixels + (at?.y ?? 0), image);
       slots[slot] = index;
       tileRevision++;
       // A changed tile under the current view must reach the screen even without new input.

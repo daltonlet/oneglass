@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Fixed glass over a decorated landing page could keep the page busy all the time, above all in Safari:
+  - An element left with `filter: blur(0px)` by its entrance (Motion does this, and so does a CSS animation that fills forwards) was blurred by nothing again on every repaint.
+  - A repeated gradient, such as a dot grid, was drawn one dot at a time, the ones out of view included.
+  - Slow `transform` animations under the glass repainted it on every frame where they could have been moved as layers: inside a `mask-image`, with a moving `::before` or `::after`, or near a large headline.
+- Glass over something that moves by itself is drawn once per 120 Hz frame, not up to four times per page frame.
+- Something small that keeps changing under fixed glass, such as a logo that swaps with a blur, repaints only its own place in the glass. It used to repaint the glass's whole width at every step.
+- What a script fades in or out (`element.animate()`) beside something already moving under the glass is followed there within about 50 ms, not up to a quarter second late, and what's paused is shown where it stopped, not a frame before.
+- Fixed glass shows what a scroll-driven animation (`animation-timeline: view()` or `scroll()`) reveals. A section still transparent when the glass read ahead was missing from it once it had scrolled there.
+
 ## 0.6.0
 
 A sheet's bottom corners match the phone's, and glass follows each corner of its element.

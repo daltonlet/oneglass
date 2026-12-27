@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="light" />
+    <title>Glass studies · Landing page</title>
+    <script type="importmap">
+      { "imports": { "oneglass": "/packages/oneglass/src/index.ts" } }
+    </script>
+    <style>
+      /* What marketing pages put behind a header: a dot grid, slow decoration, logos that faded in,
+         and quotes drifting past a mask. */
+      body { margin: 0; background: #eef1f4; color: #14202b; font: 16px/1.5 system-ui, sans-serif; }
+      header { position: sticky; top: 0; z-index: 10; padding: 12px 40px 0; }
+      .pill { height: 60px; border-radius: 30px; }
+      section { position: relative; min-height: 900px; }
+      .dots {
+        position: absolute; inset: -72px 0 0; z-index: -1;
+        background: radial-gradient(rgb(40 80 90 / 0.4) 1px, transparent 1.5px) 0 0 / 24px 24px;
+      }
+      .hero { isolation: isolate; padding-top: 0; }
+      .bar {
+        position: relative; overflow: hidden; height: 14px; margin: 0 auto 14px; border-radius: 3px;
+        background: #173a44; animation: breathe 6s ease-in-out infinite;
+      }
+      .bar::after {
+        content: ''; position: absolute; inset: 0; width: 200%;
+        background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.4) 25%, transparent 50%);
+        animation: sheen 8s linear infinite;
+      }
+      h1 {
+        margin: 0; text-align: center; font: 800 100px/0.92 system-ui, sans-serif;
+        animation: arrive 0.3s both;
+      }
+      @keyframes breathe { 50% { transform: scaleX(0.9); opacity: 0.8; } }
+      @keyframes sheen { from { transform: translateX(-50%); } to { transform: translateX(0); } }
+      @keyframes arrive { from { opacity: 0; filter: blur(12px); } to { opacity: 1; filter: blur(0); } }
+      .logos { display: grid; grid-template-columns: repeat(6, 1fr); padding-top: 0; }
+      .logos div { display: grid; place-items: center; height: 110px; font: 700 28px Georgia, serif; }
+      .tick { position: absolute; left: 0; top: 40px; }
+      .marquee {
+        overflow: hidden;
+        -webkit-mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent);
+        mask-image: linear-gradient(90deg, transparent, #000 8%, #000 92%, transparent);
+      }
+      .track { display: flex; width: max-content; animation: drift 60s linear infinite; }
+      .track p { box-sizing: border-box; width: 320px; margin: 0 16px 0 0; padding: 20px; border-radius: 20px; background: #fff; }
+      @keyframes drift { to { transform: translateX(-50%); } }
+      /* A cell whose content comes and goes with a blur, as Motion swaps logos. */
+      .swap { position: relative; }
+      .swap span { display: inline-block; }
+      /* Sections that rise in as they reach the screen, and one that fades as it passes the bar. */
+      @supports (animation-timeline: view()) {
+        .rise { animation: rise linear both; animation-timeline: view(); animation-range: entry 0% cover 22%; }
+        .leave { animation: leave linear both; animation-timeline: view(); animation-range: exit 0% exit 100%; }
+        .read { animation: read linear both; animation-timeline: scroll(root); }
+      }
+      @keyframes rise { from { opacity: 0; transform: translateY(28px); } to { opacity: 1; transform: none; } }
+      @keyframes leave { to { opacity: 0.2; } }
+      @keyframes read { from { transform: scaleX(0); } to { transform: none; } }
+      .panel { height: 420px; margin: 0 40px 40px; border-radius: 28px; color: #fff; font: 700 60px/420px system-ui; text-align: center; }
+      .read { position: fixed; z-index: 11; left: 0; right: 0; top: 0; height: 3px; background: #c2410c; transform-origin: 0 0; }
+    </style>
+  </head>
+  <body>
+    <header><div class="pill"></div></header>
+    <section class="hero" id="hero">
+      <div class="dots"></div>
+      <div class="bar" style="width: 24%"></div>
+      <div class="bar" style="width: 90%"></div>
+      <h1>Dot grids</h1>
+      <div class="bar" style="width: 90%"></div>
+    </section>
+    <section id="logos"><div class="logos"></div><div class="tick">0</div></section>
+    <section id="quotes"><div class="marquee"><div class="track"></div></div></section>
+    <section id="reveal">
+      <div class="panel rise" style="background: #0f3d2e">Rises in</div>
+      <div class="panel rise" style="background: #6d1f3a">So does this</div>
+      <div class="panel leave" id="leave" style="background: #1d2f6f">Fades out</div>
+    </section>
+    <section></section>
+    <div class="read"></div>
+    <script type="module" src="/playground/landing.ts"></script>
+  </body>
+</html>

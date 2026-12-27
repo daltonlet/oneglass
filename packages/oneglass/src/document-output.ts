@@ -183,7 +183,7 @@ export class DocumentOutput {
     else this.main!.configure(strip);
     this.sent = -1;
   }
-  tile(generation: number, index: number, image: TilePixels) {
+  tile(generation: number, index: number, image: TilePixels, at?: { x: number; y: number }) {
     if (!this.live) {
       releasePixels(image);
       return;
@@ -192,7 +192,7 @@ export class DocumentOutput {
       try {
         this.inflight++;
         this.worker.postMessage(
-          { kind: 'tile', generation, index, image: image as ImageBitmap } satisfies DirectMessage,
+          { kind: 'tile', generation, index, image: image as ImageBitmap, at } satisfies DirectMessage,
           [image as ImageBitmap],
         );
       } catch {
@@ -202,7 +202,7 @@ export class DocumentOutput {
       return;
     }
     try {
-      const { stored, redraw } = this.main!.tile(generation, index, image);
+      const { stored, redraw } = this.main!.tile(generation, index, image, at);
       this.events.stored(generation, index, stored);
       if (redraw?.drawn) this.events.drawn(redraw);
     } catch {

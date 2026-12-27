@@ -1,4 +1,4 @@
-import { geometry, ownTransform, readScene, type DisplayList, type Extent } from './scene-reader';
+import { activeFilter, geometry, ownTransform, readScene, type DisplayList, type Extent } from './scene-reader';
 import { intersects, type Rect, type SceneRoot, type SourceElement } from './types';
 
 /**
@@ -25,8 +25,9 @@ import { intersects, type Rect, type SceneRoot, type SourceElement } from './typ
  *   sampler's rate (twice a page frame), as the browser's compositor moves the original.
  *
  * Only what can be drawn over the tiles without changing the picture is promoted: no transformed
- * (an identity transform, left by a finished entrance animation, doesn't count), filtered, masked
- * or blended ancestor, no rounded clip, no live source or fixed content inside,
+ * or filtered (an identity transform or a `blur(0px)`, left by a finished entrance animation,
+ * doesn't count) or blended ancestor (a mask is no reason: the reader draws none, so tiles and
+ * layers show the same), no rounded clip, no live source or fixed content inside,
  * no running animation inside, and nothing the page paints after it overlapping where it is
  * (checked against each read of the page, and on every frame as it moves). Short animations (a
  * hover's scale) stay on the damage path: promoting one costs a read of the page. A change inside
@@ -162,6 +163,7 @@ export function promotedLayers(
   const skip = new Set<Element>();
   const refused = new WeakMap<Element, number>();
   const demotedTimes = new WeakMap<Element, number>();
+  const undrawnEffects = new WeakMap<KeyframeEffect, boolean>();
   // Parents of elements with too much painted after them to check: their siblings have too.
   const crowded = new WeakMap<Element, number>();
   let ordered: PromotedLayer[] = [],
@@ -172,13 +174,26 @@ export function promotedLayers(
     );
   };
 
+  /**
+   * Whether an animation moves a pseudo-element by `transform`: the reader leaves those out, so there
+   * is nothing of it in the glass to follow (a sheen sweeping across a bar kept the bar from being
+   * a layer, and its tiles repainted 30 times a second).
+   */
+  function undrawn(effect: KeyframeEffect | null) {
+    if (!effect?.pseudoElement) return false;
+    let known = undrawnEffects.get(effect);
+    if (known === undefined)
+      undrawnEffects.set(effect, (known = effect.getKeyframes().some((k) => k.transform && k.transform !== 'none')));
+    return known;
+  }
   /** Why `el`'s running animations rule it out, or '' when they don't. */
   function animationsRule(el: HTMLElement): string {
     const now = el.getAnimations().filter((a) => a.playState === 'running' && a.timeline === document.timeline);
     if (!now.length) return 'idle';
     for (const a of el.getAnimations({ subtree: true })) {
       const effect = a.effect as KeyframeEffect | null;
-      if (a.playState === 'running' && (effect?.target !== el || effect.pseudoElement)) return 'inner animation';
+      if (a.playState === 'running' && (effect?.target !== el || effect.pseudoElement) && !undrawn(effect))
+        return 'inner animation';
     }
     for (const a of now) {
       const effect = a.effect as KeyframeEffect | null;
@@ -206,9 +221,9 @@ export function promotedLayers(
       const top = a === document.documentElement || a === document.body || a === element;
       if (
         transforms(s) ||
-        [s.perspective, s.filter, s.backdropFilter, s.clipPath].some((v) => v && v !== 'none') ||
-        (s.mixBlendMode && s.mixBlendMode !== 'normal') ||
-        (s.maskImage && s.maskImage !== 'none')
+        activeFilter(s.filter) ||
+        [s.perspective, s.backdropFilter, s.clipPath].some((v) => v && v !== 'none') ||
+        (s.mixBlendMode && s.mixBlendMode !== 'normal')
       )
         return 'ancestor';
       if (s.position === 'fixed' || s.position === 'sticky') return 'ancestor position';

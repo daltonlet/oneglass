@@ -24,6 +24,8 @@ export type Op =
       top: number;
       bottom: number;
       rect: Rect;
+      /** Inside something rotated or scaled, where `rect` isn't quite where it lands. */
+      turned?: boolean;
       /** Painted into the layer with `source-in` before it's composited: a `background-clip: text` fill. */
       mask?: Painter;
     }
@@ -838,12 +840,27 @@ function layerTiling(
     repeatY: ry !== 'no-repeat',
   };
 }
-/** Call `paint` for every tile of a layer that falls in the box. The caller clips to the box. */
-function eachTile({ tile, repeatX, repeatY }: LayerTiling, b: Rect, paint: (rect: Rect) => void) {
+/** The part of `b` the canvas can show, or all of it where the canvas is turned or skewed. */
+function shownPart(ctx: PaintContext, b: Rect): Rect {
+  const m = ctx.getTransform();
+  if (m.b || m.c || !(m.a > 0) || !(m.d > 0)) return b;
+  const x = Math.max(b.x, -m.e / m.a),
+    y = Math.max(b.y, -m.f / m.d);
+  return {
+    x,
+    y,
+    width: Math.max(0, Math.min(b.x + b.width, (ctx.canvas.width - m.e) / m.a) - x),
+    height: Math.max(0, Math.min(b.y + b.height, (ctx.canvas.height - m.f) / m.d) - y),
+  };
+}
+/** Call `paint` for every tile of a layer that shows in the box. The caller clips to the box. */
+function eachTile(ctx: PaintContext, { tile, repeatX, repeatY }: LayerTiling, box: Rect, paint: (rect: Rect) => void) {
   const { width: w, height: h } = tile;
   if (w < 0.5 || h < 0.5) return;
-  const x0 = repeatX ? tile.x - Math.ceil((tile.x - b.x) / w) * w : tile.x,
-    y0 = repeatY ? tile.y - Math.ceil((tile.y - b.y) / h) * h : tile.y;
+  const b = shownPart(ctx, box);
+  if (!b.width || !b.height) return;
+  const x0 = repeatX ? tile.x + Math.floor((b.x - tile.x) / w) * w : tile.x,
+    y0 = repeatY ? tile.y + Math.floor((b.y - tile.y) / h) * h : tile.y;
   const x1 = repeatX ? b.x + b.width : x0 + w,
     y1 = repeatY ? b.y + b.height : y0 + h;
   // Tiny tiles over a large box: past this many, the layer is drawn once rather than stall a frame.
@@ -851,6 +868,50 @@ function eachTile({ tile, repeatX, repeatY }: LayerTiling, b: Rect, paint: (rect
   for (let y = y0; y < y1; y += h)
     for (let x = x0; x < x1; x += w)
       if (x + w > b.x && y + h > b.y && x < b.x + b.width && y < b.y + b.height) paint({ x, y, width: w, height: h });
+}
+/** One tile of a repeated gradient, by what decides its pixels. */
+const gradientTiles = new Map<string, AnyCanvas>();
+/**
+ * Draw a repeated gradient as a canvas pattern of one tile, or return false where that wouldn't match
+ * the tile drawn over and over: turned canvases, and tiles that aren't whole pixels. A dot grid
+ * behind a page's first screen is some 2,700 gradients, and took 7 ms of every 9 ms repaint.
+ */
+function drawPattern(
+  ctx: PaintContext,
+  key: string,
+  { tile, repeatX, repeatY }: LayerTiling,
+  box: Rect,
+  paint: (rect: Rect) => Painter,
+) {
+  const m = ctx.getTransform();
+  if (m.b || m.c || !(m.a > 0) || !(m.d > 0)) return false;
+  const width = Math.round(tile.width * m.a),
+    height = Math.round(tile.height * m.d);
+  if (width < 1 || height < 1 || width * height > 512 * 512) return false;
+  if (Math.abs(width - tile.width * m.a) > 0.02 || Math.abs(height - tile.height * m.d) > 0.02) return false;
+  const area = shownPart(ctx, box);
+  // Few enough to draw one by one.
+  if (area.width * area.height < tile.width * tile.height * 4) return false;
+  const name = `${key}|${tile.width}|${tile.height}|${width}|${height}`;
+  let picture = gradientTiles.get(name);
+  if (picture) gradientTiles.delete(name);
+  else {
+    picture = newCanvas(width, height);
+    const pctx = picture.getContext('2d') as PaintContext;
+    pctx.setTransform(width / tile.width, 0, 0, height / tile.height, 0, 0);
+    paint({ x: 0, y: 0, width: tile.width, height: tile.height })(pctx);
+    if (gradientTiles.size >= 64) gradientTiles.delete(gradientTiles.keys().next().value!);
+  }
+  gradientTiles.set(name, picture);
+  const pattern = ctx.createPattern(picture, repeatX ? (repeatY ? 'repeat' : 'repeat-x') : repeatY ? 'repeat-y' : 'no-repeat');
+  if (!pattern) return false;
+  // On whole pixels, so the tile isn't resampled.
+  const x = Math.round(tile.x * m.a + m.e),
+    y = Math.round(tile.y * m.d + m.f);
+  pattern.setTransform(new DOMMatrix([1 / m.a, 0, 0, 1 / m.d, (x - m.e) / m.a, (y - m.f) / m.d]));
+  ctx.fillStyle = pattern;
+  ctx.fillRect(area.x, area.y, area.width, area.height);
+  return true;
 }
 function imagePainter(style: CSSStyleDeclaration, b: Rect): Painter | undefined {
   const image = style.backgroundImage;
@@ -874,7 +935,7 @@ function imagePainter(style: CSSStyleDeclaration, b: Rect): Painter | undefined 
         const image = backgroundImage(url);
         if (!image) return;
         const tiles = layerTiling(style, i, b, { width: image.naturalWidth, height: image.naturalHeight });
-        eachTile(tiles, b, (rect) => ctx.drawImage(image, rect.x, rect.y, rect.width, rect.height));
+        eachTile(ctx, tiles, b, (rect) => ctx.drawImage(image, rect.x, rect.y, rect.width, rect.height));
       });
       // Start loading now, so the image is likelier to be ready when the tile is painted.
       backgroundImage(url);
@@ -891,7 +952,7 @@ function imagePainter(style: CSSStyleDeclaration, b: Rect): Painter | undefined 
     painters.push((ctx) => {
       try {
         if (whole) paint(b)(ctx);
-        else eachTile(tiling, b, (rect) => paint(rect)(ctx));
+        else if (!drawPattern(ctx, layer, tiling, b, paint)) eachTile(ctx, tiling, b, (rect) => paint(rect)(ctx));
       } catch {
         /* An unparseable color stops this layer only. */
       }
@@ -1318,7 +1379,9 @@ export function readScene(
     };
     // Text paints a little past its block, and its shadows further.
     const margin = size + reach;
-    if (watching.length) above(grow(block, margin));
+    // What it covers is asked more closely: letters stay within a tenth of their size of their
+    // boxes. With the full margin, a headline took the bars above it for covered.
+    if (watching.length) above(grow(block, size * 0.1 + reach));
     ops.push({
       kind: 'text',
       top: block.y - margin,
@@ -1754,7 +1817,7 @@ export function readScene(
     const r = cornerRadii(s, box),
       alpha = bare ? 1 : Number(s.opacity),
       shadows = parseShadows(s.boxShadow),
-      filter = s.filter && s.filter !== 'none' && !/url\(/.test(s.filter) ? s.filter : '';
+      filter = activeFilter(s.filter);
     if (alpha !== 1)
       ops.push({
         kind: 'push',
@@ -1784,7 +1847,7 @@ export function readScene(
     if (layerFilter) {
       const rect = grow(b, spill - spillBefore);
       if (watching.length) above(rect);
-      ops.push({ kind: 'layer', filter: layerFilter, top: rect.y, bottom: rect.y + rect.height, rect });
+      ops.push({ kind: 'layer', filter: layerFilter, top: rect.y, bottom: rect.y + rect.height, rect, turned: !!frame });
     }
     if (cachedFilter) extent = joinExtent(extent, grow(b, filterReach(filter) + spill));
     extent = joinExtent(extent, grow(b, shadowReach(shadows) + spill));
@@ -2053,6 +2116,30 @@ export function raster(
   ctx.restore();
 }
 
+const FILTER_FUNCTIONS = /([a-z-]+)\(((?:[^()]|\([^()]*\))*)\)/g;
+/** Whether a filter function leaves the picture as it is, or within a level of it. */
+function idleFilter(name: string, arg: string) {
+  const amount = parseFloat(arg) / (/%\s*$/.test(arg) ? 100 : 1);
+  if (name === 'blur') return Math.abs(amount) < 0.05;
+  if (name === 'hue-rotate') return amount === 0;
+  if (name === 'grayscale' || name === 'sepia' || name === 'invert') return Math.abs(amount) < 1 / 512;
+  if (name === 'brightness' || name === 'contrast' || name === 'saturate' || name === 'opacity')
+    return Math.abs(amount - 1) < 1 / 512;
+  if (name === 'drop-shadow') return /^(rgba\(.*,\s*0\)|[a-z-]+\(.*\/\s*0\)|transparent)\s/.test(arg.trim());
+  return false;
+}
+/**
+ * The part of a computed `filter` that changes anything; '' for none (and for `url()`, not drawn).
+ * An entrance that ends at `blur(0px)` leaves that on its element for good (Motion's inline style, a
+ * CSS animation that fills forwards). Taken at its word it was a layer to paint, read back and blur
+ * by nothing on every raster: six such logos cost a header 450 ms a second in WebKit.
+ */
+export function activeFilter(value: string | undefined): string {
+  if (!value || value === 'none' || /url\(/.test(value)) return '';
+  const kept: string[] = [];
+  for (const [call, name, arg] of value.matchAll(FILTER_FUNCTIONS)) if (!idleFilter(name, arg)) kept.push(call);
+  return kept.join(' ');
+}
 /** How far a filter can move paint past the element: a blur's spread, a drop shadow's offset and blur. */
 function filterReach(filter: string) {
   let reach = 0;
