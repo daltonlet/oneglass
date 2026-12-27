@@ -428,6 +428,70 @@ void main() {
   vec4 c = texture(chunk, uv);
   color = vec4(c.rgb * c.a, c.a) * alpha;
 }`;
+/*
+ * A layer whose element blurs (`filter: blur()` animated: content that fades in from a blur) is
+ * blurred as one image before it's drawn, in three steps: its chunks averaged over cells of a third of
+ * the blur's deviation (`gather`), a Gaussian across, then one down as it's drawn over the backdrop.
+ * Colors are weighted by their alpha throughout, as CSS filters them.
+ */
+const gatherFragment = `#version 300 es
+precision highp float;
+uniform sampler2D chunk;
+uniform float cell;
+in vec2 uv;
+out vec4 color;
+void main() {
+  ivec2 size = textureSize(chunk, 0);
+  // (Drawn half a cell past the chunk, so the cells it covers in part are here too, and add up.)
+  ivec2 corner = ivec2(floor(uv * (vec2(size) + cell) - cell + 0.5));
+  int n = int(cell);
+  vec4 sum = vec4(0.0);
+  for (int j = 0; j < n; j++)
+    for (int i = 0; i < n; i++) {
+      ivec2 at = corner + ivec2(i, j);
+      if (at.x < 0 || at.y < 0 || at.x >= size.x || at.y >= size.y) continue;
+      vec4 c = texelFetch(chunk, at, 0);
+      sum += vec4(c.rgb * c.a, c.a);
+    }
+  color = sum / float(n * n);
+}`;
+const spreadFragment = `#version 300 es
+precision highp float;
+uniform sampler2D chunk;
+uniform float sigma;
+uniform ivec2 size;
+out vec4 color;
+void main() {
+  ivec2 at = ivec2(gl_FragCoord.xy);
+  int reach = int(ceil(3.0 * sigma));
+  vec4 sum = vec4(0.0);
+  float total = 0.0;
+  for (int i = -reach; i <= reach; i++) {
+    float w = exp(-0.5 * float(i * i) / (sigma * sigma));
+    total += w;
+    if (at.x + i >= 0 && at.x + i < size.x) sum += w * texelFetch(chunk, ivec2(at.x + i, at.y), 0);
+  }
+  color = sum / total;
+}`;
+const settleFragment = `#version 300 es
+precision highp float;
+uniform sampler2D chunk;
+uniform float alpha, sigma;
+uniform vec2 size;
+in vec2 uv;
+out vec4 color;
+void main() {
+  vec2 texels = vec2(textureSize(chunk, 0)), at = uv * size;
+  int reach = int(ceil(3.0 * sigma));
+  vec4 sum = vec4(0.0);
+  float total = 0.0;
+  for (int i = -reach; i <= reach; i++) {
+    float w = exp(-0.5 * float(i * i) / (sigma * sigma)), y = at.y + float(i);
+    total += w;
+    if (y > 0.0 && y < size.y) sum += w * texture(chunk, clamp(vec2(at.x, y), vec2(0.5), size - 0.5) / texels);
+  }
+  color = sum / total * alpha;
+}`;
 /**
  * What the backdrop is like (see `tone`): one pixel per cell of a grid over the area, from 4 × 4
  * samples in the cell. Red: the mean relative luminance (linear light, Rec. 709 weights) as its
@@ -524,6 +588,10 @@ export interface ComposeLayer {
   /** Where the layer may show, in scene coordinates now (its ancestors' overflow clip). */
   clip: Rect;
   alpha: number;
+  /** The standard deviation of a blur over all of it, in CSS pixels when it was read. */
+  blur?: number;
+  /** Where all of its content is, in scene coordinates when it was read (needed with `blur`). */
+  extent?: Rect;
   chunks: { key: string; rect: Rect }[];
 }
 
@@ -745,6 +813,96 @@ export function makeOptics(
     return chunk;
   }
   const composed = { texture: null as WebGLTexture | null, buffer: gl.createFramebuffer()!, width: 0, height: 0 };
+  let gatherPass: Pass | undefined, spreadPass: Pass | undefined, settlePass: Pass | undefined;
+  let softening: (() => Pass)[] | undefined;
+  // Two pictures a blurred layer goes through; they grow to the largest.
+  const soft = [0, 1].map(() => ({ texture: null as WebGLTexture | null, buffer: null as WebGLFramebuffer | null, width: 0, height: 0 }));
+  /**
+   * A layer's chunks, gathered into cells and blurred across. Returns where the picture lies in the
+   * coordinates its chunks were read in, its size and the blur in its own pixels, or undefined when it
+   * can't be held.
+   */
+  function soften(layer: ComposeLayer, scale: number) {
+    const sigma = layer.blur! * scale,
+      { extent } = layer;
+    if (!extent) return;
+    const n = Math.max(1, Math.min(16, Math.floor(sigma / 3))),
+      cell = n / scale;
+    // What averaging over the cells and smoothing between them blurs already.
+    const own = Math.sqrt(Math.max(0.05, (sigma / n) ** 2 - (1 - 1 / (n * n)) / 12 - 1 / 6));
+    const room = Math.ceil((3 * sigma) / n) + 1;
+    // Only what the chunks hold, on the cells of the whole layer.
+    let x0 = Infinity,
+      y0 = Infinity,
+      x1 = -Infinity,
+      y1 = -Infinity;
+    for (const { rect } of layer.chunks) {
+      x0 = Math.min(x0, rect.x);
+      y0 = Math.min(y0, rect.y);
+      x1 = Math.max(x1, rect.x + rect.width);
+      y1 = Math.max(y1, rect.y + rect.height);
+    }
+    const left = Math.floor((x0 - extent.x) / cell) - room,
+      top = Math.floor((y0 - extent.y) / cell) - room;
+    const width = Math.ceil((x1 - extent.x) / cell) + room - left,
+      height = Math.ceil((y1 - extent.y) / cell) + room - top;
+    if (!(width > 0 && height > 0) || width > 2048 || height > 2048) return;
+    if (!gatherPass || !spreadPass || !settlePass) {
+      softening ??= [begin(gatherFragment, chunkVertex), begin(spreadFragment), begin(settleFragment, chunkVertex)];
+      [gatherPass, spreadPass, settlePass] = softening.map((ready) => ready());
+      for (const pass of [gatherPass, spreadPass, settlePass]) {
+        gl.useProgram(pass.program);
+        gl.uniform1i(pass.at('chunk'), 0);
+      }
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    for (const target of soft)
+      if (target.width < width || target.height < height) {
+        if (target.texture) gl.deleteTexture(target.texture);
+        target.texture = gl.createTexture()!;
+        target.buffer ??= gl.createFramebuffer()!;
+        target.width = Math.max(width, target.width);
+        target.height = Math.max(height, target.height);
+        configure(target.texture);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, target.width, target.height, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target.buffer);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, target.texture, 0);
+      }
+    const rect = { x: extent.x + left * cell, y: extent.y + top * cell, width: width * cell, height: height * cell };
+    gl.disable(gl.SCISSOR_TEST);
+    gl.viewport(0, 0, width, height);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, soft[0].buffer);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(gatherPass.program);
+    gl.uniform1f(gatherPass.at('cell'), n);
+    gl.uniform2f(gatherPass.at('regionSize'), rect.width, rect.height);
+    gl.uniform3f(gatherPass.at('placeX'), 1, 0, -rect.x);
+    gl.uniform3f(gatherPass.at('placeY'), 0, 1, -rect.y);
+    for (const chunk of layer.chunks) {
+      const held = chunks.get(chunk.key);
+      if (!held) continue;
+      gl.bindTexture(gl.TEXTURE_2D, held.texture);
+      gl.uniform4f(
+        gatherPass.at('quad'),
+        chunk.rect.x - cell / 2,
+        chunk.rect.y - cell / 2,
+        chunk.rect.width + cell,
+        chunk.rect.height + cell,
+      );
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    gl.disable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, soft[1].buffer);
+    gl.useProgram(spreadPass.program);
+    gl.bindTexture(gl.TEXTURE_2D, soft[0].texture);
+    gl.uniform1f(spreadPass.at('sigma'), own);
+    gl.uniform2i(spreadPass.at('size'), width, height);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    return { rect, width, height, sigma: own, pass: settlePass };
+  }
   const glyphTexture = gl.createTexture()!;
   let hasGlyphs = false,
     layerKey = '';
@@ -997,8 +1155,30 @@ export function makeOptics(
           x1 = Math.min(width, Math.ceil((c.x + c.width - region.x) * sx)),
           y1 = Math.min(height, Math.ceil((c.y + c.height - region.y) * sy));
         if (x1 <= x0 || y1 <= y0) continue;
-        gl.scissor(x0, y0, x1 - x0, y1 - y0);
         const [a, b, cc, d, e, f] = layer.matrix;
+        // (A blur of a third of a pixel can't be seen.)
+        const blurred = (layer.blur ?? 0) * scale > 0.33 && soften(layer, scale);
+        if (blurred) {
+          const { pass, rect } = blurred;
+          gl.bindFramebuffer(gl.FRAMEBUFFER, composed.buffer);
+          gl.viewport(0, 0, width, height);
+          gl.enable(gl.BLEND);
+          gl.enable(gl.SCISSOR_TEST);
+          gl.scissor(x0, y0, x1 - x0, y1 - y0);
+          gl.useProgram(pass.program);
+          gl.bindTexture(gl.TEXTURE_2D, soft[1].texture);
+          gl.uniform2f(pass.at('regionSize'), region.width, region.height);
+          gl.uniform3f(pass.at('placeX'), a, cc, e - region.x);
+          gl.uniform3f(pass.at('placeY'), b, d, f - region.y);
+          gl.uniform4f(pass.at('quad'), rect.x, rect.y, rect.width, rect.height);
+          gl.uniform1f(pass.at('alpha'), layer.alpha);
+          gl.uniform1f(pass.at('sigma'), blurred.sigma);
+          gl.uniform2f(pass.at('size'), blurred.width, blurred.height);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          gl.useProgram(chunkPass.program);
+          continue;
+        }
+        gl.scissor(x0, y0, x1 - x0, y1 - y0);
         gl.uniform3f(chunkPass.at('placeX'), a, cc, e - region.x);
         gl.uniform3f(chunkPass.at('placeY'), b, d, f - region.y);
         gl.uniform1f(chunkPass.at('alpha'), layer.alpha);

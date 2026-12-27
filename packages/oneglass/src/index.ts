@@ -4,6 +4,7 @@ import { fixedDocumentLens, isViewportFixed } from './fixed-document';
 import { promotedLayers, type PromotedLayers } from './promoted';
 import { barLayers, laidPicture, paintsOver, type Picture } from './bars';
 import { coveredIn } from './carried';
+import { onPicture, PICTURE_WAIT_MS, picturesArrived, picturesMissed } from './pictures';
 import { beneath, compact, overlay, geometry, isPageRoot, onImageLoad, raster, readScene, strata, type DisplayList, type Extent } from './scene-reader';
 import { onMediaChange, prefersReducedTransparency } from './host-style';
 import { lensMaterial, type MaterialChangeOptions } from './lens-material';
@@ -363,6 +364,8 @@ const GROWING_LATE_MS = 40;
 const SCROLLED_REST_MS = 100;
 // How often new animations are looked for while one near the screen is being followed.
 const NEWCOMER_MS = 50;
+// Elements in a box that overflows, up to which each is asked where it is now (`damageRegion`).
+const SPREAD_MAX = 40;
 /**
  * Glass that a scroller carries along, over a ground of its own, is drawn again once the scroller has
  * been still for this long, in ms, and as often while it comes in from behind the scroller's edge.
@@ -1054,9 +1057,13 @@ export function createGlassEngine({
       root,
       sources,
       counters,
-      () => {
+      (elements) => {
         layersVersion++;
-        for (const fixed of sceneFixed) fixed.relayer();
+        // Where they painted in the tiles; what's around them is measured without them from now on, or
+        // with them again.
+        const were = new Map(elements.map((el) => [el, placeIn(el, false)]));
+        for (const el of elements) forgetEmpty(el, false);
+        for (const fixed of sceneFixed) fixed.relayer(were);
       },
       () => extents(documentExtents),
     );
@@ -1083,12 +1090,15 @@ export function createGlassEngine({
     // What the document's reads last said of an element whose extent was dropped since: where the
     // tiles that haven't been painted since still show it. (Weak: a page that swaps logos for hours
     // removes thousands of elements.)
-    let formerExtents = new WeakMap<Element, Extent>();
+    let formerExtents = new WeakMap<Element, Extent>(),
+      // The same for the flowing glass's reads.
+      formerFlow = new WeakMap<Element, Extent>();
     const extents = (map: Map<Element, Extent>) => {
       if (extentsFull !== fullAt) {
         flowExtents.clear();
         documentExtents.clear();
         formerExtents = new WeakMap();
+        formerFlow = new WeakMap();
         extentsFull = fullAt;
       }
       return map;
@@ -1096,7 +1106,8 @@ export function createGlassEngine({
     const dropExtent = (map: Map<Element, Extent>, el: Element) => {
       const extent = map.get(el);
       if (extent === undefined) return;
-      if (map === documentExtents && sceneFixed.size) formerExtents.set(el, extent);
+      if (map === flowExtents) formerFlow.set(el, extent);
+      else if (sceneFixed.size) formerExtents.set(el, extent);
       map.delete(el);
     };
     const forgetExtents = (rect: Rect) => {
@@ -1115,6 +1126,18 @@ export function createGlassEngine({
         if (extent !== undefined) return extent;
       }
       return undefined;
+    };
+    /**
+     * Where `el` was painted with everything in it, by the last reads that came by; undefined where that
+     * can't be told. (The recorded boxes don't say: reads of single tiles leave them as they were.)
+     */
+    const paintedIn = (el: Element): Rect[] | undefined => {
+      const places = [
+        extents(documentExtents).get(el) ?? formerExtents.get(el),
+        extents(flowExtents).get(el) ?? formerFlow.get(el),
+      ];
+      // (Something no read came by isn't in any glass.)
+      return places.includes(null) ? undefined : places.filter((place): place is Rect => !!place);
     };
     /**
      * What painted nothing has no place a region could meet: hidden, or transparent. After a change to
@@ -1563,6 +1586,7 @@ export function createGlassEngine({
       const top = (box: Element | null) =>
         !box || box === element || box === document.body || box === document.documentElement;
       const containers = new Set<Element>(),
+        spread = new Map<Element, Rect[]>(),
         gone = new Set<Node>(),
         changed = new Set<Element>();
       // Changes that reached the top below every read: everything from here down.
@@ -1589,6 +1613,13 @@ export function createGlassEngine({
               !(style.overflowY === 'visible' && box!.scrollHeight > box!.clientHeight + 1)
             )
               break;
+            // What's in it hangs out of it (a logo sliding in), and it's still where it was. With little
+            // in there, where all of that was painted and where it is now say how far it reaches.
+            const were = box!.getElementsByTagName('*').length <= SPREAD_MAX ? paintedIn(box!) : undefined;
+            if (were) {
+              spread.set(box!, were);
+              break;
+            }
             why = `${describe(box)} overflows`;
           }
           reach = Math.min(reach, old.y, current.y);
@@ -1611,6 +1642,15 @@ export function createGlassEngine({
         if (inside.length > 300) return fail(el, 'over 300 elements changed');
         region = unite(region, now(el));
         for (const child of inside) region = unite(region, now(child));
+      }
+      for (const [box, were] of spread) {
+        for (const rect of were) region = unite(region, rect);
+        const { x, y, width, height } = now(box);
+        // (Text has no box of its own. Centered, it hangs out on both sides.)
+        const w = Math.max(0, box.scrollWidth - box.clientWidth),
+          h = Math.max(0, box.scrollHeight - box.clientHeight);
+        region = unite(region, { x: x - w, y: y - h, width: width + 2 * w, height: height + 2 * h });
+        for (const child of box.getElementsByTagName('*')) region = unite(region, now(child));
       }
       if (below < Infinity) region = unite(region, { x: -1e7, y: below, width: 2e7, height: 1e9 });
       else confinedTo = containers;
@@ -1648,13 +1688,27 @@ export function createGlassEngine({
             for (const tell of insiders) tell(record.target, { within });
           }
       }
+      // What moves by its inline style: a layer follows that by itself, and what isn't one yet may be.
+      const followed = new Set<Node>(),
+        styled = new Set<Node>();
+      if (sceneFixed.size)
+        for (const record of records) {
+          const { target } = record;
+          if (record.attributeName !== 'style' || same.has(record) || styled.has(target) || ignored(target)) continue;
+          styled.add(target);
+          if (layers.restyled(target as Element)) followed.add(target);
+          if (!animated.has(target as Element) && (followed.has(target) || layers.animated(target as Element))) follow(target);
+        }
       const relevant = records.filter(
         (record) =>
           !same.has(record) &&
           !ignored(record.target) &&
+          !(record.attributeName === 'style' && followed.has(record.target)) &&
           (record.type !== 'childList' ||
             [...record.addedNodes, ...record.removedNodes].some((n) => !ignored(n))),
       );
+      // Content that comes in usually moves, from this frame or one of the next.
+      if (sceneFixed.size && relevant.some((record) => [...record.addedNodes].some((node) => node instanceof Element))) lookSoon();
       if (!relevant.length) return wake();
       // A change inside a promoted layer demotes it; one above it reads its clip again.
       layers.touched(relevant.map((record) => record.target));
@@ -1869,13 +1923,25 @@ export function createGlassEngine({
         hurts.push({ rect, flowingOnly, still, targets, bar });
       };
       for (const [target, state] of animated) {
-        const running = target.isConnected && target.getAnimations().some(timeBased);
+        const runs = target.isConnected && target.getAnimations().some(timeBased);
+        let running = runs || (target.isConnected && layers.driven(target));
         // A promoted layer: fixed glass moves it by its transform instead of repainting under it.
         let promoted = layers.has(target);
         if (promoted) {
           if (!target.isConnected || !layers.animated(target)) {
             animated.delete(target);
             layers.ended(target);
+            // (The tiles are told already.)
+            if (state.rect && target.isConnected && lenses.size !== sceneFixed.size) {
+              forgetEmpty(target, false);
+              const r = target.getBoundingClientRect();
+              hurt(
+                unite(state.rect, expand({ x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height }, 8)),
+                true,
+                state.still ?? false,
+                [target],
+              );
+            }
             continue;
           }
           if (!running) {
@@ -1906,10 +1972,17 @@ export function createGlassEngine({
             continue;
           }
           // Each try reads the page twice; the rest get theirs on later frames.
-          if (promote && sceneFixed.size && performance.now() - now < 4 && layers.consider(target)) {
+          if (
+            promote &&
+            sceneFixed.size &&
+            performance.now() - now < 4 &&
+            layers.consider(target, [...sceneFixed].some((fixed) => fixed.near(rect)))
+          ) {
             promoted = layers.measure(target, true);
             layersMoved ||= promoted;
           }
+          // Moved by a script, whose every change is told by itself.
+          if (!promoted && !runs) running = false;
         }
         // Flowing glass still repaints under it.
         if (promoted && lenses.size === sceneFixed.size) {
@@ -1954,14 +2027,29 @@ export function createGlassEngine({
       if (animated.size) animationFrame = requestAnimationFrame(followAnimations);
       // `element.animate()` fires no event. The poll below finds it, but up to a quarter second late, and
       // tiles repainted only where a neighbor changes would show that: look more often meanwhile.
-      if (followed && now - scannedAt >= NEWCOMER_MS) {
-        scannedAt = now;
-        for (const animation of document.getAnimations())
-          if (timeBased(animation) && animation.effect instanceof KeyframeEffect) {
-            const { target } = animation.effect;
-            if (target && !animated.has(target)) follow(target);
-          }
-      }
+      if ((followed || layersMoved) && now - scannedAt >= NEWCOMER_MS) lookForNew();
+    }
+    function lookForNew() {
+      scannedAt = performance.now();
+      if (typeof document.getAnimations !== 'function') return;
+      for (const animation of document.getAnimations())
+        if (timeBased(animation) && animation.effect instanceof KeyframeEffect) {
+          const { target } = animation.effect;
+          if (target && !animated.has(target)) follow(target);
+        }
+    }
+    // Looks on each frame for a tenth of a second.
+    let lookUntil = 0,
+      looking = 0;
+    const lookSoon = () => {
+      lookUntil = performance.now() + 100;
+      looking ||= requestAnimationFrame(look);
+    };
+    function look() {
+      looking = 0;
+      if (dead || document.hidden) return;
+      lookForNew();
+      if (performance.now() < lookUntil) looking = requestAnimationFrame(look);
     }
     const scanAnimations = () => {
       if (document.hidden || typeof document.getAnimations !== 'function') return;
@@ -2008,6 +2096,7 @@ export function createGlassEngine({
       cancelAnimationFrame(animationFrame);
       cancelAnimationFrame(scrolledFrame);
       cancelAnimationFrame(pointerScan);
+      cancelAnimationFrame(looking);
     });
     function syncScroll(event: Event) {
       if (
@@ -2076,8 +2165,7 @@ export function createGlassEngine({
      * image inside a promoted layer reads that layer again instead. A stylesheet may change
      * anything; scripts and frames change nothing the glass reads.
      */
-    function loaded(event: Event) {
-      const target = event.target;
+    function loaded({ target }: { target: EventTarget | null }) {
       if (!(target instanceof Element) || ignored(target) || /^(SCRIPT|IFRAME)$/i.test(target.tagName)) return;
       if (!(target instanceof HTMLImageElement || target instanceof SVGImageElement))
         return invalidate('load', panel && describe(target));
@@ -2091,6 +2179,14 @@ export function createGlassEngine({
       else invalidate('load', panel && unconfined);
     }
     element.addEventListener('load', loaded, { capture: true, signal });
+    // A large picture is there at last: as if it had only loaded now. (One without an element in the
+    // page is a CSS background's, which could be anywhere.)
+    const stopPictures = onPicture((waiting) => {
+      for (const target of waiting)
+        if (!target.isConnected) return invalidate('load', panel && 'a background picture');
+      for (const target of waiting) if (element.contains(target)) loaded({ target });
+    });
+    signal.addEventListener('abort', stopPictures);
     const scene: GlassScene = {
       root,
       invalidate: () => invalidate('api'),
@@ -2223,6 +2319,8 @@ export function createGlassEngine({
           texture = 0,
           last = '',
           dirtyPixels = true,
+          // Pictures arrived when the first sheet was last held back for some that hadn't.
+          pictureHold = -1,
           // The pending repaint is only for a live source (a video or canvas) changing under it.
           liveOnly = false;
         let area: Rect | undefined,
@@ -2961,7 +3059,16 @@ export function createGlassEngine({
             }
           }
           if (dirtyPixels && list) {
+            const first = startup.live === undefined && performance.now() - startup.attached < PICTURE_WAIT_MS;
+            if (first && pictureHold === picturesArrived()) return;
+            const missed = picturesMissed();
             paintSheet(area, list, small);
+            // Glass that hasn't shown yet waits a little for the large pictures under it.
+            if (first && picturesMissed() !== missed) {
+              pictureHold = picturesArrived();
+              setTimeout(wake, PICTURE_WAIT_MS);
+              return;
+            }
             dirtyPixels = false;
             marginStale = false;
             paintedNeed = need;

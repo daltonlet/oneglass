@@ -10,7 +10,8 @@ import {
   type LayerView,
   type Strip,
 } from './document-surface';
-import { mapRect, type PromotedLayer, type SceneLayers } from './promoted';
+import { PICTURE_WAIT_MS, picturesMissed } from './pictures';
+import { mapRect, type LayerSample, type PromotedLayer, type SceneLayers } from './promoted';
 import { glassCarriers, readScene, raster, type DisplayList, type Extent } from './scene-reader';
 import { scrollSampler } from './scroll-sampler';
 import { toneWatch, type BackdropTone, type ToneOptions } from './tone';
@@ -238,7 +239,7 @@ export function fixedDocumentLens(
   promoted?: SceneLayers,
   /** Follow the backdrop's tone (`LensOptions.tone`, `onTone`). */
   toneOptions?: { tone?: boolean | ToneOptions; onTone?: (tone: BackdropTone) => void },
-  /** Where an element paints as last read, everything in it included. */
+  /** Where an element paints as last read, everything in it included (and nothing where it's a layer). */
   extentOf?: (el: Element) => Extent | undefined,
 ) {
   const events = new AbortController();
@@ -393,10 +394,13 @@ export function fixedDocumentLens(
   const confined = new Map<number, Map<Element, Extent | undefined>>();
   // Tiles painted in part since they were last painted whole: when first, and when last.
   const parted = new Map<number, { since: number; at: number }>();
+  // Stale tiles where nothing changed but that content left for a layer or came back from one: painted
+  // in part, they need no look at the rest after.
+  const handed = new Set<number>();
   const partPixels =
     typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1) : document.createElement('canvas');
   const forgetParts = (index?: number) => {
-    for (const known of [confined, parted])
+    for (const known of [confined, parted, handed])
       if (index === undefined) known.clear();
       else known.delete(index);
   };
@@ -761,7 +765,7 @@ export function fixedDocumentLens(
       now + (options.prediction ? options.latency : 0),
     );
     const shownKey = shownLayers
-      ? shownLayers.map((l) => `${l.id}:${l.matrix.map((n) => n.toFixed(3))}:${l.alpha.toFixed(3)}`).join('|')
+      ? shownLayers.map((l) => `${l.id}:${l.matrix.map((n) => n.toFixed(3))}:${l.alpha.toFixed(3)}:${l.blur.toFixed(2)}`).join('|')
       : '';
     const layersMoving = heldOrder.some((h) => h.shown && now - h.layer.samples[h.layer.samples.length - 1].t < 100);
     // The page's frame, the layers' own wake and the two reads between frames each found the layers
@@ -924,7 +928,7 @@ export function fixedDocumentLens(
       };
     };
     for (const [el, was] of elements) {
-      const now = extentOf(el);
+      const now = promoted?.skip.has(el) ? false : extentOf(el);
       // (`false` paints nothing; anything else that isn't a box isn't known.)
       if (was == null || now == null) return;
       if (was) join(was);
@@ -1106,16 +1110,25 @@ export function fixedDocumentLens(
         forgetParts(evicted);
       }
       const since = parted.get(index)?.since ?? started;
-      const part = restale && started - since < PARTS_MS ? partOf(s, index, scene) : undefined;
+      const handing = handed.delete(index);
+      const part = handing || (restale && started - since < PARTS_MS) ? partOf(s, index, scene) : undefined;
       confined.delete(index);
       if (!part) parted.delete(index);
-      else if (part.width && part.height) parted.set(index, { since, at: started });
+      else if (part.width && part.height && !handing) parted.set(index, { since, at: started });
       owners[slot] = index;
       current.set(index, revision);
       paintedAt.set(index, revision);
       if (part && (!part.width || !part.height)) continue; // Nothing of it shows here.
       const gen = s.generation;
+      const missed = picturesMissed();
       const image = rasterTile(s, index, scene, part);
+      // The first picture of the glass waits a little for the large ones under it (`pictures.ts`), or a
+      // hero's photo would pop in after the glass. Later ones don't: what's on screen stays.
+      if (startup.live === undefined && picturesMissed() !== missed && started - startup.attached < PICTURE_WAIT_MS) {
+        if (image && output.mode !== 'main') releasePixels(image);
+        current.delete(index);
+        return schedulePump(PICTURE_WAIT_MS / 5);
+      }
       startup.firstTile ??= performance.now();
       if (image) {
         stats.uploads++;
@@ -1161,11 +1174,21 @@ export function fixedDocumentLens(
     }
     return [last.m.a, last.m.b, last.m.c, last.m.d, e, f];
   }
+  /** The layer's opacity or blur at time `t`, moved on likewise. */
+  function amountAt({ samples }: PromotedLayer, key: 'o' | 'b', t: number) {
+    const last = samples[samples.length - 1],
+      prev: LayerSample | undefined = samples[samples.length - 2];
+    const ahead = t - last.t,
+      dt = prev ? last.t - prev.t : 0;
+    if (!prev || !(ahead > 0 && ahead <= 40 && dt > 1 && dt < 50)) return last[key];
+    return Math.max(0, Math.min(key === 'o' ? 1 : Infinity, last[key] + ((last[key] - prev[key]) / dt) * ahead));
+  }
   const layerView = (h: Held, t: number, horizon?: number): LayerView => ({
     id: h.id,
     matrix: matrixAt(h.layer, t, horizon),
     clip: h.layer.clip,
-    alpha: h.layer.alpha * h.layer.samples[h.layer.samples.length - 1].o,
+    alpha: h.layer.alpha * amountAt(h.layer, 'o', t),
+    blur: h.layer.blurs ? amountAt(h.layer, 'b', t) * h.layer.scale : 0,
     extent: h.layer.extent,
     size: CHUNK,
   });
@@ -1177,19 +1200,24 @@ export function fixedDocumentLens(
       if (owners[mod(k, strip.slots)] !== k || (paintedAt.get(k) ?? -Infinity) < from) return false;
     return true;
   }
-  /** The scene's layers changed: start following new ones, retire removed ones, repaint the tiles. */
-  function relayer() {
+  /**
+   * The scene's layers changed: start following new ones, retire removed ones, repaint the tiles.
+   * `were`: where the elements it's about painted in the tiles.
+   */
+  function relayer(were?: ReadonlyMap<Element, Extent | undefined>) {
     if (!promoted || !alive) return;
     const now = new Set<Element>();
-    // Where the tiles change: where each layer joining or leaving them shows now.
-    const changes: Rect[] = [];
+    // Where the tiles change: where each layer joining or leaving them shows now. Content that comes in
+    // from nothing isn't in them yet, and what's gone doesn't come back to them.
+    const changes = new Map<Element, Rect>();
     for (const layer of promoted.layers()) {
       now.add(layer.element);
       const h = held.get(layer.element);
       if (!h || h.until !== undefined) {
         if (h) output.drop(h.id);
-        held.set(layer.element, { layer, id: layer.id, since: revision + 1, sent: new Set(), shown: false });
-        changes.push(layerArea(layer));
+        const absent = were?.get(layer.element) === false;
+        held.set(layer.element, { layer, id: layer.id, since: absent ? revision : revision + 1, sent: new Set(), shown: false });
+        if (!absent) changes.set(layer.element, layerArea(layer));
       } else if (h.id !== layer.id) {
         // Read again (layout or content changed): new chunks, same place in the tiles.
         output.drop(h.id);
@@ -1198,20 +1226,22 @@ export function fixedDocumentLens(
     }
     for (const [el, h] of held)
       if (!now.has(el) && h.until === undefined) {
-        h.until = revision + 1;
-        changes.push(layerArea(h.layer));
+        const gone = !el.isConnected || getComputedStyle(el).opacity === '0';
+        h.until = gone ? revision : revision + 1;
+        if (!gone) changes.set(el, layerArea(h.layer));
       }
     heldOrder = [...held.values()].sort((a, b) =>
       a.layer.element.compareDocumentPosition(b.layer.element) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
     );
-    if (changes.length) relayerTiles(changes);
+    if (changes.size) relayerTiles(changes, were);
     else schedulePump();
     sampler.wake();
   }
   /** Where a layer shows now (inside its clip), with room for it to have moved since. */
   function layerArea(layer: PromotedLayer): Rect {
     const m = layer.samples[layer.samples.length - 1].m;
-    const r = mapRect(m, layer.extent),
+    const reach = 3 * layer.samples[layer.samples.length - 1].b * layer.scale;
+    const r = expand(mapRect(m, layer.extent), reach),
       c = layer.clip;
     const x = Math.max(r.x, c.x) - LAYER_SLACK,
       y = Math.max(r.y, c.y) - LAYER_SLACK;
@@ -1222,23 +1252,32 @@ export function fixedDocumentLens(
   /**
    * The set of layers the tiles leave out changed, inside `changes` only. A new revision starts (the
    * layers join and leave the views by it), but only tiles touching a change repaint, each from a
-   * read of its own area; the rest hold the same pixels under the new revision. Before, each
+   * read of its own area, and only in part (`partOf`) where `were` says what to look at; the rest hold
+   * the same pixels under the new revision. Before, each
    * promotion or demotion read the whole page and repainted every tile: on a page whose pulsing
    * glow is covered by the content painted over it, the bar's whole ring every few seconds.
    */
-  function relayerTiles(changes: Rect[]) {
+  function relayerTiles(changes: Map<Element, Rect>, were?: ReadonlyMap<Element, Extent | undefined>) {
     // A read of the whole page is due anyway: it reads with the new set.
     if (!list || listRevision !== revision || listDamaged) return invalidate();
     const before = revision++;
     listRevision = revision;
-    for (const rect of changes) if (rect.width > 0 && rect.height > 0) patches.push(rect);
+    for (const rect of changes.values()) if (rect.width > 0 && rect.height > 0) patches.push(rect);
     if (patches.length > 64) listDamaged = true;
     if (strip)
       for (const [k, state] of current) {
         if (owners[mod(k, strip.slots)] !== k) continue;
         const area = { x: strip.x, y: k * strip.tile, width: strip.width, height: strip.tile };
-        if (changes.some((rect) => intersects(rect, area))) {
-          forgetParts(k);
+        const here = [...changes].filter(([, rect]) => intersects(rect, area));
+        if (here.length) {
+          const known = state === before ? new Map<Element, Extent | undefined>() : state === STALE ? confined.get(k) : undefined;
+          if (!known || here.some(([el]) => !were?.has(el))) forgetParts(k);
+          else {
+            for (const [el] of here) if (!known.has(el)) known.set(el, were!.get(el));
+            confined.set(k, known);
+            if (state === before) handed.add(k);
+          }
+          if (state === before) current.set(k, STALE);
           continue;
         }
         if (state === before) current.set(k, revision);
@@ -1286,7 +1325,7 @@ export function fixedDocumentLens(
       if (h.until !== undefined) continue;
       const current = layerView(h, now);
       const urgent = chunksFor(current, window);
-      const wanted = urgentOnly
+      const wanted = urgentOnly || h.layer.brief
         ? urgent
         : [...urgent, ...chunksFor(layerView(h, now + 600, 600), window), ...chunksFor(current, wide)];
       for (const [key, rect] of wanted) {
@@ -1380,6 +1419,7 @@ export function fixedDocumentLens(
           for (const [el, was] of elements) if (!known.has(el)) known.set(el, was);
           confined.set(k, known);
         } else confined.delete(k);
+        handed.delete(k);
         current.set(k, STALE);
       }
     }

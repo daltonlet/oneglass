@@ -32,6 +32,8 @@ export interface LayerView {
   /** Where the layer may show, in scene coordinates (its ancestors' overflow clip). */
   clip: Rect;
   alpha: number;
+  /** The deviation of a blur over all of it, in CSS pixels when the content was read. */
+  blur: number;
   /** The chunk grid: where the content paints when read, and the chunks' size, in CSS pixels. */
   extent: Rect;
   size: number;
@@ -41,7 +43,7 @@ export interface LayerView {
  * in scene coordinates when the content was read.
  */
 export function chunksFor(layer: Omit<LayerView, 'id' | 'alpha'>, window: Rect): [string, Rect][] {
-  const { clip, extent, size } = layer;
+  const { clip, extent, size, blur } = layer;
   const x0 = Math.max(window.x, clip.x),
     y0 = Math.max(window.y, clip.y),
     x1 = Math.min(window.x + window.width, clip.x + clip.width),
@@ -64,10 +66,12 @@ export function chunksFor(layer: Omit<LayerView, 'id' | 'alpha'>, window: Rect):
     xs.push((d * u - c * v) / det);
     ys.push((a * v - b * u) / det);
   }
-  const left = Math.max(extent.x, Math.min(...xs)),
-    top = Math.max(extent.y, Math.min(...ys)),
-    right = Math.min(extent.x + extent.width, Math.max(...xs)),
-    bottom = Math.min(extent.y + extent.height, Math.max(...ys));
+  // (Blurred, content this far outside the window shows in it.)
+  const reach = 3 * blur;
+  const left = Math.max(extent.x, Math.min(...xs) - reach),
+    top = Math.max(extent.y, Math.min(...ys) - reach),
+    right = Math.min(extent.x + extent.width, Math.max(...xs) + reach),
+    bottom = Math.min(extent.y + extent.height, Math.max(...ys) + reach);
   if (right <= left || bottom <= top) return [];
   const out: [string, Rect][] = [];
   const i0 = Math.floor((left - extent.x) / size),
@@ -221,6 +225,8 @@ export function documentSurface(
           matrix: layer.matrix,
           clip: layer.clip,
           alpha: layer.alpha,
+          blur: layer.blur,
+          extent: layer.extent,
           chunks: keys.map(([key, rect]) => ({ key: `${layer.id}:${key}`, rect })),
         });
       }

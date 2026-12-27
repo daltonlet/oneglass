@@ -178,17 +178,29 @@ Left: with the page moving, a sheet's glass still draws at full size each frame,
 
 ## A landing page
 
-A portfolio's home page with one glass header lagged on 0.6.0 (2026-12-26): a dot grid, bars that breathe, a wall of logos that swap with a blur, counting numbers and rows of quotes drifting past a mask. Its glass was painting nearly all the time, even with the page at rest. Main-thread time spent painting fixed tiles, ms per second, in a WebKit window (M3 Max, production build, five seconds at each stop, one run each, the two builds one after the other):
+A portfolio's home page with one glass header lagged on 0.6.0 (2026-12-26): a dot grid, bars that breathe, a wall of logos that swap with a blur, counting numbers and rows of quotes drifting past a mask. Its glass was painting nearly all the time, even with the page at rest. Main-thread time spent painting fixed tiles, ms per second, in a WebKit window (M3 Max, production build, five seconds at each stop, one run each, the two builds one after the other, layers included):
 
 | Under the header | 1440 × 860: 0.6.0 | now | 440 × 796: 0.6.0 | now |
 | --- | --- | --- | --- | --- |
-| Dot grid and bars | 221 | 3 | 99 | 3 |
-| Logos | 533 | 97 | 203 | 104 |
-| Counting numbers | 121 | 7 | 32 | 12 |
-| Quotes | 123 | 0 | 79 | 0 |
-| Scrolling the whole page | 178 | 28 | 61 | 19 |
+| Dot grid and bars | 214 | 3 | 98 | 5 |
+| Logos | 516 | 11 | 194 | 13 |
+| Counting numbers | 120 | 3 | 33 | 10 |
+| Quotes | 112 | 1 | 78 | 1 |
+| Scrolling the whole page | 180 | 28 | 60 | 19 |
 
-Uploads over the logos went from 108 to 35 MB/s, and from 26 to 13 at the phone's size. Give a stop like that at least five seconds: which logos swap is random, and one-second windows read anything from 31 to 110. Scrolling now includes repainting sections as they're revealed, which 0.6.0 left out of the glass (below).
+Frames per second in the same window with WebKit's 60 fps limit off (120 Hz display), and how many frames took over 12.5 ms:
+
+| | 1440 × 860: no glass | 0.6.0 | now | 440 × 796: no glass | 0.6.0 | now |
+| --- | --- | --- | --- | --- | --- | --- |
+| Dot grid and bars | 120 (1) | 120 (101) | 120 (2) | 120 (0) | 120 (0) | 120 (1) |
+| Logos | 120 (0) | 70 (220) | 120 (6) | 120 (0) | 116 (25) | 120 (11) |
+| Counting numbers | 120 (0) | 108 (61) | 120 (20) | 120 (0) | 119 (5) | 120 (1) |
+| Quotes | 120 (1) | 120 (42) | 120 (0) | 120 (1) | 120 (1) | 120 (0) |
+| Scrolling the whole page | 119 (2) | 107 (56) | 119 (11) | 120 (2) | 117 (14) | 120 (3) |
+
+The phone's size on a Mac isn't a phone: these say the glass keeps up there, not that an iPhone holds 120.
+
+Uploads over the logos went from 105 to 28 MB/s, and from 26 to 11 at the phone's size. Give a stop like that at least five seconds: which logos swap is random, and one-second windows read anything from 31 to 110. Scrolling now includes repainting sections as they're revealed, which 0.6.0 left out of the glass (below).
 
 Each cause was confirmed by taking that one thing out of the page:
 
@@ -199,14 +211,18 @@ Each cause was confirmed by taking that one thing out of the page:
 
 - **Whole tiles for a small change.** A tile is as wide as the glass, so a logo blurring as it swaps painted and uploaded 2.5 MB at every step for a cell of 190 px. Where what changed is known by element, only where it was painted and where it paints now is painted again (`partOf` in `fixed-document.ts`; `stats().tileParts`). A filtered element is taken in whole, or its blur would be cut at the part's edge. A quarter second after the last change, and once a second in a run that doesn't end, the tile is painted whole, for anything a change reached unseen.
   - Whole repaints had hidden something: `element.animate()` fires no event, and the scan that finds such animations runs four times a second. A logo fading in beside another came along with that one's repaints; repainted in part, it showed up to 60 levels off for a few frames. While something near the screen is followed, new animations are now looked for every 50 ms (0.01 ms a look with 37 animations). With the page held still at 11 moments of a swap, the glass is within 1 level of a full repaint.
+- **Content that comes and goes.** Each logo leaves in 0.24 s and the next springs in, with a slide, a fade and a blur, and there's nearly always one at it. Repainted in part they were still the page's most expensive stop, half of it WebKit reading pixels back to blur them. They're layers now (`brief` in `promoted.ts`): painted once without the blur, then moved, faded and blurred by the worker as it draws the glass. Motion moves them by their inline style, one write a frame, which would be a change to the page each time; a layer follows its own element's style instead.
+  - A logo sliding in hangs out of its cell, and that sent every change up to the section and repainted whole tiles. Where little is inside, where all of it is now settles that (`SPREAD_MAX`).
+  - Held at six moments of such an animation, the glass is within 8 levels of 255 of a page without layers in Chrome, and within 9 in WebKit; after it, the same.
+- **Pictures far larger than they're shown.** The first time one was painted into the glass, WebKit decoded all of it on the main thread: 85 ms for a 5000 × 5000 logo shown 93 px tall, 55 ms for a 4500 × 3600 one. A worker decodes a small copy now (`pictures.ts`). Nothing else tried helped: `img.decode()` decodes a copy the canvas doesn't use, and `createImageBitmap(img)` waits for the page's.
+- **Room for what's painted after a layer.** The breathing bars were layers in one run and not in the next: 64 things painted after them was the limit, and the hero has about that many. It's 512.
 - **Trips to WebKit's GPU process.** Reading pixels back and sending a picture to the worker take about 1 ms each in WebKit, however small. So the stale tiles under the glass share one read of the page, and a blur across two of them is read back once: 110 → 75 ms/s on its own. Canvases kept in memory (`willReadFrequently`) made no difference here.
 
 And one thing the glass got wrong, found on the way: it followed only animations that run on a clock. Tiles are painted ahead, so a section that a scroll-driven animation was still holding transparent stayed that way in the glass. `followScrolled` (`index.ts`) compares those animations' progress as the page scrolls. One changing under the glass repaints there on that frame; any other waits until it's done or has held still for 100 ms. At rest it does nothing.
 
 Left:
 
-- The logos. Half of what remains is WebKit reading blurred pixels back: 1.3 ms a time, 38 times a second, whatever their size. At the phone's size the wall had 26 late frames in five seconds against 0.6.0's 16 (one run each), with more of the swaps followed.
-- Pictures far larger than they're shown. The first time one is painted into the glass, WebKit decodes all of it on the main thread: 85 ms for a 5000 × 5000 logo shown 93 px tall, 55 ms for a 4500 × 3600 one. Both builds have it, and without glass there's no such frame. With those files at 600 px the long frames were gone.
+- What can't be a layer still repaints, in part: content in a rounded clip, or with something painted over where it goes.
 - Numbers that count up under the glass upload whole tiles when the change is as wide as the glass (94 MB/s at 1440 px while they count).
 
 `tests/landing_browser.py` holds these on `playground/landing.html`.
@@ -240,5 +256,5 @@ When a page is slow and the reason isn't clear, open the debug panel (`?glass-de
 
 - Glass directly over something moving redraws every frame, as it must. The spinning square in the showcase's "What the glass can see" costs the phone about 80 ms/s of reads.
 - A video or canvas under glass is copied for every frame it plays.
-- In Safari, a picture is decoded at its full size on the main thread when it first comes under glass. Keep files near the size they're shown at.
+- A picture of 2 megapixels or more is decoded in a worker, and one that the worker can't have (a content security policy, another site's without CORS) at its full size on the main thread when it first comes under glass: about 3.5 ms a megapixel in Safari on an M3 Max.
 - Every section still shows an occasional long frame on the phone, roughly 30–70 ms. Not explained yet.
