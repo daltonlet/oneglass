@@ -899,7 +899,9 @@ export const presetGroups: { name: 'apple' | 'oneglass'; label: string; presets:
 export interface MaterialContext {
   /** Whether the element's used color scheme is dark. */
   dark: boolean;
-  /** The element's CSS border-radius in CSS px, corner by corner, for a material that leaves `radius` unset. */
+  /** The element's CSS border-radius in CSS px, for a material that leaves `radius` unset. */
+  radius?: number;
+  /** The same corner by corner, where they may differ: top left, top right, bottom right, bottom left. */
   corners?: Corners;
   /** The element's size in CSS px, for presets whose rim is sized to the glass (`regular`, `clear`). */
   size?: { width: number; height: number };
@@ -995,8 +997,9 @@ export function resolveMaterial(material: GlassMaterial, context: MaterialContex
     ...(material.pressed ? preset?.pressed : undefined),
     ...ownFields(material, preset),
   };
-  const own = merged.radius === undefined ? context.corners : undefined;
-  if (own) merged.radius = Math.max(...own);
+  const own = merged.radius === undefined ? context.corners : undefined,
+    around = own ? Math.max(...own) : context.radius;
+  if (merged.radius === undefined && around !== undefined) merged.radius = around;
   const out = normalize(merged);
   if (own?.some((r) => r !== own[0])) out.corners = own;
   if (context.reduceTransparency && !out.inspection) {

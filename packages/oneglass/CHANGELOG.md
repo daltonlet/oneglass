@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6.0
+
+A sheet's bottom corners match the phone's, and glass follows each corner of its element.
 
 ### Added
 
@@ -8,7 +10,7 @@
 
 ### Changed
 
-- Glass follows each corner of its element's `border-radius`. When corners differed, all four took the largest.
+- Glass follows each corner of its element's `border-radius`. When corners differed, all four took the largest. (`resolveMaterial` takes them as `corners`, beside `radius`.)
 
 ### Fixed
 
