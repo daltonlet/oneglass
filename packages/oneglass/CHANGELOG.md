@@ -1,5 +1,29 @@
 # Changelog
 
+## Unreleased
+
+Glass on heavy pages: large blurs and shadows, cards that float, a video behind the content, masked and gradient SVG. Nothing to change in your app.
+
+### Faster
+
+- **Blurs and shadows are worked out once, in Safari.** A filtered element was blurred again whenever anything near it changed. Its picture is now kept until something in the element itself changes.
+- **Scrolling past animated content repaints less of the glass**, and hands less of it over at the wrong moment. Something that moved used to repaint the glass over everything between its old and new place, and Safari had the page wait for painting still under way.
+- **Glass on a card that floats no longer resends its background on every frame.** The card's picture goes along with it, and what's behind is painted again only when it's off by half a pixel.
+- What's costly to repaint and never stops changing is repainted less often, so the page keeps its frame rate.
+
+### Added
+
+- **Videos and canvases show in the glass by themselves.** Videos are followed frame by frame; a canvas is checked now and then, and followed at up to 30 frames a second while it changes. `useGlassSource` and `scene.registerSource` still work, and are the way to show a canvas's drawing at once ([guide](https://github.com/daltonlet/oneglass/blob/main/packages/oneglass/README.md#canvas-and-video)).
+- **Backgrounds that stay while the page scrolls** (`position: fixed`: a picture, a video, a canvas) show in fixed glass. They were missing from it.
+- **`mask-image`**, with gradients and images, layered, and with `mask-composite`: rows that fade at their ends, gradient borders. Masked content was drawn whole.
+- **Inline SVG**: gradients, clip paths, masks, `<use>`, `<symbol>`, images, and dash offsets. Device frames came out as solid shapes.
+
+### Fixed
+
+- The background and border of an inline element that wraps over several lines are drawn line by line, not as one box around all of them.
+- Rounded borders whose sides differ in width or color follow the corner as the browser draws it.
+- In Chrome, filtered images and repeating conic gradients are drawn as the browser draws them.
+
 ## 0.6.1
 
 Fixed glass copes with a busy page as it is: pictures far larger than they're shown, content that swaps with a blur, decoration that never stops moving. Nothing to change in your app; the only addition to the API is a counter in `engine.stats()` (`tileParts`, the tiles painted only in part).

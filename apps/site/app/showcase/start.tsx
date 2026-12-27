@@ -156,7 +156,7 @@ const seen: { label: string; ok: boolean; note: string; content: ReactNode }[] =
   {
     label: 'Inline SVG',
     ok: true,
-    note: 'Paths and shapes, filled and stroked: icon sets work.',
+    note: 'Paths, shapes, gradients, clips and masks: icon sets work.',
     content: (
       <svg
         className="see-svg"

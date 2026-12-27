@@ -249,7 +249,9 @@ Glass follows the scroller's rubber band too. Safari reports it; Chrome on macOS
 
 ### Canvas and video
 
-Glass reads a `<canvas>` or `<video>` once it's registered, because their pixels change without the DOM noticing. Video frames are then followed on their own; for a canvas, call the returned function after drawing.
+Glass finds the `<video>` and `<canvas>` elements under it by itself. A video is followed frame by frame. A canvas doesn't say when it's drawn, so the part of it under glass is checked now and then (after a quarter second, then less often, every two seconds at most, while it stays the same), and followed at up to 30 frames a second while it changes. They have to come from the same origin, or be served with CORS, as for any canvas read.
+
+Register a canvas yourself when the glass should show a drawing at once, or at more than 30 frames a second, and call the returned function after each one. A WebGL canvas that draws only once and keeps nothing afterwards (`preserveDrawingBuffer: false`) needs that too: by the time glass looks, it's blank.
 
 ```tsx
 const canvas = useRef<HTMLCanvasElement>(null);
@@ -564,7 +566,7 @@ The switch is a `role="switch"` button with a 44 px tall hit area. The slider is
 | --- | --- |
 | `useLens(ref, config?, lensRef?)` | Glass on an element you render yourself. Takes `Glass`'s `preset`, `variant`, `tint`, `interactive`, `material`, `fixed`, `overflow`, `scroller`, `tone` and `onToneChange`; returns a ref to the lens. |
 | `useGlassDrag(ref, drag)` | `Glass`'s `drag` for an element you render yourself ([guide](#moving-glass)). |
-| `useGlassSource(ref, scroller?)` | Register a canvas or video ([guide](#canvas-and-video)). Returns a function to call after drawing a canvas. |
+| `useGlassSource(ref, scroller?)` | Say when a canvas is drawn, instead of leaving glass to find out ([guide](#canvas-and-video)). Returns a function to call after drawing. |
 | `useGlassEngine()` | The engine once glass on the page has started it (`null` before, and on the server): `stats()`, `tune()`, `measureFrames()`. It reads the engine without starting or holding it. |
 | `useGlassScene(scroller?)` | The scene, for lower-level work with the [engine API](#engine-api). |
 
@@ -614,7 +616,7 @@ Returns an engine with `createScene`, `stats`, `tune`, `measureFrames`, `debug`,
 | Method | |
 | --- | --- |
 | `attachLens(element, material?, options?)` | Make an element glass; with no material, Apple's `regular`. Options: `fixed`, `overflow`, `interactive` (answer a press; see [`bindPress`](#apples-glass-variant-tint-interactive)), `onScheme(dark)` (called when the element's color scheme changes), `tone` and `onTone({ tone, luminance })` (follow the [backdrop's tone](#backdrop-tone)). Returns a [`Lens`](#lens). |
-| `registerSource(canvasOrVideo)` | Returns `{ invalidate, dispose }`. |
+| `registerSource(canvasOrVideo)` | Say yourself when a canvas is drawn ([guide](#canvas-and-video)); without it, glass finds it and checks it now and then. Returns `{ invalidate, dispose }`. |
 | `invalidate()` | Re-read the scene after a change no observer can see. |
 | `dispose()` | Detach every lens and source. |
 
@@ -753,18 +755,21 @@ The engine repaints the page from the DOM. It reads:
 - 2D transforms (`transform`, `translate`, `rotate`, `scale`): rotated, scaled and skewed content, nested or not;
 - opacity and `filter`: blur, drop shadow and the color functions (blurs are worked out at the resolution they need, and a filtered image, or in Safari any filtered element, is filtered once and kept, so a wall of blurred photos or a large blurred glow stays cheap);
 - gradient (or image) text, with `background-clip: text`;
-- inline SVG: paths and basic shapes, filled and stroked, with their transforms (icon sets such as Lucide work);
+- `mask-image`: gradients and images, layered and combined with `mask-composite` (fading rows, gradient borders);
+- inline SVG: paths, basic shapes, `<use>` and images, filled and stroked with colors or gradients, clipped and masked, with their transforms (icon sets, logos, device frames);
 - transitions and CSS or Web animations, followed frame by frame while they run on or near the screen, and under fixed glass what scroll-driven animations reveal;
 - `<img>` images from the same origin, or served with CORS;
-- `<video>` and `<canvas>` elements you register.
+- `<video>` and `<canvas>` elements, WebGL included, from the same origin or served with CORS;
+- under fixed glass, a `position: fixed` picture, video or canvas that the page scrolls over.
 
 It leaves out:
 
 - in-flow pseudo-elements and generated text (`content: "→"`): their boxes can't be measured;
 - 3D transforms, which draw at their on-screen bounding box;
-- SVG images, as `<img>` or CSS backgrounds, and inside inline SVG: text, images, `<use>`, gradients, patterns, clip paths, masks and filters;
+- SVG images, as `<img>` or CSS backgrounds, and inside inline SVG: text, patterns, markers and filters;
+- `clip-path` in CSS;
 - other glass: lenses don't refract each other yet, except that a panel (menu, dialog, sheet, popover) shows the glass it covers, and glass inside a panel or control shows what it sits on;
-- `position: fixed` elements, and the sticky header carrying the glass, in the backdrop of a fixed lens;
+- in the backdrop of a fixed lens, the sticky header carrying the glass and other `position: fixed` elements. A background that stays behind the page is shown, unless it's small, over the content, or on top of a gradient or picture;
 - anything under `data-glass-exclude`. Use it on content that changes constantly (a clock, a counter) so it doesn't trigger re-reads.
 
 Turn on `inspection` to see exactly what a lens sampled.
