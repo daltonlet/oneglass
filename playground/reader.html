@@ -16,7 +16,9 @@
       }
       h1 {
         margin: 0 0 4px;
+        /* (Whole pixels, so that the tiles below sit on them.) */
         font-size: 22px;
+        line-height: 30px;
       }
       p.lede {
         margin: 0 0 20px;
@@ -188,6 +190,25 @@
         background: #1b1640;
         filter: blur(4px);
       }
+      /* A filter works in the element's own pixels, before its transform and those around it. */
+      #filter-scaled .subject {
+        left: 80px;
+        top: 80px;
+        width: 100px;
+        height: 50px;
+        border-radius: 8px;
+        background: linear-gradient(90deg, #ff6a3d, #4d7cff);
+        filter: blur(3px) drop-shadow(8px 10px 0 rgb(0 0 0 / 0.6));
+        transform: rotate(-14deg) scale(1.5);
+      }
+      #filter-inside .card {
+        transform: rotate(12deg) scale(1.4);
+        transform-origin: 20% 80%;
+      }
+      #filter-inside .card span {
+        display: block;
+        filter: drop-shadow(5px 6px 2px rgb(0 0 0 / 0.7));
+      }
       /* Tailwind v4 composes transforms from the individual properties, with percentages. */
       #tw-translate .card {
         translate: calc(-50% + 90px) 10%;
@@ -206,6 +227,128 @@
       #svg-icons svg.lucide {
         width: 56px;
         height: 56px;
+      }
+      .tile svg.drawing {
+        position: absolute;
+        left: 24px;
+        top: 46px;
+      }
+      .wrapped {
+        position: absolute;
+        left: 24px;
+        top: 42px;
+        width: 200px;
+        margin: 0;
+        font: 700 20px/28px system-ui;
+      }
+      .wrapped .ink {
+        background: linear-gradient(90deg, #ff6a3d, #0a7d32, #4d7cff);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .wrapped mark {
+        padding: 0 6px;
+        border: 2px solid #b0123b;
+        border-radius: 10px;
+        background: linear-gradient(90deg, #ffd38a, #c084fc);
+      }
+      .edged {
+        position: absolute;
+        left: 24px;
+        top: 48px;
+        width: 90px;
+        height: 80px;
+        border: 1px solid #bbb;
+        border-left: 6px solid #0a7d32;
+        border-radius: 16px;
+        background: #e8f5ec;
+      }
+      .edged.thick {
+        left: 134px;
+        border: solid #4d7cff;
+        border-width: 8px 0 3px 12px;
+        border-top-color: #ff6a3d;
+        border-radius: 30px 8px 24px;
+      }
+      .faint {
+        position: absolute;
+        inset: 0;
+        overflow: hidden;
+        border-radius: inherit;
+      }
+      .faint i {
+        position: absolute;
+        inset: -120px;
+        background: radial-gradient(circle, rgb(20 180 120 / 0.6), transparent 70%);
+        filter: blur(80px);
+      }
+      .ringed {
+        width: 150px;
+        height: 40px;
+        margin: 44px 24px -34px;
+        padding: 2px;
+        border-radius: 14px;
+        background: linear-gradient(120deg, #ff5c8a, #6a5cff 60%, #22c1a4);
+        mask: linear-gradient(#fff 0 0) content-box exclude, linear-gradient(#fff 0 0);
+      }
+      .ringed.thick {
+        padding: 9px 6px;
+        border: 3px solid #1d2b6f;
+        border-radius: 22px 6px;
+        color: #111;
+      }
+      .masked {
+        position: absolute;
+        left: 24px;
+        top: 44px;
+        width: 212px;
+        height: 32px;
+      }
+      .masked.row {
+        display: flex;
+        gap: 6px;
+        background: rgb(0 0 0 / 0.08);
+        -webkit-mask-image: linear-gradient(90deg, transparent, #000 25% 75%, transparent);
+        mask-image: linear-gradient(90deg, transparent, #000 25% 75%, transparent);
+      }
+      .masked.row i {
+        flex: 1;
+        background: #4d7cff;
+        border-radius: 8px;
+      }
+      .masked.round {
+        top: 84px;
+        width: 60px;
+        height: 60px;
+        background: #b0123b;
+        box-shadow: 0 0 20px #000;
+        -webkit-mask: radial-gradient(circle at 40% 40%, #000 30%, transparent 70%);
+        mask: radial-gradient(circle at 40% 40%, #000 30%, transparent 70%);
+      }
+      .masked.two {
+        top: 84px;
+        left: 94px;
+        width: 76px;
+        height: 60px;
+        padding: 6px;
+        font: 700 14px/16px system-ui;
+        background: #ffd38a;
+        -webkit-mask-image: linear-gradient(#000, transparent), linear-gradient(90deg, #000, transparent);
+        mask-image: linear-gradient(#000, transparent), linear-gradient(90deg, #000, transparent);
+        -webkit-mask-composite: source-in;
+        mask-composite: intersect;
+        opacity: 0.8;
+      }
+      .masked.glow {
+        top: 84px;
+        left: 180px;
+        width: 56px;
+        height: 60px;
+        background: #0a7d32;
+        filter: blur(4px);
+        -webkit-mask: repeating-linear-gradient(90deg, #000 0 8px, transparent 8px 16px);
+        mask: repeating-linear-gradient(90deg, #000 0 8px, transparent 8px 16px);
       }
       #gradient-text .words {
         font: 800 34px/1.05 Georgia, serif;
@@ -259,6 +402,8 @@
       <div class="tile" id="dots"><b>dot grid</b><span class="subject"></span><span class="lens"></span></div>
       <div class="tile" id="idle-filter"><b>filters that do nothing</b><span class="subject">Idle</span><span class="lens"></span></div>
       <div class="tile" id="blur"><b>filter: blur</b><span class="subject"></span><span class="lens"></span></div>
+      <div class="tile" id="filter-scaled"><b>filter and transform</b><span class="subject"></span><span class="lens"></span></div>
+      <div class="tile" id="filter-inside"><b>filter in a transform</b><span class="card"><span>Inside</span></span><span class="lens"></span></div>
       <div class="tile" id="text-shadow"><b>text-shadow</b><span class="words">Shadowed text</span><span class="lens"></span></div>
       <div class="tile" id="rotated-shadow"><b>rotated text-shadow</b><span class="words">Tilted shadow</span><span class="lens"></span></div>
       <div class="tile" id="spacing"><b>letter-spacing, line-height</b><span class="words">Spaced out and tall lines of text</span><span class="lens"></span></div>
@@ -274,6 +419,97 @@
           <svg class="lucide" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.5 12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/><circle cx="12" cy="11" r="1.5"/></svg>
           <svg class="lucide" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><polyline points="3 10 21 10"/><g transform="translate(12 16)"><ellipse rx="3" ry="2" fill="#ff6a3d" stroke="none"/></g></svg>
         </span>
+        <span class="lens"></span>
+      </div>
+      <div class="tile" id="svg-paint">
+        <b>SVG gradients</b>
+        <svg class="drawing" width="212" height="96" viewBox="0 0 212 96" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="p-base"><stop offset="0%" stop-color="#ff6a3d" /><stop offset="60%" stop-color="#c084fc" /><stop offset="100%" stop-color="#4d7cff" stop-opacity="0.3" /></linearGradient>
+            <linearGradient id="p-user" href="#p-base" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="60" y2="40" />
+            <linearGradient id="p-slant" href="#p-base" x1="0" y1="0" x2="1" y2="1" />
+            <linearGradient id="p-turned" href="#p-base" gradientTransform="rotate(60 0.5 0.5)" />
+            <radialGradient id="p-round" cx="50%" cy="40%" r="60%" fx="0.3" fy="0.3"><stop offset="0" stop-color="#fff" /><stop offset="1" style="stop-color: #0a7d32" /></radialGradient>
+          </defs>
+          <rect width="60" height="40" fill="url(#p-user)" />
+          <rect x="70" width="130" height="40" rx="8" fill="url(#p-slant)" />
+          <rect y="50" width="60" height="44" fill="url(#p-turned)" />
+          <ellipse cx="115" cy="72" rx="45" ry="22" fill="url(#p-round)" />
+          <circle cx="188" cy="72" r="17" fill="none" stroke="url(#p-slant)" stroke-width="8" />
+        </svg>
+        <span class="lens"></span>
+      </div>
+      <div class="tile" id="svg-mask">
+        <b>SVG masks, clips</b>
+        <svg class="drawing" width="212" height="96" viewBox="0 0 212 96" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <mask id="m-hole" maskUnits="userSpaceOnUse"><rect width="60" height="96" fill="white" /><rect x="8" y="8" width="44" height="80" rx="10" fill="black" /></mask>
+            <linearGradient id="m-fade" x2="1"><stop offset="0" stop-color="white" /><stop offset="1" stop-color="black" /></linearGradient>
+            <mask id="m-soft" maskUnits="userSpaceOnUse"><rect x="66" width="70" height="44" fill="url(#m-fade)" /></mask>
+            <mask id="m-alpha" style="mask-type: alpha" maskUnits="userSpaceOnUse"><circle cx="100" cy="74" r="20" fill="#d9d9d9" /></mask>
+            <clipPath id="m-clip"><circle cx="160" cy="24" r="18" /><rect x="170" y="30" width="36" height="20" /></clipPath>
+            <clipPath id="m-box" clipPathUnits="objectBoundingBox"><path d="M0.5 0 1 1H0z" /></clipPath>
+          </defs>
+          <g mask="url(#m-hole)"><rect width="60" height="96" rx="16" fill="#222" /><rect y="40" width="60" height="16" fill="#ff6a3d" /></g>
+          <rect x="66" width="70" height="44" fill="#4d7cff" mask="url(#m-soft)" />
+          <g mask="url(#m-alpha)"><rect x="70" y="50" width="60" height="24" fill="#0a7d32" /><rect x="70" y="74" width="60" height="22" fill="#c084fc" /></g>
+          <rect x="140" width="72" height="50" fill="#b0123b" clip-path="url(#m-clip)" />
+          <g clip-path="url(#m-box)"><rect x="145" y="56" width="60" height="38" fill="#f2b705" /></g>
+        </svg>
+        <span class="lens"></span>
+      </div>
+      <div class="tile" id="svg-use">
+        <b>SVG use, symbols</b>
+        <svg width="0" height="0" style="position: absolute"><symbol id="u-star" viewBox="0 0 20 20"><path d="M10 1l2.8 5.8 6.2.9-4.5 4.4 1 6.3L10 15.4 4.5 18.4l1-6.3L1 7.7l6.2-.9z" /></symbol><symbol id="u-line" viewBox="0 0 24 24"><path d="M4 12h16M12 4v16" fill="none" stroke="currentColor" stroke-width="4" /></symbol></svg>
+        <svg class="drawing" width="212" height="96" viewBox="0 0 212 96" style="color: #b0123b" xmlns="http://www.w3.org/2000/svg">
+          <defs><g id="u-pair"><rect width="20" height="20" fill="#4d7cff" /><circle cx="30" cy="10" r="10" fill="#ff6a3d" /></g></defs>
+          <use href="#u-star" width="60" height="60" fill="#0a7d32" /><use href="#u-line" x="64" y="4" width="50" height="50" />
+          <use href="#u-pair" x="130" y="10" /><use href="#u-pair" transform="translate(10 66) scale(1.3)" />
+          <image class="photo" x="130" y="44" width="74" height="48" preserveAspectRatio="xMidYMid slice" />
+        </svg>
+        <span class="lens"></span>
+      </div>
+      <div class="tile" id="svg-dash">
+        <b>SVG dashes</b>
+        <svg class="drawing" width="212" height="96" viewBox="0 0 212 96" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <circle cx="48" cy="48" r="36" stroke="#ddd" stroke-width="12" />
+          <circle cx="48" cy="48" r="36" stroke="#0a7d32" stroke-width="12" stroke-linecap="round" stroke-dasharray="226.2" stroke-dashoffset="140" />
+          <path d="M104 20h100" stroke="#b0123b" stroke-width="10" pathLength="10" stroke-dasharray="2 1" stroke-dashoffset="1" />
+          <path d="M104 48c30-30 70 30 100 0" stroke="#4d7cff" stroke-width="6" pathLength="1" stroke-dasharray="0.6 1" />
+          <path d="M104 80h100" stroke="#ff6a3d" stroke-width="8" stroke-dasharray="14 6 4" />
+        </svg>
+        <span class="lens"></span>
+      </div>
+      <div class="tile" id="wrapped">
+        <b>inline, wrapped</b>
+        <p class="wrapped">
+          <span class="ink">Gradient text broken over</span> <mark>and a mark with ends that wraps too</mark>
+        </p>
+        <span class="lens"></span>
+      </div>
+      <div class="tile" id="borders">
+        <b>borders that differ</b>
+        <div class="edged"></div>
+        <div class="edged thick"></div>
+        <span class="lens"></span>
+      </div>
+      <div class="tile" id="filter-faint">
+        <b>a faint glow</b>
+        <div class="faint"><i></i></div>
+        <span class="lens"></span>
+      </div>
+      <div class="tile" id="mask-fade">
+        <b>mask-image: a fading row</b>
+        <div class="masked row"><i></i><i></i><i></i><i></i></div>
+        <div class="masked round"></div>
+        <div class="masked two">Fades both ways</div>
+        <div class="masked glow"></div>
+        <span class="lens"></span>
+      </div>
+      <div class="tile" id="mask-ring">
+        <b>mask-composite: a ring</b>
+        <div class="ringed"></div>
+        <div class="ringed thick">Cut out</div>
         <span class="lens"></span>
       </div>
       <div class="tile" id="gradient-text"><b>background-clip: text</b><span class="words">Gradient text</span><span class="lens"></span></div>

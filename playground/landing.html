@@ -60,6 +60,19 @@
       @keyframes leave { to { opacity: 0.2; } }
       @keyframes read { from { transform: scaleX(0); } to { transform: none; } }
       .panel { height: 420px; margin: 0 40px 40px; border-radius: 28px; color: #fff; font: 700 60px/420px system-ui; text-align: center; }
+      /* A wide glow with something moving beside it, and a phone that floats with its shadows. In a rounded
+         clip neither can be a layer of its own. */
+      .stage { position: relative; height: 700px; margin: 0 40px; border-radius: 40px; overflow: hidden; background: #dfe7ea; }
+      .glow { position: absolute; left: 60px; top: 20px; width: 520px; height: 260px; border-radius: 50%; background: #f59e0b; filter: blur(60px); }
+      .orbit { position: absolute; left: 320px; top: 60px; width: 60px; height: 60px; border-radius: 12px; background: #173a44; animation: orbit 3s linear infinite; }
+      .float { position: absolute; right: 90px; top: 30px; animation: float 5s ease-in-out infinite; }
+      .phone {
+        width: 340px; height: 600px; border-radius: 48px; background: #14202b; color: #fff; font: 700 40px/2 system-ui; text-align: center;
+        filter: drop-shadow(0 30px 40px rgb(0 0 0 / 0.35)) drop-shadow(0 4px 6px rgb(0 0 0 / 0.4));
+      }
+      .night .phone { background: #6d1f3a; }
+      @keyframes orbit { to { transform: rotate(360deg) translateX(40px); } }
+      @keyframes float { 50% { transform: translateY(24px) rotate(3deg); } }
       .read { position: fixed; z-index: 11; left: 0; right: 0; top: 0; height: 3px; background: #c2410c; transform-origin: 0 0; }
     </style>
   </head>
@@ -78,6 +91,10 @@
       <div class="panel rise" style="background: #0f3d2e">Rises in</div>
       <div class="panel rise" style="background: #6d1f3a">So does this</div>
       <div class="panel leave" id="leave" style="background: #1d2f6f">Fades out</div>
+    </section>
+    <section></section>
+    <section id="glow">
+      <div class="stage"><div class="glow"></div><div class="orbit"></div><div class="float"><div class="phone">9:41</div></div></div>
     </section>
     <section></section>
     <div class="read"></div>

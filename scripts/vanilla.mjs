@@ -7,10 +7,21 @@ import ts from 'typescript';
 import { publication } from '../playground/publication.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const port = Number(process.env.PORT ?? 4173);
+/** The site's clip and picture. Safari plays a video only from a server that answers for parts of it. */
+async function media(route, req, res) {
+  const body = await readFile(path.join(root, 'apps/site/public', route));
+  const [, from, to] = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '') ?? [];
+  const start = Number(from ?? 0),
+    end = Math.min(body.length - 1, to ? Number(to) : Infinity);
+  const headers = { 'Content-Type': route.endsWith('.mp4') ? 'video/mp4' : 'image/jpeg', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1 };
+  if (from) headers['Content-Range'] = `bytes ${start}-${end}/${body.length}`;
+  res.writeHead(from ? 206 : 200, headers).end(body.subarray(start, end + 1));
+}
 http
   .createServer(async (req, res) => {
     try {
       const route = new URL(req.url, 'http://localhost').pathname;
+      if (/^\/media\/[\w-]+\.(mp4|jpg)$/.test(route)) return await media(route, req, res);
       let file =
         route === '/'
           ? 'playground/index.html'

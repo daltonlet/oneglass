@@ -349,8 +349,8 @@ function useMaterial(lens: RefObject<Lens | null>, config: LensConfig) {
 }
 
 /**
- * Keep the glass in step with a canvas or video whose pixels change without DOM changes. Returns
- * a function to call after drawing a canvas; video frames are followed on their own.
+ * Keep the glass in step with a canvas: returns a function to call after drawing it. Without this, glass
+ * finds canvases by itself, but looks at them only now and then until one changes. Videos need nothing.
  */
 export function useGlassSource(source: RefObject<SourceElement | null>, scroller?: RefObject<HTMLElement | null>) {
   const handle = useRef<{ invalidate(): void } | null>(null);

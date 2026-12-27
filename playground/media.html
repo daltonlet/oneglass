@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- Videos, canvases and a fixed background that nobody registered or marked, under a bar and flowing cards. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OneGlass: media</title>
+    <script type="importmap">{ "imports": { "oneglass": "/packages/oneglass/src/index.ts" } }</script>
+    <style>
+      body { margin: 0; background: #f4f1ea; font: 16px/1.5 system-ui; color: #222; }
+      .bar { position: fixed; z-index: 10; left: 50%; top: 16px; width: 640px; height: 60px; margin-left: -320px; border-radius: 30px; }
+      section { position: relative; height: 760px; }
+      section > :is(video, canvas) { position: absolute; left: 0; top: 0; width: 100%; height: 640px; object-fit: cover; }
+      /* What a page puts over its background video: clipped with it, translucent, with a shadow. */
+      .over { position: absolute; left: 20px; right: 20px; top: 6px; padding: 14px 24px; border-radius: 20px; background: rgb(255 255 255 / 0.35); box-shadow: 0 6px 20px rgb(0 0 0 / 0.4); font: 700 26px/1.4 system-ui; }
+      .over + .over { top: 300px; }
+      .card { position: absolute; left: 60px; top: 260px; width: 260px; height: 160px; border-radius: 28px; }
+      /* A page over a background that stays: a picture, blobs that float in it, and sections on top. */
+      .behind { position: fixed; inset: 0; z-index: -1; background: #10202c url(/media/glass-loop.jpg) center / cover; }
+      .behind i { position: absolute; left: 50%; top: 20px; width: 180px; height: 180px; border-radius: 50%; background: #ff6a3d; }
+      .clear p { max-width: 480px; margin: 0 auto; padding: 260px 0 0; font: 700 40px/1.2 system-ui; color: #fff; }
+      .solid { background: #ffd38a; }
+      .grain { position: fixed; inset: 0; z-index: 50; pointer-events: none; background: rgb(0 0 0 / 0.04); }
+    </style>
+  </head>
+  <body>
+    <div class="bar"></div>
+    <script type="module" src="/playground/media.ts"></script>
+  </body>
+</html>

@@ -19,6 +19,7 @@ for (const id of ['image', 'cover']) (document.querySelector(`#${id} .subject`) 
 const filtered = document.querySelector<HTMLImageElement>('#image-filter img')!;
 filtered.src = pattern.toDataURL('image/png');
 await filtered.decode();
+document.querySelector('#svg-use image')!.setAttribute('href', pattern.toDataURL('image/png'));
 
 const engine = createGlassEngine({ worker: new URLSearchParams(location.search).get('worker') !== 'off' });
 const scene = engine.createScene();

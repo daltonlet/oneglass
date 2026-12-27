@@ -37,7 +37,12 @@ export interface LayerView {
   /** The chunk grid: where the content paints when read, and the chunks' size, in CSS pixels. */
   extent: Rect;
   size: number;
+  /** Where the mask of the elements around it lies, in scene coordinates now; its picture is the chunk `MASK`. */
+  mask?: Rect;
 }
+export const MASK = 'mask';
+/** What's fixed behind the page, held as a chunk of this layer (`DocumentView.beneath`). */
+export const BENEATH = 0;
 /**
  * The chunks of `layer` that `window` (scene coordinates now) shows, as `[key, rect]` with `rect`
  * in scene coordinates when the content was read.
@@ -112,6 +117,8 @@ export interface DocumentView {
   clock?: FrameClock;
   /** Promoted layers to draw over the tiles, in paint order. */
   promoted?: LayerView[];
+  /** What shows where the tiles have nothing: a background that stays as the page scrolls over it. */
+  beneath?: { key: string; rect: Rect };
 }
 export interface DrawResult {
   sequence: number;
@@ -155,11 +162,18 @@ export function tileSpan(strip: Pick<Strip, 'tile'>, top: number, bottom: number
   return [Math.floor(top / strip.tile), Math.floor((bottom - 0.001) / strip.tile)];
 }
 
+// A tile that refreshes one already on screen is drawn with the next view, or this long after it landed.
+// Drawn as they came, a scroll past animated content presented three frames for each of the page's, and
+// WebKit has the page's own thread wait for its queued painting at every one.
+const REFRESH_MS = 9;
+
 /** The same state machine drives the transferred placeholder and the main-thread fallback. */
 export function documentSurface(
   canvas: OffscreenCanvas | HTMLCanvasElement,
   /** Receives frame counts while measuring; see `frameMeter`. */
   frames?: (report: FrameReport) => void,
+  /** Hears of frames drawn for what landed, rather than for a view. */
+  redrawn?: (result: DrawResult) => void,
 ) {
   const meter = frameMeter((report) => frames?.(report));
   // Keep the drawing buffer: WebKit may re-present a placeholder after the frame was committed.
@@ -179,6 +193,15 @@ export function documentSurface(
   // What the last frame sampled, for `tone`.
   let drawn: { id: number; sheet: Rect; lens: Rect; clip: Rect } | undefined;
 
+  let refreshing: ReturnType<typeof setTimeout> | undefined,
+    composedAt = 0;
+  const refresh = () => {
+    refreshing ??= setTimeout(() => {
+      refreshing = undefined;
+      const result = last.dirty && last.view ? draw(last.view) : undefined;
+      if (result?.drawn) redrawn?.(result);
+    }, REFRESH_MS);
+  };
   function draw(view: DocumentView): DrawResult {
     last.view = view;
     if (!strip || view.generation !== strip.generation) return { sequence: view.sequence, drawn: false };
@@ -207,7 +230,9 @@ export function documentSurface(
       revision = tileRevision;
     // Promoted layers over the region the glass samples: compose the backdrop with them, aligned to
     // the sheet's pixels so the copy is exact. A chunk not yet held keeps the last frame.
-    if (view.promoted?.length) {
+    const { beneath } = view;
+    if (beneath && !held.get(BENEATH)?.has(beneath.key)) return { sequence: view.sequence, drawn: false, missingChunk: true };
+    if (view.promoted?.length || beneath) {
       const sx = strip.scale;
       const left = strip.x + Math.floor((need.x - strip.x) * sx) / sx,
         top = Math.floor(need.y * sx) / sx,
@@ -215,10 +240,11 @@ export function documentSurface(
         bottom = Math.ceil((need.y + need.height) * sx) / sx;
       const region = { x: Math.max(strip.x, left), y: top, width: right - Math.max(strip.x, left), height: bottom - top };
       const layers: ComposeLayer[] = [];
-      for (const layer of view.promoted) {
+      for (const layer of view.promoted ?? []) {
         const keys = chunksFor(layer, region);
         if (!keys.length || layer.alpha <= 0) continue;
         const have = held.get(layer.id);
+        if (layer.mask && !have?.has(MASK)) return { sequence: view.sequence, drawn: false, missingChunk: true };
         for (const [key] of keys)
           if (!have?.has(key)) return { sequence: view.sequence, drawn: false, missingChunk: true };
         layers.push({
@@ -227,15 +253,26 @@ export function documentSurface(
           alpha: layer.alpha,
           blur: layer.blur,
           extent: layer.extent,
+          mask: layer.mask && { key: `${layer.id}:${MASK}`, rect: layer.mask },
           chunks: keys.map(([key, rect]) => ({ key: `${layer.id}:${key}`, rect })),
         });
       }
-      const composed = layers.length && optics.compose(COMPOSED, region, sx, { id: 0, sheet: ring }, layers);
+      const composed =
+        (layers.length || beneath) &&
+        optics.compose(
+          COMPOSED,
+          region,
+          sx,
+          { id: 0, sheet: ring },
+          layers,
+          beneath && { key: `${BENEATH}:${beneath.key}`, rect: { ...beneath.rect, y: beneath.rect.y + view.lead } },
+        );
       if (composed) {
         sheet = composed;
         painted = region;
         id = COMPOSED;
-        revision = -view.sequence;
+        // (Of its own each time: a tile or a chunk may have landed under the same view.)
+        revision = -++composedAt;
       }
     }
     optics.draw({
@@ -265,7 +302,7 @@ export function documentSurface(
       tileRevision++;
       last.dirty = true;
     },
-    /** Store a tile, or part of one held. Returns a redraw of the last view if the tile completed its coverage. */
+    /** Store a tile, or part of one held. Returns a redraw of the last view if that was waiting for it. */
     tile(
       generation: number,
       index: number,
@@ -285,6 +322,10 @@ export function documentSurface(
       const [first, end] = tileSpan(strip, need.y, need.y + need.height);
       if (index < first || index > end) return { stored: true };
       last.dirty = true;
+      if (last.drawn && view.sequence === last.sequence) {
+        refresh();
+        return { stored: true };
+      }
       return { stored: true, redraw: draw(view) };
     },
     draw,
@@ -296,6 +337,10 @@ export function documentSurface(
       let keys = held.get(layer);
       if (!keys) held.set(layer, (keys = new Set()));
       keys.add(key);
+      if (layer === BENEATH && last.drawn) {
+        last.dirty = true;
+        refresh();
+      }
       if (!last.view || last.drawn) return;
       last.dirty = true;
       return draw(last.view);
@@ -319,6 +364,7 @@ export function documentSurface(
     /** Count draws per display refresh, or stop. */
     measure: meter.measure,
     dispose() {
+      clearTimeout(refreshing);
       meter.measure(false);
       optics.dispose();
     },
