@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.6.1
 
-Fixed glass copes with a busy page as it is: pictures far larger than they're shown, content that swaps with a blur, decoration that never stops moving. Nothing to change in your app.
+Fixed glass copes with a busy page as it is: pictures far larger than they're shown, content that swaps with a blur, decoration that never stops moving. Nothing to change in your app; the only addition to the API is a counter in `engine.stats()` (`tileParts`, the tiles painted only in part).
 
 ### Faster
 
