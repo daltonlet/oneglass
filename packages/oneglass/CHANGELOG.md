@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.7.0
 
-Glass on heavy pages: large blurs and shadows, cards that float, a video behind the content, masked and gradient SVG. Nothing to change in your app.
+Glass on heavy pages: large blurs and shadows, cards that float, a video behind the content, masked and gradient SVG.
+
+There's nothing to change in your app, but its glass can look different: over a video, a canvas or a background that stays, it now shows them, where it used to show the page without them. A large video under glass takes work that leaving it out didn't: in Safari's engine on a Mac, a page with a glass header over a 4K one runs at 88 frames a second, where 0.6.1 ran at 110 to 115. Put `data-glass-exclude` on the video in your markup to leave it out as before. The only addition to the API is a counter in `engine.stats()` (`handoverMs`).
 
 ### Faster
 
