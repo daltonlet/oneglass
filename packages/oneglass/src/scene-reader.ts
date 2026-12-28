@@ -1,6 +1,9 @@
+import { KEPT_PIXELS, keptFor, pictureIn, type AnyCanvas, type KeptAt, type Look } from './kept';
 import { covered } from './motion';
 import { pictureFor, picturesMissed } from './pictures';
-import { intersects, type Rect, type SceneRoot, type SourceElement } from './types';
+import { svgPainter, type LayerMaker } from './svg';
+import { canvasPicture, type Sources } from './found';
+import { EVERYWHERE, intersects, type Rect, type SceneRoot, type SourceElement } from './types';
 
 export type PaintContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 type Painter = (ctx: PaintContext) => void;
@@ -12,23 +15,31 @@ type Painter = (ctx: PaintContext) => void;
  */
 export type Op =
   // `left`/`right`, when known, let a raster skip paint beside its area as well as above and below.
-  | { kind: 'draw'; top: number; bottom: number; left?: number; right?: number; paint: Painter }
+  // `ground`: the page's own, or that of a box something fixed lies on (`ReadOptions.grounds`).
+  // `live`: a video or canvas, which paints something else without another read.
+  | { kind: 'draw'; top: number; bottom: number; left?: number; right?: number; paint: Painter; ground?: boolean; live?: boolean }
   | { kind: 'text'; top: number; bottom: number; expand(): Op[]; ops?: Op[] }
-  | { kind: 'push'; paint: Painter }
+  | { kind: 'push'; paint: Painter; ground?: boolean }
   | { kind: 'pop' }
   // A filtered element draws into a layer of its own, filtered as a whole when it's composited.
-  // `rect` is where its paint can land on the page (its box, grown by the filter's reach): a tile
-  // that misses it skips the whole layer, and one that meets it filters only that region.
+  // `rect` is where its paint can land (its box, grown by the filter's reach), in the coordinates it's
+  // painted in, and `page` the same on the page: a tile that misses it skips the whole layer, and one
+  // that meets it filters only that region.
   | {
       kind: 'layer';
       filter: string;
-      top: number;
-      bottom: number;
       rect: Rect;
-      /** Inside something rotated or scaled, where `rect` isn't quite where it lands. */
-      turned?: boolean;
+      page: Rect;
+      /** Its filtered picture, which outlives this list (`kept.ts`). */
+      kept?: KeptAt;
+      /** Whether its element is where it was read. Text is measured as it's painted, and lands beside the rest if not. */
+      still?: () => boolean;
       /** Painted into the layer with `source-in` before it's composited: a `background-clip: text` fill. */
       mask?: Painter;
+      /** What of the layer shows, by its alpha: `mask-image`. */
+      fade?: MaskPainter;
+      /** A video or canvas in it changes without another read. */
+      live?: boolean;
     }
   | { kind: 'unlayer' };
 
@@ -41,6 +52,16 @@ const inside = (b: Rect, area: Rect) =>
  * all of it would be painted again for each change inside.
  */
 export const compact = (b: { width: number; height: number }) => b.width * b.height <= (innerWidth * innerHeight) / 2;
+/** An element of `ReadOptions.promoted` that a read met. */
+export interface LeftOut {
+  /** What the page paints over it. */
+  above: Rect[];
+  ok: boolean;
+  /** Whether it's in something translucent, which would have to fade it too. */
+  grouped: boolean;
+  /** Cut off by this. */
+  clip: Rect;
+}
 export interface DisplayList {
   ops: Op[];
   measurements: number;
@@ -61,7 +82,7 @@ export interface DisplayList {
    * inside the element's clip (scene-space rects, at most `ABOVE_MAX`), and `ok: false` when the element
    * can't be drawn apart from the rest (inside a transformed or filtered ancestor, or past that).
    */
-  promoted?: Map<Element, { above: Rect[]; ok: boolean }>;
+  promoted?: Map<Element, LeftOut>;
   /** With `ReadOptions.only`: where something is really painted, without the boxes that paint nothing. */
   painted?: Rect;
   /** With `ReadOptions.only`: where that subtree paints, in scene space. */
@@ -75,6 +96,8 @@ export interface DisplayList {
 export interface ReadOptions {
   /** Omit `position: fixed` subtrees. A resident document texture cannot represent them. */
   skipFixed?: boolean;
+  /** With `skipFixed`: takes the fixed elements left out, and names the boxes that backgrounds among them lie on. */
+  fixed?: { met: Set<Element>; grounds: ReadonlySet<Element> };
   /** Records the scene-space box of every element the read visits, for damage tracking. */
   boxes?: Map<Element, Rect>;
   /**
@@ -195,7 +218,7 @@ export const overlay = (host: Element) => host.parentElement?.closest('[popover]
  * Where a subtree can paint, in scene space: a rect, `false` for nowhere (hidden or excluded), or
  * `null` when it moves with the scroll (it holds fixed or sticky content) and is always walked.
  */
-export type Extent = Rect | null | false;
+export type Extent = (Rect & { /** The element's own box then. */ box?: Rect }) | null | false;
 const joinExtent = (a: Extent, b: Extent): Extent => {
   if (a === null || b === null) return null;
   if (a === false) return b;
@@ -806,7 +829,7 @@ interface LayerTiling {
  * gradient has no intrinsic size, so `auto`, `cover` and `contain` fill the box.
  */
 function layerTiling(
-  style: CSSStyleDeclaration,
+  style: ImageStyle,
   i: number,
   b: Rect,
   intrinsic?: { width: number; height: number },
@@ -920,7 +943,191 @@ function drawPattern(
   ctx.fillRect(area.x, area.y, area.width, area.height);
   return true;
 }
-function imagePainter(style: CSSStyleDeclaration, b: Rect): Painter | undefined {
+/** The borders (top, right, bottom, left) of a rounded box whose sides differ: a card with a colored edge. */
+/** The corners of a box that lies this far inside one with corners `r`. */
+const innerCorners = (r: Corners, top: number, right: number, bottom: number, left: number): Corners =>
+  [
+    [left, top],
+    [right, top],
+    [right, bottom],
+    [left, bottom],
+  ].map(([x, y], i) => ({ x: Math.max(0, r[i].x - x), y: Math.max(0, r[i].y - y) }));
+function roundedBorder(ctx: PaintContext, b: Rect, r: Corners, sides: { w: number; color: string }[]) {
+  const [top, right, bottom, left] = sides.map((side) => side.w);
+  const within = { x: b.x + left, y: b.y + top, width: Math.max(0, b.width - left - right), height: Math.max(0, b.height - top - bottom) };
+  const inner = innerCorners(r, top, right, bottom, left);
+  const ring = () => {
+    ctx.beginPath();
+    boxPath(ctx, b, r);
+    boxPath(ctx, within, inner);
+  };
+  const shown = sides.filter((side) => side.w > 0);
+  if (shown.every((side) => side.color === shown[0].color)) {
+    ctx.fillStyle = shown[0].color;
+    ring();
+    ctx.fill('evenodd');
+    return;
+  }
+  // Each side as far as the line from the box's corner through its inner one, which goes on to the middle.
+  const outer = [
+    [b.x, b.y],
+    [b.x + b.width, b.y],
+    [b.x + b.width, b.y + b.height],
+    [b.x, b.y + b.height],
+  ];
+  const corners = [
+    [within.x, within.y],
+    [within.x + within.width, within.y],
+    [within.x + within.width, within.y + within.height],
+    [within.x, within.y + within.height],
+  ];
+  const reach = Math.max(1, ...r.map((c, i) => Math.max(c.x, c.y) / Math.max(0.5, Math.min(sides[i].w || Infinity, sides[(i + 3) % 4].w || Infinity))));
+  const far = corners.map(([x, y], i) => [outer[i][0] + (x - outer[i][0]) * reach, outer[i][1] + (y - outer[i][1]) * reach]);
+  sides.forEach(({ w, color }, i) => {
+    if (!(w > 0) || !opaqueColor(color)) return;
+    const next = (i + 1) % 4;
+    ctx.save();
+    ctx.beginPath();
+    for (const [x, y] of [outer[i], outer[next], far[next], far[i]]) ctx.lineTo(x, y);
+    ctx.clip();
+    ctx.fillStyle = color;
+    ring();
+    ctx.fill('evenodd');
+    ctx.restore();
+  });
+}
+/** One line of an inline element, and the box its background is laid in, all the lines side by side. */
+interface Line {
+  box: Rect;
+  whole: Rect;
+  corners: Corners | undefined;
+  first: boolean;
+  last: boolean;
+}
+/** How the images of a background, or of a mask, are laid. */
+type ImageStyle = Pick<
+  CSSStyleDeclaration,
+  'backgroundImage' | 'backgroundSize' | 'backgroundPositionX' | 'backgroundPositionY' | 'backgroundRepeat'
+>;
+export type MaskPainter = (ctx: PaintContext, layer: LayerMaker) => void;
+const COMPOSITES: Record<string, GlobalCompositeOperation> = { add: 'source-over', subtract: 'source-out', intersect: 'source-in', exclude: 'xor' };
+/** The layers of an element's mask, the first one on top. */
+function maskLayers(s: CSSStyleDeclaration, box: Rect) {
+  const images = masked(s);
+  if (!images) return undefined;
+  const list = (value: string | undefined, otherwise: string) => splitTop(value || otherwise);
+  const sizes = list(s.maskSize || s.webkitMaskSize, 'auto'),
+    places = list(s.maskPosition || s.webkitMaskPosition, '0% 0%').map((place) => splitTop(place.trim(), ' ')),
+    repeats = list(s.maskRepeat || s.webkitMaskRepeat, 'repeat'),
+    clips = list(s.maskClip || s.webkitMaskClip, 'border-box'),
+    origins = list(s.maskOrigin || s.webkitMaskOrigin, 'border-box'),
+    composites = list(s.maskComposite, 'add');
+  const r = cornerRadii(s, box);
+  const part = (name: string): { rect: Rect; corners?: Corners } => {
+    if (!/padding-box|content-box/.test(name)) return { rect: box, corners: r };
+    const edge = (side: string) =>
+      (parseFloat(s.getPropertyValue(`border-${side}-width`)) || 0) +
+      (/content/.test(name) ? parseFloat(s.getPropertyValue(`padding-${side}`)) || 0 : 0);
+    const [top, right, bottom, left] = ['top', 'right', 'bottom', 'left'].map(edge);
+    return {
+      rect: { x: box.x + left, y: box.y + top, width: Math.max(0, box.width - left - right), height: Math.max(0, box.height - top - bottom) },
+      corners: r && innerCorners(r, top, right, bottom, left),
+    };
+  };
+  const pick = <T>(values: T[], i: number) => values[i % values.length];
+  return splitTop(images).map((image, i) => {
+    const [x = '0%', y = '0%'] = pick(places, i),
+      { rect: clip, corners } = part(pick(clips, i).trim());
+    return {
+      image: image.trim(),
+      size: pick(sizes, i).trim(),
+      x,
+      y,
+      repeat: pick(repeats, i).trim(),
+      origin: part(pick(origins, i).trim()).rect,
+      clip,
+      corners,
+      how: pick(composites, i).trim(),
+    };
+  });
+}
+/** One opaque color, as `linear-gradient(#fff 0 0)`. */
+function solid(image: string) {
+  if (!image.startsWith('linear-gradient(')) return false;
+  const colors = image.match(/rgba?\([^)]*\)/g);
+  return !!colors && colors.length === splitTop(image.slice(16, -1)).length && colors.every((c) => c === colors[0] && c.startsWith('rgb('));
+}
+/**
+ * A mask that only cuts, as a clip: solid boxes, each left out of the last. Two of them make a ring, the
+ * usual way to a gradient border, and a page of cards has dozens; as masks, each took several layers in
+ * every tile. The path is built, and its fill rule returned.
+ */
+function maskPath(s: CSSStyleDeclaration, box: Rect): ((ctx: PaintContext) => CanvasFillRule) | undefined {
+  const layers = maskLayers(s, box);
+  if (
+    !layers?.every(
+      ({ image, size, x, y, repeat, origin, clip, how }, i) =>
+        solid(image) &&
+        /^auto( auto)?$/.test(size) &&
+        ((repeat === 'repeat') || (/^0(%|px)$/.test(x) && /^0(%|px)$/.test(y) && inside(clip, origin))) &&
+        (i === layers.length - 1 || how === 'exclude'),
+    )
+  )
+    return undefined;
+  return (ctx) => {
+    ctx.beginPath();
+    for (const { clip, corners } of layers) boxPath(ctx, clip, corners);
+    return 'evenodd';
+  };
+}
+/** An element's `mask-image`, if it has one that `maskOf` draws. */
+export function masked(s: CSSStyleDeclaration) {
+  const images = s.maskImage || s.webkitMaskImage;
+  return images && images !== 'none' && !/^url\(["']?[^"')]*#[^"')]*["']?\)$/.test(images) ? images : undefined;
+}
+/**
+ * An element's `mask-image`, if it has one: gradients (a row of logos fading out at its ends) and pictures, by
+ * their alpha. An SVG picture isn't drawn, so nothing shows through it, as before it has loaded: an icon made
+ * of one would be a plain square. A `<mask>` in the page isn't either, but then the element shows whole.
+ */
+export function maskOf(s: CSSStyleDeclaration, box: Rect): MaskPainter | undefined {
+  const layers = maskLayers(s, box)?.map(({ image, size, x, y, repeat, origin, clip, corners, how }) => {
+    const paint = imagePainter(
+      { backgroundImage: image, backgroundSize: size, backgroundPositionX: x, backgroundPositionY: y, backgroundRepeat: repeat },
+      origin,
+    );
+    return {
+      how: COMPOSITES[how] ?? 'source-over',
+      paint(ctx: PaintContext) {
+        ctx.save();
+        rounded(ctx, clip, corners);
+        ctx.clip();
+        paint?.(ctx);
+        ctx.restore();
+      },
+    };
+  });
+  if (!layers) return undefined;
+  return (ctx, layer) => {
+    // Each is combined with those under it, the last one first.
+    for (let i = layers.length - 1; i >= 0; i--) {
+      const { how, paint } = layers[i];
+      if (how === 'source-over' || i === layers.length - 1) paint(ctx);
+      else layer(ctx, paint, how);
+    }
+  };
+}
+/** The masks of the elements around something, drawn over each other, with `rect` across the whole canvas. */
+export function drawMasks(canvas: HTMLCanvasElement | OffscreenCanvas, rect: Rect, masks: readonly MaskPainter[]) {
+  const ctx = canvas.getContext('2d') as PaintContext;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.setTransform(canvas.width / rect.width, 0, 0, canvas.height / rect.height, 0, 0);
+  ctx.translate(-rect.x, -rect.y);
+  const over = layerOver(rect);
+  masks.forEach((mask, i) => (i ? over(ctx, (through) => mask(through, over), 'destination-in') : mask(ctx, over)));
+}
+function imagePainter(style: ImageStyle, b: Rect): Painter | undefined {
   const image = style.backgroundImage;
   if (!image || image === 'none') return;
   const layers = splitTop(image);
@@ -974,29 +1181,132 @@ function imagePainter(style: CSSStyleDeclaration, b: Rect): Painter | undefined 
     for (let i = painters.length - 1; i >= 0; i--) painters[i](ctx);
   };
 }
-/** The current frame of each video, copied once and reused by every lens until the frame changes. */
-const videoFrames = new WeakMap<HTMLVideoElement, { time: number; canvas: HTMLCanvasElement | OffscreenCanvas }>();
-function videoFrame(video: HTMLVideoElement, width: number, height: number) {
-  let cached = videoFrames.get(video);
-  if (cached && cached.time === video.currentTime && cached.canvas.width === width && cached.canvas.height === height)
-    return cached.canvas;
-  if (!cached) {
-    const canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(width, height) : document.createElement('canvas');
-    cached = { time: NaN, canvas };
-    videoFrames.set(video, cached);
+/**
+ * The current frame of each video, copied once and reused by every lens until the next: no larger than
+ * it shows, and only the part that glass has asked for since the last one. A bar over a 4K background had
+ * 33 MB copied for each strip it painted.
+ */
+interface VideoFrame {
+  size: [number, number];
+  canvas: HTMLCanvasElement | OffscreenCanvas;
+  /** The part held, in pixels of the whole at its size, and the part asked for since this frame came. */
+  area: Rect;
+  asked?: Rect;
+  /** There's a newer one. */
+  stale?: boolean;
+  /** The next one, being copied (`takeFrame`), and which that is. */
+  next?: { canvas: HTMLCanvasElement | OffscreenCanvas; area: Rect };
+  at?: number;
+}
+const videoFrames = new WeakMap<HTMLVideoElement, VideoFrame>();
+const union = (a: Rect, b: Rect): Rect => {
+  const x = Math.min(a.x, b.x),
+    y = Math.min(a.y, b.y);
+  return { x, y, width: Math.max(a.x + a.width, b.x + b.width) - x, height: Math.max(a.y + a.height, b.y + b.height) - y };
+};
+function copyFrame(video: HTMLVideoElement, [width, height]: [number, number], area: Rect, into?: VideoFrame['canvas']) {
+  const canvas = into ?? (typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1) : document.createElement('canvas'));
+  // (In steps, so that a scroll past it doesn't make another at every position.)
+  const across = Math.ceil(area.width / 128) * 128,
+    down = Math.ceil(area.height / 128) * 128;
+  if (canvas.width < across || canvas.height < down || canvas.width * canvas.height > 3 * across * down) {
+    canvas.width = across;
+    canvas.height = down;
   }
-  const { canvas } = cached;
-  if (canvas.width !== width) canvas.width = width;
-  if (canvas.height !== height) canvas.height = height;
-  (canvas.getContext('2d') as PaintContext).drawImage(video, 0, 0, width, height);
-  cached.time = video.currentTime;
+  const sx = video.videoWidth / width,
+    sy = video.videoHeight / height;
+  (canvas.getContext('2d') as PaintContext).drawImage(
+    video,
+    area.x * sx,
+    area.y * sy,
+    area.width * sx,
+    area.height * sy,
+    0,
+    0,
+    area.width,
+    area.height,
+  );
   return canvas;
+}
+function videoFrame(video: HTMLVideoElement, size: [number, number], part: Rect): VideoFrame {
+  const held = videoFrames.get(video),
+    sized = held && held.size[0] === size[0] && held.size[1] === size[1] ? held : undefined;
+  if (sized && !sized.stale && inside(part, sized.area)) {
+    sized.asked = sized.asked ? union(sized.asked, part) : part;
+    return sized;
+  }
+  const area = sized && !sized.stale ? union(part, sized.area) : part;
+  const frame = { size, canvas: copyFrame(video, size, area, held?.canvas), area, asked: part, at: held?.at };
+  videoFrames.set(video, frame);
+  return frame;
+}
+/** How long a frame is given to be copied before the glass is painted from it. */
+const TAKE_MS = 14;
+/**
+ * A video has a new frame: copy what glass showed of the last one, and call `ready` when it can be
+ * painted. WebKit converts all of a frame before any of it can be drawn, about 15 ms for 4K, and whatever
+ * was painted from it at once had the page wait for that.
+ */
+export function takeFrame(video: HTMLVideoElement, at: number, ready: () => void) {
+  const held = videoFrames.get(video);
+  if (!held?.asked || !video.videoWidth) {
+    if (held) held.stale = true;
+    return ready();
+  }
+  // (Another scene may be on it.)
+  if (held.at !== at) {
+    held.at = at;
+    const area = held.asked;
+    held.asked = undefined;
+    const canvas = copyFrame(video, held.size, area, held.next?.canvas);
+    held.next = { canvas, area };
+    setTimeout(() => {
+      if (videoFrames.get(video) !== held || held.next?.canvas !== canvas) return;
+      [held.next, held.canvas, held.area] = [{ canvas: held.canvas, area: held.area }, canvas, area];
+      held.stale = false;
+    }, TAKE_MS);
+  }
+  setTimeout(ready, TAKE_MS);
+}
+/** A video shows something else, without a frame of its own to say so: a seek, a pause. */
+export function frameChanged(video: HTMLVideoElement) {
+  const held = videoFrames.get(video);
+  if (held) held.stale = true;
+}
+/** What of a box shows on the canvas a context draws on, in the coordinates it draws in. */
+function onCanvas(ctx: PaintContext, b: Rect): Rect | undefined {
+  const m = ctx.getTransform();
+  if (!(Math.abs(m.a * m.d - m.b * m.c) > 1e-9)) return;
+  const back = m.inverse(),
+    { width, height } = ctx.canvas;
+  const corners = [
+    [0, 0],
+    [width, 0],
+    [0, height],
+    [width, height],
+  ].map(([x, y]) => [back.a * x + back.c * y + back.e, back.b * x + back.d * y + back.f]);
+  const x = Math.max(b.x, Math.min(...corners.map((c) => c[0]))),
+    y = Math.max(b.y, Math.min(...corners.map((c) => c[1])));
+  const right = Math.min(b.x + b.width, Math.max(...corners.map((c) => c[0]))),
+    bottom = Math.min(b.y + b.height, Math.max(...corners.map((c) => c[1])));
+  return right > x && bottom > y ? { x, y, width: right - x, height: bottom - y } : undefined;
 }
 /** Canvas pixels per unit the context draws in, across. */
 const scaleOf = (ctx: PaintContext) => {
   const m = ctx.getTransform();
   return Math.hypot(m.a, m.b) || 1;
 };
+const shownSize = (w: number, h: number, shown: number): [number, number] => {
+  const k = Math.min(1, (shown * Math.min(devicePixelRatio, 2)) / w);
+  return [Math.ceil(w * k), Math.ceil(h * k)];
+};
+function clipped(ctx: PaintContext, b: Rect, corners: Corners | undefined, paint: () => void) {
+  ctx.save();
+  rounded(ctx, b, corners);
+  ctx.clip();
+  paint();
+  ctx.restore();
+}
 function drawMedia(
   ctx: PaintContext,
   element: HTMLImageElement | SourceElement,
@@ -1034,23 +1344,46 @@ function drawMedia(
   const scale = fit === 'none' ? 1 : fit === 'scale-down' ? Math.min(1, ratio) : ratio;
   const dw = fit === 'fill' ? b.width : w * scale,
     dh = fit === 'fill' ? b.height : h * scale;
-  const image =
-    element instanceof HTMLVideoElement
-      ? videoFrame(element, w, h)
-      : element instanceof HTMLImageElement
-        ? pictureFor(element, dw * scaleOf(ctx))
-        : element;
-  if (!image) return;
   const parts = position.split(' ');
   const offset = (s: string, space: number) =>
     s.endsWith('%') ? (parseFloat(s) / 100) * space : parseFloat(s) || 0;
-  ctx.drawImage(
-    image,
-    b.x + offset(parts[0] || '50%', b.width - dw),
-    b.y + offset(parts[1] || '50%', b.height - dh),
-    dw,
-    dh,
-  );
+  const at = {
+    x: b.x + offset(parts[0] || '50%', b.width - dw),
+    y: b.y + offset(parts[1] || '50%', b.height - dh),
+    width: dw,
+    height: dh,
+  };
+  if (element instanceof HTMLVideoElement) {
+    const shown = onCanvas(ctx, at);
+    if (!shown) return;
+    const [across, down] = shownSize(w, h, dw),
+      kx = across / dw,
+      ky = down / dh;
+    // (Whole pixels, and two more for what's between them.)
+    const x = Math.max(0, Math.floor((shown.x - at.x) * kx) - 2),
+      y = Math.max(0, Math.floor((shown.y - at.y) * ky) - 2);
+    const { canvas, area } = videoFrame(element, [across, down], {
+      x,
+      y,
+      width: Math.min(across, Math.ceil((shown.x + shown.width - at.x) * kx) + 2) - x,
+      height: Math.min(down, Math.ceil((shown.y + shown.height - at.y) * ky) + 2) - y,
+    });
+    ctx.drawImage(
+      canvas,
+      0,
+      0,
+      area.width,
+      area.height,
+      at.x + area.x / kx,
+      at.y + area.y / ky,
+      area.width / kx,
+      area.height / ky,
+    );
+    return;
+  }
+  const image = element instanceof HTMLImageElement ? pictureFor(element, dw * scaleOf(ctx)) : canvasPicture(element);
+  if (!image) return;
+  ctx.drawImage(image, at.x, at.y, dw, dh);
 }
 
 /**
@@ -1112,79 +1445,46 @@ function filteredImage(
   ctx.drawImage(cached, box.x - reach, box.y - reach, box.width + 2 * reach, box.height + 2 * reach);
 }
 
-/** A basic SVG shape as a canvas path, in its own user units; undefined for anything else. */
-function shapePath(el: SVGElement, tag: string): Path2D | undefined {
-  const path = new Path2D();
-  const len = (v: SVGAnimatedLength) => v.baseVal.value;
-  if (tag === 'path') return new Path2D(el.getAttribute('d') ?? '');
-  if (tag === 'rect') {
-    const r = el as SVGRectElement;
-    const x = len(r.x),
-      y = len(r.y),
-      w = len(r.width),
-      h = len(r.height);
-    let rx = len(r.rx),
-      ry = len(r.ry);
-    // An unset radius takes the other's value.
-    if (!r.hasAttribute('rx') && !getComputedStyle(r).rx?.match(/\d/)) rx = ry;
-    if (!r.hasAttribute('ry') && !getComputedStyle(r).ry?.match(/\d/)) ry = rx;
-    rx = Math.min(rx, w / 2);
-    ry = Math.min(ry, h / 2);
-    if (w <= 0 || h <= 0) return undefined;
-    if (!rx || !ry) path.rect(x, y, w, h);
-    else {
-      path.moveTo(x + rx, y);
-      path.lineTo(x + w - rx, y);
-      path.ellipse(x + w - rx, y + ry, rx, ry, 0, -Math.PI / 2, 0);
-      path.lineTo(x + w, y + h - ry);
-      path.ellipse(x + w - rx, y + h - ry, rx, ry, 0, 0, Math.PI / 2);
-      path.lineTo(x + rx, y + h);
-      path.ellipse(x + rx, y + h - ry, rx, ry, 0, Math.PI / 2, Math.PI);
-      path.lineTo(x, y + ry);
-      path.ellipse(x + rx, y + ry, rx, ry, 0, Math.PI, (Math.PI * 3) / 2);
-      path.closePath();
+/**
+ * Draws on a canvas of its own, just large enough for `bounds` (in the space drawn in) where that shows, and
+ * lays it on the one asked for, under its clips and opacity.
+ */
+let layersOpen = 0;
+const layerOver =
+  (bounds: Rect): LayerMaker =>
+  (ctx, paint, how = 'source-over') => {
+    const m = ctx.getTransform();
+    const xs = [bounds.x, bounds.x + bounds.width],
+      ys = [bounds.y, bounds.y + bounds.height];
+    const corners = xs.flatMap((x) => ys.map((y) => [m.a * x + m.c * y + m.e, m.b * x + m.d * y + m.f]));
+    const x = Math.max(0, Math.floor(Math.min(...corners.map(([x]) => x)))),
+      y = Math.max(0, Math.floor(Math.min(...corners.map(([, y]) => y)))),
+      width = Math.min(ctx.canvas.width, Math.ceil(Math.max(...corners.map(([x]) => x)))) - x,
+      height = Math.min(ctx.canvas.height, Math.ceil(Math.max(...corners.map(([, y]) => y)))) - y;
+    if (width <= 0 || height <= 0) return;
+    const canvas = layerCanvas(width, height, 40 + layersOpen++),
+      layer = canvas.getContext('2d') as PaintContext;
+    try {
+      layer.save();
+      layer.setTransform(1, 0, 0, 1, 0, 0);
+      layer.clearRect(0, 0, width, height);
+      layer.setTransform(m.a, m.b, m.c, m.d, m.e - x, m.f - y);
+      paint(layer);
+      layer.restore();
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = how;
+      ctx.drawImage(canvas, x, y);
+      ctx.restore();
+    } finally {
+      layersOpen--;
     }
-    return path;
-  }
-  if (tag === 'circle') {
-    const c = el as SVGCircleElement;
-    path.arc(len(c.cx), len(c.cy), len(c.r), 0, Math.PI * 2);
-    return path;
-  }
-  if (tag === 'ellipse') {
-    const e = el as SVGEllipseElement;
-    path.ellipse(len(e.cx), len(e.cy), len(e.rx), len(e.ry), 0, 0, Math.PI * 2);
-    return path;
-  }
-  if (tag === 'line') {
-    const l = el as SVGLineElement;
-    path.moveTo(len(l.x1), len(l.y1));
-    path.lineTo(len(l.x2), len(l.y2));
-    return path;
-  }
-  if (tag === 'polyline' || tag === 'polygon') {
-    const points = (el as SVGPolylineElement).points;
-    for (let i = 0; i < points.numberOfItems; i++) {
-      const p = points.getItem(i);
-      if (i) path.lineTo(p.x, p.y);
-      else path.moveTo(p.x, p.y);
-    }
-    if (tag === 'polygon') path.closePath();
-    return path;
-  }
-  return undefined;
-}
-/** An SVG paint (`fill`, `stroke`) as a canvas color, or undefined for none and for paint servers. */
-const svgPaint = (value: string) =>
-  !value || value === 'none' || value.startsWith('url(') || !opaqueColor(value) ? undefined : value;
-// Subtrees that don't render where they sit, and content the reader doesn't draw.
-const SVG_SKIP =
-  /^(defs|clippath|mask|symbol|marker|pattern|lineargradient|radialgradient|filter|style|script|title|desc|metadata|text|foreignobject|image|use|switch)$/;
+  };
 
 export function readScene(
   root: SceneRoot,
   area: Rect,
-  registered: ReadonlySet<SourceElement>,
+  registered: Sources,
   options: ReadOptions = {},
 ): DisplayList {
   const origin = geometry(root),
@@ -1217,7 +1517,7 @@ export function readScene(
    * Promoted elements the read has passed, with their clips: whatever paints after one inside its
    * clip would be covered by the layer, which is drawn over the tiles, so it's recorded.
    */
-  const watching: { info: { above: Rect[]; ok: boolean }; clip: Rect }[] = [];
+  const watching: { info: LeftOut; clip: Rect }[] = [];
   let clipNow: Rect | undefined;
   // The box in `list.stuck` of the fixed or sticky element being read, which grows to hold what's in it.
   let carrier: Rect | undefined;
@@ -1252,7 +1552,7 @@ export function readScene(
         else w.info.above.push(rect);
       }
   };
-  const draw = (b: Rect, paint: Painter, cull: Rect = b) => {
+  const draw = (b: Rect, paint: Painter, cull: Rect = b, live?: boolean) => {
     if (watching.length || options.only) above(grow(cull, spill));
     ops.push({
       kind: 'draw',
@@ -1261,6 +1561,7 @@ export function readScene(
       left: cull.x - spill,
       right: cull.x + cull.width + spill,
       paint,
+      live,
     });
   };
   /**
@@ -1278,6 +1579,8 @@ export function readScene(
     const p = f.transformPoint(new DOMPoint(x, y));
     return { x: p.x, y: p.y };
   };
+  /** Pixels of the page to one of the current frame's. */
+  const scaleNow = () => (frame ? Math.max(Math.hypot(frame.a, frame.b), Math.hypot(frame.c, frame.d)) : 1);
   /** The page-space bounding box of a rect in the current frame. */
   const onPage = (r: Rect): Rect => {
     if (!frame) return r;
@@ -1447,6 +1750,42 @@ export function readScene(
   }
 
   /**
+   * The lines an inline element that paints something is broken over, or undefined for one: its background
+   * runs on from line to line as if they lay side by side, and only the ends have the ends' borders and
+   * corners (`box-decoration-break: slice`).
+   */
+  function linesOf(el: Element, s: CSSStyleDeclaration, shadows: Shadow[]): Line[] | undefined {
+    const paints =
+      opaqueColor(s.backgroundColor) ||
+      s.backgroundImage !== 'none' ||
+      shadows.length ||
+      ['top', 'bottom'].some((side) => s.getPropertyValue(`border-${side}-style`) !== 'none');
+    if (!paints || (frame && !upright(frame))) return;
+    const rects = [...el.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0);
+    if (rects.length < 2) return;
+    const boxes = rects.map((rect) => {
+      const b = local(rect);
+      if (!inverse) return b;
+      const from = inverse.transformPoint(new DOMPoint(b.x, b.y)),
+        to = inverse.transformPoint(new DOMPoint(b.x + b.width, b.y + b.height));
+      return { x: from.x, y: from.y, width: to.x - from.x, height: to.y - from.y };
+    });
+    if (/clone/.test(s.getPropertyValue('-webkit-box-decoration-break') || s.getPropertyValue('box-decoration-break')))
+      return boxes.map((box) => ({ box, whole: box, corners: cornerRadii(s, box), first: true, last: true }));
+    const width = boxes.reduce((sum, box) => sum + box.width, 0),
+      none = { x: 0, y: 0 };
+    let before = 0;
+    return boxes.map((box, i) => {
+      const whole = { x: box.x - before, y: box.y, width, height: box.height },
+        first = !i,
+        last = i === boxes.length - 1,
+        all = cornerRadii(s, whole);
+      before += box.width;
+      const corners = all && [first ? all[0] : none, last ? all[1] : none, last ? all[2] : none, first ? all[3] : none];
+      return { box, whole, corners, first, last };
+    });
+  }
+  /**
    * A box's own paint, in CSS order: outer shadows, background color and images, inset shadows,
    * borders. Shared by elements and the pseudo-elements the reader can place.
    */
@@ -1457,6 +1796,7 @@ export function readScene(
     shadows: Shadow[],
     cull = onPage(b),
     background = true,
+    line?: Line,
   ) {
     const reach = shadowReach(shadows);
     if (reach && intersects(grow(cull, reach), area)) {
@@ -1465,7 +1805,7 @@ export function readScene(
     }
     if (!intersects(cull, area)) return;
     const bg = background ? s.backgroundColor : 'transparent',
-      image = background ? imagePainter(s, b) : undefined;
+      image = background ? imagePainter(s, line?.whole ?? b) : undefined;
     // A solid color fills the shape itself, unclipped, so a blur filter can spread past it as in CSS.
     if (opaqueColor(bg))
       draw(
@@ -1493,7 +1833,7 @@ export function readScene(
     if (inner) draw(b, inner, cull);
     const sides = (['top', 'right', 'bottom', 'left'] as const).map((side) => ({
       side,
-      w: s.getPropertyValue('border-' + side + '-style') === 'none' ? 0 : parseFloat(s.getPropertyValue('border-' + side + '-width')) || 0,
+      w: s.getPropertyValue('border-' + side + '-style') === 'none' || (line && side === 'left' && !line.first) || (line && side === 'right' && !line.last) ? 0 : parseFloat(s.getPropertyValue('border-' + side + '-width')) || 0,
       color: s.getPropertyValue('border-' + side + '-color'),
     }));
     const uniform = sides.every((e) => e.w === sides[0].w && e.color === sides[0].color);
@@ -1509,7 +1849,8 @@ export function readScene(
         },
         cull,
       );
-    } else
+    } else if (r && sides.some((e) => e.w > 0 && opaqueColor(e.color))) draw(b, (ctx) => roundedBorder(ctx, b, r, sides), cull);
+    else
       for (const { side, w, color } of sides)
         if (w > 0 && opaqueColor(color))
           draw(
@@ -1533,106 +1874,17 @@ export function readScene(
    * insets and size are the used ones. That covers decoration (underlines, overlays, badges,
    * rules); in-flow generated content and its text are left out.
    */
-  /**
-   * Inline SVG (icons, logos), drawn on the canvas itself: each path or basic shape as a `Path2D`,
-   * placed by its screen transform (viewBox, `<g transform>` and CSS transforms included), with
-   * its computed fill and stroke, so `currentColor` and CSS classes apply. Drawing the SVG as an
-   * image instead can taint the canvas in WebKit, and a tainted canvas can't reach WebGL. Text,
-   * images, `<use>`, gradients, patterns, clip paths, masks and filters inside an SVG aren't drawn.
-   */
+  /** Inline SVG (icons, logos, device frames): see `svg.ts`. */
   function svg(el: SVGSVGElement, b: Rect) {
     const toScene = new DOMMatrix().translate(-origin.x, -origin.y);
-    const shapes: {
-      path: Path2D;
-      m: DOMMatrix;
-      fill?: string;
-      fillAlpha: number;
-      rule: CanvasFillRule;
-      stroke?: string;
-      strokeAlpha: number;
-      width: number;
-      cap: CanvasLineCap;
-      join: CanvasLineJoin;
-      miter: number;
-      dash: number[];
-    }[] = [];
-    const visit = (node: Element, alpha: number) => {
-      for (const child of node.children) {
-        if (!(child instanceof SVGElement)) continue;
-        const tag = child.tagName.toLowerCase();
-        if (SVG_SKIP.test(tag)) continue;
-        const cs = getComputedStyle(child);
-        if (cs.display === 'none') continue;
-        const a = alpha * (Number.isFinite(parseFloat(cs.opacity)) ? parseFloat(cs.opacity) : 1);
-        if (a <= 0) continue;
-        if (tag === 'g' || tag === 'a' || tag === 'svg') {
-          visit(child, a);
-          continue;
-        }
-        if (cs.visibility === 'hidden' || !(child instanceof SVGGraphicsElement)) continue;
-        const fill = svgPaint(cs.fill),
-          stroke = svgPaint(cs.stroke),
-          width = parseFloat(cs.strokeWidth) || 0;
-        if (!fill && !(stroke && width > 0)) continue;
-        const path = shapePath(child, tag),
-          ctm = child.getScreenCTM();
-        if (!path || !ctm) continue;
-        let m = toScene.multiply(ctm);
-        if (inverse) m = inverse.multiply(m);
-        if (![m.a, m.b, m.c, m.d, m.e, m.f].every(Number.isFinite)) continue;
-        const opacity = (v: string) => (Number.isFinite(parseFloat(v)) ? parseFloat(v) : 1);
-        shapes.push({
-          path,
-          m,
-          fill,
-          fillAlpha: a * opacity(cs.fillOpacity),
-          rule: cs.fillRule === 'evenodd' ? 'evenodd' : 'nonzero',
-          stroke: width > 0 ? stroke : undefined,
-          strokeAlpha: a * opacity(cs.strokeOpacity),
-          width,
-          cap: (cs.strokeLinecap as CanvasLineCap) || 'butt',
-          join: ((cs.strokeLinejoin === 'arcs' || cs.strokeLinejoin === 'miter-clip' ? 'miter' : cs.strokeLinejoin) as CanvasLineJoin) || 'miter',
-          miter: parseFloat(cs.strokeMiterlimit) || 4,
-          dash:
-            cs.strokeDasharray && cs.strokeDasharray !== 'none'
-              ? cs.strokeDasharray.split(/[\s,]+/).map(parseFloat).filter(Number.isFinite)
-              : [],
-        });
-      }
-    };
-    const own = getComputedStyle(el);
-    visit(el, Number.isFinite(parseFloat(own.opacity)) ? parseFloat(own.opacity) : 1);
-    if (!shapes.length) return;
-    // Strokes reach past the box by half their width (in page units, roughly).
-    const reach = Math.max(0, ...shapes.map((sh) => (sh.stroke ? sh.width * Math.hypot(sh.m.a, sh.m.b) : 0))) / 2 + 1;
-    const cull = grow(b, reach);
-    draw(
-      cull,
-      (ctx) => {
-        for (const sh of shapes) {
-          ctx.save();
-          ctx.transform(sh.m.a, sh.m.b, sh.m.c, sh.m.d, sh.m.e, sh.m.f);
-          const alpha = ctx.globalAlpha;
-          if (sh.fill) {
-            ctx.globalAlpha = alpha * sh.fillAlpha;
-            ctx.fillStyle = sh.fill;
-            ctx.fill(sh.path, sh.rule);
-          }
-          if (sh.stroke) {
-            ctx.globalAlpha = alpha * sh.strokeAlpha;
-            ctx.strokeStyle = sh.stroke;
-            ctx.lineWidth = sh.width;
-            ctx.lineCap = sh.cap;
-            ctx.lineJoin = sh.join;
-            ctx.miterLimit = sh.miter;
-            ctx.setLineDash(sh.dash);
-            ctx.stroke(sh.path);
-          }
-          ctx.restore();
-        }
-      },
-      cull,
+    const drawing = svgPainter(
+      el,
+      (screen) => (inverse ? inverse.multiply(toScene.multiply(screen)) : toScene.multiply(screen)),
+      backgroundImage,
     );
+    if (!drawing) return;
+    const cull = grow(b, drawing.reach + 1);
+    draw(cull, (ctx) => drawing.paint(ctx, layerOver(cull)), cull);
   }
   function pseudo(el: Element, s: CSSStyleDeclaration, b: Rect, which: '::before' | '::after') {
     if (s.position === 'static') return;
@@ -1692,11 +1944,31 @@ export function readScene(
    * about once a screen while the page scrolls, inside a scroll frame. So a read records each
    * subtree's extent, and the next read of the same content skips subtrees that miss its area.
    */
+  // The box of the element being read, once it's measured.
+  let ownBox: Rect | undefined,
+    // Where the page's own background ends in the list, and an element that belongs right there.
+    lowest = 0,
+    sunk: Element | undefined;
   function walk(el: Element): Extent {
     const painted = ops.length,
       stuck = list.stuck.length,
       sensitive = list.scrollSensitive;
-    const extent = walkInto(el);
+    // (`walkInto` may widen it, to read a filtered element whole.)
+    const within = area,
+      outer = ownBox;
+    ownBox = undefined;
+    const extent = walkInto(el),
+      box = ownBox as Rect | undefined;
+    if (sunk === el) {
+      // Fixed behind the page by a negative `z-index`, wherever it is in the document.
+      sunk = undefined;
+      const own = ops.splice(painted);
+      ops.splice(lowest, 0, ...own);
+      for (const glass of list.glass ?? []) if (glass.at >= lowest) glass.at += own.length;
+      lowest += own.length;
+    }
+    ownBox = outer;
+    area = within;
     // Fixed or sticky and read whole, but nothing in it paints (a transparent wrapper around a glass
     // bar): it can't change what a lens shows as it moves. Every button that scrolled past one
     // repainted on each frame, and read three screens of page for it.
@@ -1704,7 +1976,7 @@ export function readScene(
       list.stuck.length = stuck;
       list.scrollSensitive = sensitive;
     }
-    options.extents?.set(el, extent);
+    options.extents?.set(el, extent && box ? { x: extent.x, y: extent.y, width: extent.width, height: extent.height, box } : extent);
     return extent;
   }
   const stacked = options.below?.parentElement,
@@ -1754,9 +2026,10 @@ export function readScene(
       return false;
     // A promoted layer: drawn apart, over the tiles. It moves, so it's visited on every read.
     if (options.promoted?.has(el) && el !== options.only) {
-      const info = { above: [] as Rect[], ok: !frame && !spill && !clipText };
+      const clip = clipNow ?? EVERYWHERE,
+        info: LeftOut = { above: [], ok: !frame && !spill && !clipText, grouped: !!grouped, clip };
       (list.promoted ??= new Map()).set(el, info);
-      watching.push({ info, clip: clipNow ?? { x: -1e7, y: -1e7, width: 2e7, height: 2e7 } });
+      watching.push({ info, clip });
       return false;
     }
     // (What holds a layer is walked whatever it paints itself, to find what the page paints after it.)
@@ -1771,7 +2044,10 @@ export function readScene(
     if (s.display === 'none' || s.visibility === 'hidden' || (s.opacity === '0' && !bare)) return false;
     // An element scroller may itself be fixed (a full-screen app shell); only its fixed
     // descendants stay put while its content scrolls.
-    if (options.skipFixed && el !== element && (s.position === 'fixed' || glassCarriers.has(el))) return false;
+    if (options.skipFixed && el !== element && (s.position === 'fixed' || glassCarriers.has(el))) {
+      if (s.position === 'fixed') options.fixed?.met.add(el);
+      return false;
+    }
     // Fixed and sticky content moves with the scroll: its subtree is walked every time.
     const moves = el !== options.only && (s.position === 'fixed' || s.position === 'sticky');
     if (s.display === 'contents') {
@@ -1779,12 +2055,18 @@ export function readScene(
       for (const child of el.childNodes) if (child instanceof Element) extent = joinExtent(extent, walk(child));
       return moves ? null : extent;
     }
-    const b = local(el.getBoundingClientRect()),
-      visible = intersects(b, area);
+    const b = (ownBox = local(el.getBoundingClientRect()));
+    // A filtered picture is made once, for every tile and sheet it shows in, so it takes all of the
+    // element: a glow that only its blur brought into the area was read as nothing at all.
+    const effect = el === options.only && options.ownFilter === false ? '' : activeFilter(s.filter);
+    const lasting = !!effect && !canvasFilters() && keepable(b, effect) && intersects(grow(b, filterReach(effect) * scaleNow() + spill), area);
+    if (lasting) area = EVERYWHERE;
+    const visible = intersects(b, area);
     options.boxes?.set(el, b);
     // A sticky one partly cut off by a scroller around it (a table's header) stays in the picture.
     const whole = s.position === 'fixed' || !clipNow || inside(b, clipNow);
     const alone = !frame && !grouped && !spill && !clipText;
+    if (s.position === 'fixed' && parseInt(s.zIndex) < 0 && alone && !options.only) sunk = el;
     if (options.apart && moves && parseInt(s.zIndex) > 0 && alone && whole && (options.over || compact(b))) {
       list.bars.push(el);
       return null;
@@ -1793,7 +2075,9 @@ export function readScene(
       if (visible) svg(el, b);
       return moves ? null : grow(b, 4);
     }
+    // (Chrome's own style sheet clips an image to its box, before its filter: it holds nothing else.)
     const clips =
+      !(el instanceof HTMLImageElement || el instanceof HTMLVideoElement || el instanceof HTMLCanvasElement) &&
       el !== root &&
       el !== document.documentElement &&
       el !== document.body &&
@@ -1857,7 +2141,7 @@ export function readScene(
     const r = cornerRadii(s, box),
       alpha = bare ? 1 : Number(s.opacity),
       shadows = parseShadows(s.boxShadow),
-      filter = el === options.only && options.ownFilter === false ? '' : activeFilter(s.filter);
+      filter = effect;
     if (alpha !== 1)
       ops.push({
         kind: 'push',
@@ -1880,15 +2164,17 @@ export function readScene(
         (side) => s.getPropertyValue(`border-${side}-style`) === 'none' || !parseFloat(s.getPropertyValue(`border-${side}-width`)),
       );
     const layerFilter = cachedFilter ? '' : filter;
-    const group = alpha !== 1 || !!layerFilter;
+    const cut = maskPath(s, box),
+      fade = cut ? undefined : maskOf(s, box);
+    const group = alpha !== 1 || !!layerFilter || !!fade || !!cut;
     if (group) grouped++;
     const spillBefore = spill;
-    if (layerFilter) spill += filterReach(layerFilter);
-    if (layerFilter) {
-      const rect = grow(b, spill - spillBefore);
-      ops.push({ kind: 'layer', filter: layerFilter, top: rect.y, bottom: rect.y + rect.height, rect, turned: !!frame });
+    // (A filter works in the element's own pixels, which its transform and those around it enlarge.)
+    if (filter) {
+      const reach = filterReach(filter) * scaleNow();
+      if (layerFilter) spill += reach;
+      else extent = joinExtent(extent, grow(b, reach + spill));
     }
-    if (cachedFilter) extent = joinExtent(extent, grow(b, filterReach(filter) + spill));
     extent = joinExtent(extent, grow(b, shadowReach(shadows) + spill));
     // An element scroller's own box sits at its current scroll offset in content coordinates, so
     // it can't go into tiles that outlive that offset. Its background is the ground instead.
@@ -1902,10 +2188,41 @@ export function readScene(
         },
       });
     }
+    // (Masked after it's filtered, and cut off at its box.)
+    if (fade) ops.push({ kind: 'layer', filter: '', rect: box, page: b, fade });
+    if (cut)
+      ops.push({
+        kind: 'push',
+        paint: (ctx) => {
+          ctx.save();
+          ctx.clip(cut(ctx));
+        },
+      });
+    // As CSS has it, the element is filtered first and transformed after. So its picture is the same
+    // however it turns or grows.
+    let filtered: Extract<Op, { kind: 'layer' }> | undefined;
+    const moving = list.live.size;
+    if (layerFilter) {
+      filtered = { kind: 'layer', filter: layerFilter, rect: grow(box, filterReach(layerFilter)), page: grow(b, spill - spillBefore) };
+      const known = lasting && !options.over && !options.through && !clipText && look(el, s, box, layerFilter);
+      if (known) {
+        filtered.kept = keptFor(el, known);
+        filtered.still = () => {
+          const now = local(el.getBoundingClientRect(), geometry(root));
+          return Math.abs(now.x - b.x) + Math.abs(now.y - b.y) + Math.abs(now.width - b.width) + Math.abs(now.height - b.height) < 0.02;
+        };
+      }
+      ops.push(filtered);
+    }
     // `background-clip: text`: the background shows only through the text, so it's painted into a
     // layer holding the element's text (`mask` below) instead of as the box's fill.
     const clipsText = /\btext\b/.test(`${s.backgroundClip} ${s.getPropertyValue('-webkit-background-clip')}`);
-    if (el !== element || isPageRoot(root)) paintBox(s, box, r, shadows, b, !clipsText);
+    const lines = s.display === 'inline' ? linesOf(el, s, shadows) : undefined;
+    const own0 = ops.length;
+    if (lines) for (const line of lines) paintBox(s, line.box, line.corners, shadows, onPage(line.box), !clipsText, line);
+    else if (el !== element || isPageRoot(root)) paintBox(s, box, r, shadows, b, !clipsText);
+    if (options.fixed?.grounds.has(el)) for (const op of ops.slice(own0)) if (op.kind === 'draw') op.ground = true;
+    if (el === element || el === document.body) lowest = ops.length;
     const outerClip = clipNow;
     if (clips) {
       const page = onPage(box);
@@ -1933,30 +2250,34 @@ export function readScene(
     if (visible) before(el, s, box);
     if (clipsText) {
       const color = s.backgroundColor,
-        image = imagePainter(s, box),
-        rect = grow(b, spill + 4);
+        parts = (lines ?? [{ box, corners: r, whole: box }]).map((line) => ({ ...line, image: imagePainter(s, line.whole) })),
+        rect = grow(box, spill + 4);
       ops.push({
         kind: 'layer',
         filter: '',
-        top: rect.y,
-        bottom: rect.y + rect.height,
         rect,
+        page: grow(b, spill + 4),
         mask: (ctx) => {
-          ctx.save();
-          rounded(ctx, box, r);
-          ctx.clip();
-          if (opaqueColor(color)) {
-            ctx.fillStyle = color;
-            ctx.fill();
+          for (const { box, corners, image } of parts) {
+            ctx.save();
+            rounded(ctx, box, corners);
+            ctx.clip();
+            if (opaqueColor(color)) {
+              ctx.fillStyle = color;
+              ctx.fill();
+            }
+            image?.(ctx);
+            ctx.restore();
           }
-          image?.(ctx);
-          ctx.restore();
         },
       });
       clipText++;
     }
     if (el instanceof HTMLImageElement || el instanceof HTMLVideoElement || el instanceof HTMLCanvasElement) {
-      if (visible && (el instanceof HTMLImageElement || registered.has(el))) {
+      // (Until it plays, or if it can't be drawn, a video shows its poster.)
+      const poster = visible && el instanceof HTMLVideoElement && el.poster && !el.played.length ? backgroundImage(el.poster) : undefined;
+      if (poster) draw(box, (ctx) => clipped(ctx, box, r, () => drawMedia(ctx, poster, box, s.objectFit, s.objectPosition)), b);
+      if (visible && (el instanceof HTMLImageElement || registered.has(el) || (b.width > 0 && b.height > 0 && registered.meet?.(el)))) {
         if (!(el instanceof HTMLImageElement)) {
           list.live.add(el);
           list.liveBoxes.set(el, b);
@@ -1969,14 +2290,9 @@ export function readScene(
         } else
           draw(
             box,
-            (ctx) => {
-              ctx.save();
-              rounded(ctx, box, r);
-              ctx.clip();
-              drawMedia(ctx, el, box, fit, position);
-              ctx.restore();
-            },
+            (ctx) => clipped(ctx, box, r, () => poster && el instanceof HTMLVideoElement && !el.played.length ? undefined : drawMedia(ctx, el, box, fit, position)),
             b,
+            !(el instanceof HTMLImageElement),
           );
       }
     } else {
@@ -1997,10 +2313,20 @@ export function readScene(
     if (clips) ops.push({ kind: 'pop' });
     clipNow = outerClip;
     carrier = outerCarrier;
+    if (filtered) {
+      ops.push({ kind: 'unlayer' });
+      // What's fixed or sticky in it is in some lists and not in others.
+      if (extent === null) filtered.kept = undefined;
+      if (list.live.size > moving) {
+        filtered.kept = undefined;
+        filtered.live = true;
+      }
+    }
+    if (fade) ops.push({ kind: 'unlayer' });
+    if (cut) ops.push({ kind: 'pop' });
     if (own) ops.push({ kind: 'pop' });
     frame = outerFrame;
     inverse = outerInverse;
-    if (layerFilter) ops.push({ kind: 'unlayer' });
     spill = spillBefore;
     if (group) grouped--;
     if (alpha !== 1) ops.push({ kind: 'pop' });
@@ -2032,6 +2358,7 @@ export function readScene(
   const ground = behind.map((el) => getComputedStyle(el).backgroundColor).find(opaqueColor) ?? 'white';
   ops.push({
     kind: 'push',
+    ground: true,
     paint: (ctx) => {
       ctx.save();
       ctx.fillStyle = ground;
@@ -2043,6 +2370,36 @@ export function readScene(
   return list;
 }
 
+/** Whether the filtered picture of a box this large is small enough to be kept. */
+function keepable(b: Rect, filter: string) {
+  const res = filterResolution(filter, Math.min(devicePixelRatio || 1, 2)),
+    reach = 2 * filterReach(filter);
+  return (b.width + reach) * res * (b.height + reach) * res <= KEPT_PIXELS;
+}
+const EDGES = ['Top', 'Right', 'Bottom', 'Left'] as const;
+/** What decides a filtered element's picture besides its content, or everything when it has none. */
+function look(el: Element, s: CSSStyleDeclaration, box: Rect, filter: string): Look | undefined {
+  // A button that a menu has opened over is left out for a while.
+  for (const button of covered) if (el.contains(button)) return;
+  const size = `${filter}|${box.width.toFixed(2)}|${box.height.toFixed(2)}`;
+  const plain =
+    !el.firstChild &&
+    el instanceof HTMLElement &&
+    !(el instanceof HTMLImageElement || el instanceof HTMLVideoElement || el instanceof HTMLCanvasElement) &&
+    !s.backgroundImage.includes('url(') &&
+    (s.position === 'static' ||
+      ['::before', '::after'].every((which) => /^(none|normal)?$/.test(getComputedStyle(el, which).content)));
+  if (!plain) return { look: size, plain };
+  const { backgroundColor, backgroundImage, backgroundSize, backgroundPosition, backgroundRepeat, backgroundClip, borderRadius, boxShadow } = s;
+  return {
+    look: [
+      size, backgroundColor, backgroundImage, backgroundSize, backgroundPosition, backgroundRepeat, backgroundClip, borderRadius, boxShadow,
+      ...EDGES.map((edge) => s[`border${edge}`]),
+    ].join('|'),
+    plain,
+  };
+}
+
 /** Paint the part of a display list that intersects `area` into a canvas at `scale`. */
 export function raster(
   sheet: HTMLCanvasElement | OffscreenCanvas,
@@ -2052,6 +2409,10 @@ export function raster(
   pixelSize?: { width: number; height: number },
   /** Layer canvases already in use by an enclosing raster (see `filteredLayer`). */
   depth = 0,
+  /** Where `area` is on the page, when the list's coordinates there aren't the page's. */
+  page = area,
+  /** Only these items, under the clips and opacity around them; `onto` what's on the canvas already. */
+  range?: { from: number; to: number; onto?: boolean },
 ) {
   const width = pixelSize?.width ?? Math.max(1, Math.round(area.width * scale)),
     height = pixelSize?.height ?? Math.max(1, Math.round(area.height * scale));
@@ -2067,7 +2428,7 @@ export function raster(
     /** Where that goes on the parent, in its pixels, and the layer's pixels per one of them. */
     at: Rect;
     ratio: number;
-    mask?: Painter;
+    op: LayerOp;
     transform: DOMMatrix;
   }[] = [];
   // The size of the canvas drawn on: the sheet's, or the innermost layer's.
@@ -2076,16 +2437,16 @@ export function raster(
   // Layers this tile misses are skipped whole: ops until their `unlayer` don't run.
   let skipping = 0;
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.clearRect(0, 0, width, height);
+  if (!range?.onto) ctx.clearRect(0, 0, width, height);
   const sx = width / area.width,
     sy = height / area.height;
   ctx.setTransform(sx, 0, 0, sy, -area.x * sx, -area.y * sy);
-  const top = area.y,
-    bottom = area.y + area.height,
-    left = area.x,
-    right = area.x + area.width;
-  const run = (items: Op[]) => {
-    for (let i = 0; i < items.length; i++) {
+  const top = page.y,
+    bottom = page.y + page.height,
+    left = page.x,
+    right = page.x + page.width;
+  const run = (items: Op[], from = 0, to = items.length) => {
+    for (let i = from; i < to; i++) {
       const op = items[i];
       if (skipping) {
         if (op.kind === 'layer') skipping++;
@@ -2142,25 +2503,34 @@ export function raster(
         layer.setTransform(1, 0, 0, 1, 0, 0);
         layer.clearRect(region.x, region.y, region.width, region.height);
         layer.setTransform(transform);
-        layers.push({ parent: ctx, canvas, filter: op.filter, region, at, ratio, mask: op.mask, transform });
+        layers.push({ parent: ctx, canvas, filter: op.filter, region, at, ratio, op, transform });
         ctx = layer;
       } else if (op.kind === 'unlayer') {
         const layer = layers.pop();
         if (!layer) continue;
-        if (layer.mask) {
+        const { mask, fade, rect } = layer.op;
+        if (fade) {
+          const lctx = layer.canvas.getContext('2d') as PaintContext;
+          lctx.save();
+          lctx.setTransform(layer.transform);
+          const over = layerOver(grow(rect, 2));
+          over(lctx, (through) => fade(through, over), 'destination-in');
+          lctx.restore();
+        }
+        if (mask) {
           // Keep the layer's pixels only where the mask paints (the text), in the mask's colors.
           const lctx = layer.canvas.getContext('2d') as PaintContext;
           lctx.save();
           lctx.setTransform(layer.transform);
           lctx.globalCompositeOperation = 'source-in';
-          layer.mask(lctx);
+          mask(lctx);
           lctx.restore();
         }
         ctx = layer.parent;
         const m = ctx.getTransform();
         across = ctx.canvas.width;
         down = ctx.canvas.height;
-        composite(ctx, layer.canvas, layer.filter, Math.hypot(m.a, m.b), layer.region, layer.at, layer.ratio);
+        composite(ctx, layer.canvas, turnShadows(layer.filter, m), Math.hypot(m.a, m.b), layer.region, layer.at, layer.ratio);
       } else if (op.bottom < top || op.top > bottom) continue;
       else if (op.kind === 'draw') {
         // Beside the area: a chunk of a long carousel row skips the rest of the row (a blurred
@@ -2175,8 +2545,46 @@ export function raster(
     }
   };
   ctx.save();
-  run(list.ops);
+  if (range) {
+    for (const op of openAt(list.ops, range.from)) op.paint(ctx);
+    run(list.ops, range.from, range.to);
+    for (let k = openAt(list.ops, range.to).length; k; k--) ctx.restore();
+  } else run(list.ops);
   ctx.restore();
+}
+/**
+ * The groups that are open before item `end`, the outermost first. (Not `layer`s: a range never cuts one.
+ * Nor the page's ground, which opens nothing: it's only painted before anything is skipped.)
+ */
+function openAt(ops: Op[], end: number) {
+  const open: Extract<Op, { kind: 'push' }>[] = [];
+  for (let i = 0; i < end; i++) {
+    const op = ops[i];
+    if (op.kind === 'push' && !op.ground) open.push(op);
+    else if (op.kind === 'pop') open.pop();
+  }
+  return open;
+}
+/** The items from the first to the last that's live in `area`, with all of the layers they're in. */
+export function liveRange(list: DisplayList, area: Rect): { from: number; to: number } | undefined {
+  let from = -1,
+    to = -1,
+    depth = 0,
+    outer = 0,
+    met = false;
+  list.ops.forEach((op, i) => {
+    if (op.kind === 'layer' && !depth++) outer = i;
+    else if (op.kind === 'unlayer' && !--depth && met) to = i + 1;
+    else if (op.kind === 'draw' && op.live) {
+      if (op.bottom < area.y || op.top > area.y + area.height || op.right! < area.x || op.left! > area.x + area.width) return;
+      met = true;
+      if (from < 0) from = depth ? outer : i;
+      if (!depth) to = i + 1;
+      return;
+    }
+    if (!depth) met = false;
+  });
+  return from < 0 ? undefined : { from, to };
 }
 
 const FILTER_FUNCTIONS = /([a-z-]+)\(((?:[^()]|\([^()]*\))*)\)/g;
@@ -2229,49 +2637,58 @@ function filterResolution(filter: string, scale: number) {
   return blur < 2 ? scale : Math.min(scale, 1, Math.max(1 / 16, 4 / blur));
 }
 
+/** `filter` for an element drawn turned by `m`, whose shadows fall the way it's turned. */
+const turnShadows = (filter: string, m: DOMMatrix) => {
+  if (Math.abs(m.b) < 1e-4 && Math.abs(m.c) < 1e-4) return filter;
+  const scale = Math.hypot(m.a, m.b) || 1;
+  return filter.replace(/drop-shadow\(((?:[^()]|\([^()]*\))*)\)/g, (call) =>
+    call.replace(
+      /(-?[\d.]+)px (-?[\d.]+)px/,
+      (_, x, y) => `${((m.a * +x + m.c * +y) / scale).toFixed(3)}px ${((m.b * +x + m.d * +y) / scale).toFixed(3)}px`,
+    ),
+  );
+};
 type LayerOp = Extract<Op, { kind: 'layer' }>;
-type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
 /**
- * Filtered layers, worked out once and kept, where the canvas has no `filter` (WebKit). Composited
- * per tile, each tile and sheet meeting a filtered element read its pixels back and blurred them
- * on the CPU: a decorative glow spread over a dozen tiles of a navbar's ring cost 20–60 ms a tile
- * in desktop Safari, enough to drop frames while scrolling. Kept per op (a display list's ops last
- * as long as its content version) and resolution. A layer over a live source, or larger than
- * `KEPT_LAYER_PIXELS` at its resolution, is still filtered per tile.
+ * A filtered layer as one picture, where the canvas has no `filter` (WebKit). Composited per tile, each
+ * tile and sheet meeting a filtered element read its pixels back and blurred them on the CPU: a
+ * decorative glow spread over a dozen tiles of a navbar's ring cost 20–60 ms a tile in desktop Safari,
+ * enough to drop frames while scrolling. How long a picture lasts is in `kept.ts`. A layer with a live
+ * source in it, or larger than `KEPT_PIXELS` at its resolution, is still filtered per tile.
  */
-const filteredLayers = new WeakMap<LayerOp, { end: number; kept: Map<number, AnyCanvas> } | null>();
-const KEPT_LAYER_PIXELS = 2e6;
+const layerEnds = new WeakMap<LayerOp, number>();
 function filteredLayer(op: LayerOp, items: Op[], start: number, m: DOMMatrix, list: DisplayList, depth: number) {
-  let known = filteredLayers.get(op);
-  if (known === null) return;
-  const res = filterResolution(op.filter, Math.hypot(m.a, m.b) || 1),
-    { rect } = op;
-  const width = Math.max(1, Math.ceil(rect.width * res)),
-    height = Math.max(1, Math.ceil(rect.height * res));
-  if (!known) {
-    let end = start + 1;
+  let end = layerEnds.get(op);
+  if (end === undefined) {
+    end = start + 1;
     for (let open = 1; end < items.length; end++) {
       const kind = items[end].kind;
       if (kind === 'layer') open++;
       else if (kind === 'unlayer' && !--open) break;
     }
-    if (end >= items.length || [...list.liveBoxes.values()].some((box) => intersects(box, rect))) {
-      filteredLayers.set(op, null);
-      return;
-    }
-    filteredLayers.set(op, (known = { end, kept: new Map() }));
+    if (end >= items.length || op.live) end = -1;
+    layerEnds.set(op, end);
   }
-  let canvas = known.kept.get(res);
-  if (!canvas) {
-    if (width * height > KEPT_LAYER_PIXELS) return;
+  if (end < 0) return;
+  // (Something growing is painted again at a few sizes on the way, not at every one.)
+  const scale = Math.hypot(m.a, m.b) || 1,
+    steps = op.rect.width === op.page.width ? scale : 2 ** (Math.ceil(Math.log2(scale) * 2 - 0.01) / 2);
+  const res = filterResolution(op.filter, steps),
+    { rect } = op;
+  const width = Math.max(1, Math.ceil(rect.width * res)),
+    height = Math.max(1, Math.ceil(rect.height * res));
+  if (width * height > KEPT_PIXELS) return;
+  const canvas = pictureIn(op, res, width, height, (canvas) => {
     // The element and everything in it, alone, at the layer's resolution, then filtered as one image.
+    const due = picturesMissed();
     const plain = layerCanvas(width, height, depth);
-    raster(plain, rect, res, { ...list, ops: items.slice(start + 1, known.end) }, { width, height }, depth + 1);
-    canvas = newCanvas(width, height);
-    (canvas.getContext('2d') as PaintContext).drawImage(applyFilter(plain, op.filter, width / rect.width, { x: 0, y: 0, width, height }), 0, 0);
-    known.kept.set(res, canvas);
-  }
-  return { canvas, end: known.end };
+    raster(plain, rect, res, { ...list, ops: items.slice(start + 1, end) }, { width, height }, depth + 1, op.page);
+    const ctx = canvas.getContext('2d') as PaintContext;
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(applyFilter(plain, op.filter, width / rect.width, { x: 0, y: 0, width, height }), 0, 0);
+    return picturesMissed() === due && (op.still?.() ?? true);
+  });
+  return { canvas, end };
 }
 
 /** Canvases for filter layers, one per nesting depth, reused across rasters. */
@@ -2498,6 +2915,84 @@ function gaussian(image: ImageData, sigma: number) {
   }
 }
 /**
+ * The same blur by the canvas itself, within a few levels of a true Gaussian. Nothing is read back: a read
+ * waits for all that was painted before it, and 60 × 60 pixels of a glow scrolling into view held the page
+ * for 15 to 23 ms.
+ *
+ * Each picture drawn is rounded to 8 bits. A wide blur made of many faint copies showed that as blocks in
+ * a soft glow, enlarged as it is after. So the picture is halved until the blur is `COARSE_SIGMA` pixels
+ * or little more, blurred there, and doubled back, which evens the rounding out.
+ */
+function blurInPlace(ctx: PaintContext, width: number, height: number, sigma: number) {
+  if (sigma < 0.5) return;
+  // What halving (each pixel the mean of four) and doubling (read between pixels) blur by themselves.
+  const adds = (level: number) => (4 ** level - 1) / 3;
+  const left = (level: number) => Math.sqrt(Math.max(0, sigma * sigma - adds(level))) / 2 ** level;
+  let level = 0;
+  while (left(level + 1) >= COARSE_SIGMA) level++;
+  const sizes = Array.from({ length: level + 1 }, (_, l) => ({
+    width: Math.ceil(width / 2 ** l) + (l ? 1 : 0),
+    height: Math.ceil(height / 2 ** l) + (l ? 1 : 0),
+  }));
+  const at = (l: number) => (l ? blurCanvas(sizes[l].width, sizes[l].height, 50 + l) : ctx);
+  const scale = (from: PaintContext, l: number, to: number) => {
+    const target = at(to),
+      by = 2 ** (l - to),
+      { width, height } = sizes[l];
+    target.save();
+    clearFor(target, sizes[to].width, sizes[to].height);
+    target.drawImage(from.canvas, 0, 0, width, height, 0, 0, width * by, height * by);
+    target.restore();
+    return target;
+  };
+  let picture = ctx;
+  for (let l = 0; l < level; l++) picture = scale(picture, l, l + 1);
+  addUp(picture, sizes[level].width, sizes[level].height, left(level));
+  for (let l = level; l > 0; l--) picture = scale(picture, l, l - 1);
+}
+const COARSE_SIGMA = 1.5;
+/** A canvas at least so large, which is not made again for a smaller picture. */
+function blurCanvas(width: number, height: number, depth: number) {
+  const held = layerPool[depth];
+  return layerCanvas(Math.max(width, held?.width ?? 0), Math.max(height, held?.height ?? 0), depth).getContext('2d') as PaintContext;
+}
+/** Clear room for a picture, and a little more: WebKit reads a pixel past the area it copies. */
+function clearFor(ctx: PaintContext, width: number, height: number) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, width + 2, height + 2);
+  ctx.imageSmoothingQuality = 'low';
+}
+/** Blur by adding up shifted copies by weight, across and then down. */
+function addUp(ctx: PaintContext, width: number, height: number, sigma: number) {
+  // Two neighboring pixels at a time, read between them so that smoothing weighs them right.
+  const weight = (i: number) => Math.exp((-i * i) / (2 * sigma * sigma));
+  const taps: [at: number, weight: number][] = [[0, 1]];
+  let sum = 1;
+  for (let i = 1; i <= sigma * 2.8; i += 2) {
+    const both = weight(i) + weight(i + 1),
+      at = i + weight(i + 1) / both;
+    taps.push([at, both], [-at, both]);
+    sum += 2 * both;
+  }
+  const across = blurCanvas(width, height, 34);
+  for (const [from, to, x, y] of [
+    [ctx, across, 1, 0],
+    [across, ctx, 0, 1],
+  ] as const) {
+    to.save();
+    clearFor(to, width, height);
+    to.globalCompositeOperation = 'lighter';
+    // (The lightest first: each is rounded as it's added.)
+    for (let i = taps.length - 1; i >= 0; i--) {
+      to.globalAlpha = taps[i][1] / sum;
+      to.drawImage(from.canvas, 0, 0, width, height, x * taps[i][0], y * taps[i][0], width, height);
+    }
+    to.restore();
+  }
+}
+/** The standard deviation that a shadow is still worked out at, in pixels. */
+const SHADOW_SIGMA = 3;
+/**
  * A region of the layer, with its CSS `filter` functions applied in order, for canvases without
  * `filter`. Returned as the whole work canvas: the region at `shrink` times its size (a wide blur
  * needs fewer pixels), for the caller to draw back over the region.
@@ -2513,10 +3008,12 @@ function applyFilter(layer: AnyCanvas, filter: string, scale: number, r: Rect, s
   wctx.imageSmoothingQuality = shrink < 1 ? 'high' : 'low';
   wctx.drawImage(layer, r.x, r.y, r.width, r.height, 0, 0, width, height);
   scale *= width / r.width;
-  let image = wctx.getImageData(0, 0, width, height);
+  // Read back only for what the canvas can't do by itself: colors, not blurs or shadows.
+  let image: ImageData | undefined;
+  const pixels = () => (image ??= wctx.getImageData(0, 0, width, height));
   let pending: Matrix | undefined;
   const flush = () => {
-    if (pending) applyMatrix(image.data, pending);
+    if (pending) applyMatrix(pixels().data, pending);
     pending = undefined;
   };
   for (const [, name, arg] of filter.matchAll(/([a-z-]+)\(((?:[^()]|\([^()]*\))*)\)/g)) {
@@ -2527,25 +3024,47 @@ function applyFilter(layer: AnyCanvas, filter: string, scale: number, r: Rect, s
       continue;
     }
     flush();
-    if (name === 'blur') gaussian(image, (parseFloat(arg) || 0) * scale);
+    if (name === 'blur') {
+      const sigma = (parseFloat(arg) || 0) * scale;
+      if (image) gaussian(image, sigma);
+      else blurInPlace(wctx, width, height, sigma);
+    }
     else if (name === 'drop-shadow') {
       const color =
         /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]*\)|#[0-9a-f]{3,8}\b/i.exec(arg)?.[0] ?? 'black';
       const [x = 0, y = 0, blur = 0] = (arg.replace(color, ' ').match(/-?[\d.]+px/g) ?? []).map(parseFloat);
-      wctx.putImageData(image, 0, 0);
-      const shadow = layerCanvas(width, height, 33),
+      if (image) wctx.putImageData(image, 0, 0);
+      image = undefined;
+      // Worked out small where it's wide, as a wide blur is, and laid under the element. (The three shadows
+      // of a phone's frame, a million pixels each, cost the GPU 16 ms on every frame its screen slid.)
+      const k = 2 ** -Math.max(0, Math.min(4, Math.floor(Math.log2((blur * scale) / 2 / SHADOW_SIGMA)))),
+        w = Math.ceil(width * k),
+        h = Math.ceil(height * k);
+      let from = work;
+      if (k < 1) {
+        from = layerCanvas(w, h, 35);
+        const fctx = from.getContext('2d') as PaintContext;
+        fctx.clearRect(0, 0, w, h);
+        fctx.imageSmoothingQuality = 'high';
+        fctx.drawImage(work, 0, 0, width * k, height * k);
+      }
+      const shadow = layerCanvas(w, h, 33),
         sctx = shadow.getContext('2d') as PaintContext;
       sctx.setTransform(1, 0, 0, 1, 0, 0);
-      sctx.clearRect(0, 0, width, height);
+      sctx.clearRect(0, 0, w, h);
       sctx.shadowColor = color;
-      sctx.shadowBlur = blur * scale;
-      sctx.shadowOffsetX = x * scale;
-      sctx.shadowOffsetY = y * scale;
-      sctx.drawImage(work, 0, 0);
-      image = sctx.getImageData(0, 0, width, height);
+      sctx.shadowBlur = blur * scale * k;
+      // (The element itself lies beside the canvas.)
+      sctx.shadowOffsetX = x * scale * k + 2 * w;
+      sctx.shadowOffsetY = y * scale * k;
+      sctx.drawImage(from, -2 * w, 0);
+      wctx.save();
+      wctx.globalCompositeOperation = 'destination-over';
+      wctx.drawImage(shadow, 0, 0, w / k, h / k);
+      wctx.restore();
     }
   }
   flush();
-  wctx.putImageData(image, 0, 0);
+  if (image) wctx.putImageData(image, 0, 0);
   return work;
 }

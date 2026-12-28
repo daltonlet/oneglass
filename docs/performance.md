@@ -206,7 +206,7 @@ Each cause was confirmed by taking that one thing out of the page:
 
 - **Filters that do nothing.** An entrance that animates `filter` leaves `blur(0px)` on its element for good. WebKit's canvas has no `filter`, so each such element was painted apart, read back and blurred by nothing, in every tile that met it. `activeFilter` drops what changes nothing.
 - **One gradient per dot.** A dot grid was some 2,700 radial gradients a tile, most of them out of the canvas. Repeats are drawn only where they show, and as a canvas pattern where a repeat is whole pixels (`drawPattern`).
-- **Layers refused for no reason.** What a long `transform` animation moves under fixed glass is meant to be a layer (`promoted.ts`), or its tiles repaint for as long as it runs. Three things ruled that out though they make no difference to the glass: a masked parent (the reader draws no masks), an animated pseudo-element (nor transformed pseudo-elements), and a headline nearby, whose text was taken to reach a whole font size past its letters (107 px here).
+- **Layers refused for no reason.** What a long `transform` animation moves under fixed glass is meant to be a layer (`promoted.ts`), or its tiles repaint for as long as it runs. Three things ruled that out though they make no difference to the glass: a masked parent (the reader drew no masks then; now the worker fades the layer with it), an animated pseudo-element (nor transformed pseudo-elements), and a headline nearby, whose text was taken to reach a whole font size past its letters (107 px here).
 - **Layers drawn too often.** The page's frame, the layer's own wake and the sampler's two reads each drew it a little further on: about four times a page frame (`LAYER_GAP_MS`).
 
 - **Whole tiles for a small change.** A tile is as wide as the glass, so a logo blurring as it swaps painted and uploaded 2.5 MB at every step for a cell of 190 px. Where what changed is known by element, only where it was painted and where it paints now is painted again (`partOf` in `fixed-document.ts`; `stats().tileParts`). A filtered element is taken in whole, or its blur would be cut at the part's edge. A quarter second after the last change, and once a second in a run that doesn't end, the tile is painted whole, for anything a change reached unseen.
@@ -226,6 +226,53 @@ Left:
 - Numbers that count up under the glass upload whole tiles when the change is as wide as the glass (94 MB/s at 1440 px while they count).
 
 `tests/landing_browser.py` holds these on `playground/landing.html`.
+
+## A heavy marketing site
+
+Two pages of a real product's site, tried on 0.6.1 (2026-12-27): blurred glows, phones drawn as masked SVG, cards that float, a 4K video and canvases behind the content, up to 51 animations running at once. Its header and its translucent cards were made glass in a copy; nothing else was changed.
+
+Frames per second in a WebKit window at 120 Hz (M3 Max, 1440 × 860 @2, production build, one run each; the worst stops and the slowest for the page itself). "Header" is one fixed glass; "all" adds 5 glass cards on the first page and 19 on the second, up to 9 on the screen at once. The number is where the page was scrolled to:
+
+| | No glass | Header: 0.6.1 | now | All: 0.6.1 | now |
+| --- | --- | --- | --- | --- | --- |
+| First page: 0 (hero) | 120 | 116 | 118 | 17 | 109 |
+| 700 (floating cards) | 119 | 96 | 119 | 36 | 110 |
+| 1100 | 119 | 38 | 119 | 42 | 119 |
+| 3950 | 108 | 81 | 120 | 82 | 120 |
+| 7100 | 119 | 86 | 119 | 88 | 117 |
+| Scrolling the whole page | 109 | 72 | 112 | 60 | 97 |
+| First scroll down after loading | | 47 | 88 | 42 | 74 |
+| Second page: 3400 | 119 | 114 | 119 | 68 | 92 |
+| 5200, 5700 (over a 4K video) | 119, 119 | 110, 115 | 88, 87 | 119, 119 | 63, 44 |
+| 9300 (about 25 pulsing rings with shadows) | 119 | 49 | 84 | 13 | 10 |
+| 6300, 7000, 7900 (too much for the page itself) | 9, 8, 9 | 9, 8, 8 | 8, 9, 8 | 7, 7, 6 | 7, 7, 8 |
+| Scrolling the whole page | 85 | 31 | 53 | 29 | 46 |
+
+The video is where it got slower: 0.6.1 didn't show it, and its header was a dark slab there. (The rings with all glass settle near 30 after the first seconds, which this run doesn't show.) The first second at such a stop is the slow one (31–40 with the header, then 103–109; all glass 33–39, then 55–69).
+
+At a phone's size (440 × 860), the first page holds 114 to 120 at every stop with all of its glass but one, where three cards float over a phone (21; 0.6.1: 10).
+
+What it was:
+
+- **The same blur, again and again** (`kept.ts`). A filtered element's picture belonged to the display list it came from, and any change to the page makes a new list. It belongs to the element now, until something in it changes. Wide shadows are drawn small and scaled up (`SHADOW_SIGMA`), and wide blurs are halved first (`COARSE_SIGMA`).
+- **One region for everything that moved.** Several things moving at once were told to the glass as one box around them all. Each is told on its own now.
+- **Waiting for painting to finish** (`document-output.ts`). Safari holds the page at `transferToImageBitmap` until the graphics card has painted the picture: 3 ms for a tile under a wide header, again and again while the page scrolls. A picture whose painting isn't done goes a frame later, when it costs under 1 ms; what the glass can't do without goes at once. `stats().handoverMs` counts it.
+- **Every frame presented costs the page** about 1.2 ms in Safari, wherever it's drawn. A refreshed tile waits for the next view, or 9 ms (`REFRESH_MS`).
+- **Cards that float** (`float` in `index.ts`). Where only an ancestor's animation moves a card, what moves with it and what stays behind are two pictures. The first goes along, and the second is painted again once it's half a pixel off (`SLID_MOST`).
+- **Rings as masks.** A border made with `mask-composite: exclude` over two solid layers is a clip, not a mask, and needs no layer (`solid`, `maskPath`).
+- **A page of cards over a video** (`around.ts`). Each frame of the video had everything on top of it painted again. That's two pictures now, one under the video and one over it, and only the frame between them is painted.
+- **Video frames** are copied once, no larger than they're shown and only the part under glass, 14 ms before they're painted from (`TAKE_MS`): Safari takes about 15 ms to convert a 4K frame, and whatever asks for it sooner waits. (24 ms was no better, 34 worse.)
+- **Costly and never still.** Tiles under the glass take at most about a quarter of the time (`lensWait`), and glass cards over a video likewise, taking turns (`liveTurn`).
+
+Tried for the cards over the video, and no better: an `OffscreenCanvas` in place of each card's own canvas, and two canvases a card in turn.
+
+Left:
+
+- Rings that pulse inside something scaled. A layer isn't allowed under a transformed ancestor, nor with content painted over it, so all of them are painted again with their shadows.
+- Many cards over a 4K video hold the page at 55 to 70 frames a second. The time goes to waiting for Safari's graphics process, in whichever canvas call comes first.
+- Looking for new animations (`getAnimations`) takes 40 to 50 ms a second on the second page.
+
+`tests/landing_browser.py` (`--only still scroll glow layers`), `tests/moving_browser.py` and `tests/media_browser.py` hold these.
 
 ## Checking
 
@@ -255,6 +302,6 @@ When a page is slow and the reason isn't clear, open the debug panel (`?glass-de
 ## Known costs
 
 - Glass directly over something moving redraws every frame, as it must. The spinning square in the showcase's "What the glass can see" costs the phone about 80 ms/s of reads.
-- A video or canvas under glass is copied for every frame it plays.
+- A video or canvas under glass is copied for every frame it plays. A canvas that isn't registered is also looked at while it doesn't change, at most every two seconds once it has been still for a while: a small copy, read a frame later.
 - A picture of 2 megapixels or more is decoded in a worker, and one that the worker can't have (a content security policy, another site's without CORS) at its full size on the main thread when it first comes under glass: about 3.5 ms a megapixel in Safari on an M3 Max.
 - Every section still shows an occasional long frame on the phone, roughly 30–70 ms. Not explained yet.

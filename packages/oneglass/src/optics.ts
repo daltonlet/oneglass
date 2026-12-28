@@ -418,15 +418,29 @@ void main() {
   vec3 p = vec3(quad.xy + c * quad.zw, 1.0);
   gl_Position = vec4(vec2(dot(placeX, p), dot(placeY, p)) / regionSize * 2.0 - 1.0, 0.0, 1.0);
 }`;
+/*
+ * How much of a layer the `mask-image` of an element around it lets show here: a picture of the mask, which
+ * stays where it is as the layer moves.
+ */
+const layerMask = `uniform sampler2D mask;
+uniform vec4 maskAt;
+uniform bool masked;
+float shown() {
+  if (!masked) return 1.0;
+  vec2 at = gl_FragCoord.xy * maskAt.zw - maskAt.xy;
+  if (at.x < 0.0 || at.y < 0.0 || at.x > 1.0 || at.y > 1.0) return 0.0;
+  return texture(mask, at).a;
+}`;
 const chunkFragment = `#version 300 es
 precision highp float;
 uniform sampler2D chunk;
 uniform float alpha;
 in vec2 uv;
 out vec4 color;
+${layerMask}
 void main() {
   vec4 c = texture(chunk, uv);
-  color = vec4(c.rgb * c.a, c.a) * alpha;
+  color = vec4(c.rgb * c.a, c.a) * (alpha * shown());
 }`;
 /*
  * A layer whose element blurs (`filter: blur()` animated: content that fades in from a blur) is
@@ -480,6 +494,7 @@ uniform float alpha, sigma;
 uniform vec2 size;
 in vec2 uv;
 out vec4 color;
+${layerMask}
 void main() {
   vec2 texels = vec2(textureSize(chunk, 0)), at = uv * size;
   int reach = int(ceil(3.0 * sigma));
@@ -490,7 +505,7 @@ void main() {
     total += w;
     if (y > 0.0 && y < size.y) sum += w * texture(chunk, clamp(vec2(at.x, y), vec2(0.5), size - 0.5) / texels);
   }
-  color = sum / total * alpha;
+  color = sum / total * (alpha * shown());
 }`;
 /**
  * What the backdrop is like (see `tone`): one pixel per cell of a grid over the area, from 4 × 4
@@ -593,6 +608,8 @@ export interface ComposeLayer {
   /** Where all of its content is, in scene coordinates when it was read (needed with `blur`). */
   extent?: Rect;
   chunks: { key: string; rect: Rect }[];
+  /** The mask of the elements around it, held as a chunk, and where it lies in scene coordinates now. */
+  mask?: { key: string; rect: Rect };
 }
 
 export interface TextureSpec {
@@ -1106,7 +1123,15 @@ export function makeOptics(
      * for, of which `region` is painted (lenses of different sizes take turns with it, so it grows to
      * the largest), or undefined when the region is too large to hold.
      */
-    compose(id: number, region: Rect, scale: number, base: { id: number; sheet: Rect }, layers: ComposeLayer[]) {
+    compose(
+      id: number,
+      region: Rect,
+      scale: number,
+      base: { id: number; sheet: Rect },
+      layers: ComposeLayer[],
+      /** A chunk that shows through the base, where that has nothing. */
+      beneath?: { key: string; rect: Rect },
+    ) {
       const width = Math.max(1, Math.round(region.width * scale)),
         height = Math.max(1, Math.round(region.height * scale));
       const source = textures.get(base.id);
@@ -1134,6 +1159,25 @@ export function makeOptics(
       }
       gl.bindFramebuffer(gl.FRAMEBUFFER, composed.buffer);
       gl.viewport(0, 0, width, height);
+      const ground = beneath && chunks.get(beneath.key);
+      if (ground) {
+        const { x, y, width: w, height: h } = beneath.rect;
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.useProgram(chunkPass.program);
+        gl.uniform2f(chunkPass.at('regionSize'), region.width, region.height);
+        gl.uniform3f(chunkPass.at('placeX'), 1, 0, -region.x);
+        gl.uniform3f(chunkPass.at('placeY'), 0, 1, -region.y);
+        gl.uniform1f(chunkPass.at('alpha'), 1);
+        gl.uniform1i(chunkPass.at('masked'), 0);
+        gl.uniform1i(chunkPass.at('mask'), 0);
+        gl.uniform4f(chunkPass.at('quad'), x, ground.upsideDown ? y + h : y, w, ground.upsideDown ? -h : h);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, ground.texture);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        gl.enable(gl.BLEND);
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      }
       gl.useProgram(copyPass.program);
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, source);
@@ -1156,6 +1200,24 @@ export function makeOptics(
           y1 = Math.min(height, Math.ceil((c.y + c.height - region.y) * sy));
         if (x1 <= x0 || y1 <= y0) continue;
         const [a, b, cc, d, e, f] = layer.matrix;
+        const mask = layer.mask && chunks.get(layer.mask.key);
+        const under = (pass: Pass) => {
+          gl.uniform1i(pass.at('masked'), mask ? 1 : 0);
+          // (A sampler has to name a texture that is there, used or not.)
+          gl.uniform1i(pass.at('mask'), mask ? 1 : 0);
+          if (!mask) return;
+          const { rect } = layer.mask!;
+          gl.uniform4f(
+            pass.at('maskAt'),
+            (rect.x - region.x) / rect.width,
+            (rect.y - region.y) / rect.height,
+            1 / (sx * rect.width),
+            1 / (sy * rect.height),
+          );
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D, mask.texture);
+          gl.activeTexture(gl.TEXTURE0);
+        };
         // (A blur of a third of a pixel can't be seen.)
         const blurred = (layer.blur ?? 0) * scale > 0.33 && soften(layer, scale);
         if (blurred) {
@@ -1174,6 +1236,7 @@ export function makeOptics(
           gl.uniform1f(pass.at('alpha'), layer.alpha);
           gl.uniform1f(pass.at('sigma'), blurred.sigma);
           gl.uniform2f(pass.at('size'), blurred.width, blurred.height);
+          under(pass);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
           gl.useProgram(chunkPass.program);
           continue;
@@ -1182,6 +1245,7 @@ export function makeOptics(
         gl.uniform3f(chunkPass.at('placeX'), a, cc, e - region.x);
         gl.uniform3f(chunkPass.at('placeY'), b, d, f - region.y);
         gl.uniform1f(chunkPass.at('alpha'), layer.alpha);
+        under(chunkPass);
         for (const chunk of layer.chunks) {
           const held = chunks.get(chunk.key);
           if (!held) continue;

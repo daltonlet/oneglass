@@ -34,6 +34,7 @@ export function contains(outer: Rect, inner: Rect) {
     outer.y + outer.height >= inner.y + inner.height
   );
 }
+export const EVERYWHERE: Rect = { x: -1e7, y: -1e7, width: 2e7, height: 2e7 };
 export function expand(rect: Rect, pad: number): Rect {
   const x = Math.floor(rect.x - pad),
     y = Math.floor(rect.y - pad);

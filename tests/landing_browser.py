@@ -1,4 +1,4 @@
-"""Ambient decoration under a fixed bar: python tests/landing_browser.py --url http://127.0.0.1:4183 [--browsers webkit chromium] [--channel chrome].
+"""Ambient decoration under a fixed bar: python tests/landing_browser.py --url http://127.0.0.1:4183 [--browsers webkit chromium] [--channel chrome] [--only still swap scroll glow layers].
 
 playground/landing.html is what a landing page puts behind its header: a dot grid, breathing bars
 with a sheen on a pseudo-element, a headline and logos left with `filter: blur(0px)` by their
@@ -15,11 +15,13 @@ entrance, and quotes drifting inside a mask. None of it may keep a bar repaintin
 - where it can't be one (in a rounded clip), only its own part of the tiles is painted and uploaded, what's in
   the glass matches a full repaint while it runs, and the tiles are whole again after; and content added beside
   it shows at once;
+- a wide glow with something moving beside it, and a phone floating with its shadows, are blurred once and not on
+  every frame (WebKit: that took 690 ms a second), and are blurred again as something in them changes;
 - a picture of 20 megapixels is never decoded on the page (that took 90 ms), and shows in the glass as a small
   copy of it does.
 And the glass keeps up with scroll-driven animations (`animation-timeline`): sections revealed on the
 way to the bar are in it, one that fades under it matches, and a reading bar repaints nothing.
-50 seconds in one browser.
+A minute and a half in one browser, or half a minute with its parts side by side.
 """
 import argparse
 from playwright.sync_api import sync_playwright
@@ -28,6 +30,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
 parser.add_argument('--channel')
+parser.add_argument('--only', nargs='+', choices=['still', 'swap', 'scroll', 'glow', 'layers'], default=['still', 'swap', 'scroll', 'glow', 'layers'])
 args = parser.parse_args()
 
 SPY = """
@@ -120,6 +123,52 @@ HELD = """async (seen) => {
       else out.push(__apart(now, Uint8Array.from(atob(seen[out.length].text), (c) => c.charCodeAt(0))).max);
     }
     run.cancel();
+  }
+  return out;
+}"""
+# The quotes held still with the ends of their masks under the bar, one inside the other. The same returns.
+MASKED = """async (seen) => {
+  const { engine, scene } = window.__landing, sleep = (t) => new Promise((r) => setTimeout(r, t));
+  const row = document.querySelector('.marquee'), section = row.parentElement, run = row.firstElementChild.getAnimations()[0];
+  row.style.cssText = 'width:460px;margin:0 auto';
+  row.style.setProperty('mask-image', 'linear-gradient(90deg, transparent, #000 45%, transparent)');
+  section.style.setProperty('mask-image', 'linear-gradient(#000 20px, rgb(0 0 0 / 0.3) 90px)');
+  row.querySelectorAll('p').forEach((p) => { p.style.background = '#1d2f6f'; });
+  scrollTo({ top: section.offsetTop + 10, behavior: 'instant' });
+  await sleep(900);
+  const { layers } = engine.stats(); run.pause(); run.currentTime = 9000; await sleep(500);
+  if (seen) { scene.invalidate(); await sleep(500); }
+  const now = __glass();
+  if (seen) return __apart(now, Uint8Array.from(atob(seen.text), (c) => c.charCodeAt(0)));
+  let text = ''; for (let i = 0; i < now.length; i += 32768) text += String.fromCharCode(...now.subarray(i, i + 32768));
+  row.style.setProperty('mask-image', 'none'); await sleep(700);
+  return { layers, text: btoa(text), without: __apart(now, __glass()).max };
+}"""
+# Filtered elements in a rounded clip, where nothing is a layer: one passing beside a glow, one floating itself.
+GLOW = """async () => {
+  const { engine } = window.__landing, sleep = (t) => new Promise((r) => setTimeout(r, t)), frame = () => new Promise(requestAnimationFrame);
+  const stage = document.querySelector('.stage'), phone = document.querySelector('.phone');
+  scrollTo({ top: stage.getBoundingClientRect().top + scrollY + 60, behavior: 'instant' });
+  await sleep(1200);
+  const a = engine.stats(), reads = __calls.reads, t = performance.now(); await sleep(1500);
+  const b = engine.stats(), s = (performance.now() - t) / 1000;
+  const out = { tiles: (b.rasterizations - a.rasterizations) / s, reads: __calls.reads - reads, ms: (b.rasterMs - a.rasterMs) / s, layers: b.layers, apart: [], changed: [] };
+  const steps = [
+    ['at rest', () => {}],
+    ['its text', () => { phone.firstChild.data = '9:42'; }],
+    ['a class around it', () => { stage.classList.add('night'); }],
+    ['an animation in it', () => { phone.innerHTML = '<i style="display:inline-block">10:00</i>'; const run = phone.firstChild.animate({ color: ['red', 'lime'] }, 3000); run.currentTime = 1200; return run; }],
+    ['its filter', () => { phone.style.filter = 'blur(6px)'; }],
+  ];
+  let before;
+  for (const [name, change] of steps) {
+    const run = change(); await sleep(400); run?.pause();
+    const held = document.getAnimations().filter((x) => x.effect.target.closest('.stage') && x !== run);
+    for (const x of held) { x.pause(); x.currentTime = 1000; }
+    await sleep(700);
+    const seen = __glass(); if (before) out.changed.push(__apart(before, seen).max); before = seen;
+    await __full(); out.apart.push([name, __apart(seen, __glass()).max]);
+    for (const x of held) x.play(); run?.finish();
   }
   return out;
 }"""
@@ -217,42 +266,59 @@ with sync_playwright() as playwright:
                 failures.append(what)
 
         try:
-            page = visit(browser)
-            first = page.evaluate('window.__calls.gradients')
-            check(first < 2000, f'the dot grid took {first} gradients to paint')
-            hero = page.evaluate(WORK, ['hero', 0, 1500, False])
-            check(hero['layers'] >= 3 and hero['tiles'] < 2, f"breathing bars: {hero['layers']} layers, {hero['tiles']:.1f} tiles a second {hero['refusals']} {hero['demotions']}")
-            check(40 < hero['presented'] < 150, f"a bar under the glass is drawn {hero['presented']:.0f} times a second")
-            quotes = page.evaluate(WORK, ['quotes', 0, 1500, False])
-            check(quotes['tiles'] < 2 and quotes['presented'] > 40, f"quotes in a mask: {quotes['tiles']:.1f} tiles and {quotes['presented']:.0f} draws a second {quotes['refusals']}")
-            logos = page.evaluate(WORK, ['logos', 0, 1500, True])
-            check(logos['painted'] > 5 and logos['reads'] == 0, f"logos with blur(0px): {logos['reads']} pixel reads for {logos['painted']} tiles, {logos['perTile']:.2f} ms each")
-            swap = page.evaluate(SWAP)
-            check(swap['parts'] > 20 and swap['MB'] < swap['tiles'] * swap['whole'] / 4, f"a cell swapping: {swap['parts']:.0f} of {swap['tiles']:.0f} tiles a second painted in part, {swap['MB']:.1f} MB/s, {swap['ms']:.0f} ms/s")
-            # (Chrome's blur rounds a little differently in a canvas of another size.)
-            check(all(d['max'] <= 6 for d in swap['apart']), f"  held part-way it matches a full repaint: at most {[d['max'] for d in swap['apart']]} levels apart")
-            check(swap['after']['max'] <= 3 and swap['rest'] == 0, f"  after it the glass is as before ({swap['after']['max']}) and {swap['rest']} tiles are painted at rest")
-            late = page.evaluate(NEWCOMER)
-            check(max(late) <= 6, f'what a script adds and fades in beside it is in the glass within a few frames: {late} levels apart')
-            if page.evaluate("CSS.supports('animation-timeline', 'view()')"):
-                for place, dy in (('reveal', 200), ('reveal', 640), ('leave', 150), ('leave', 300)):
-                    got = page.evaluate(REACH, [place, dy])
-                    check(got['max'] <= 3, f"scrolled to {place} + {dy}: {got['max']} levels from a full repaint, {got['tiles']} tiles on the way")
-                got = page.evaluate(REACH, ['quotes', 500])
-                check(got['tiles'] < 40, f"a reading bar repaints nothing: {got['tiles']} tiles over 1500 px")
-            page.close()
-            page = visit(browser)
-            swaps = page.evaluate(LAYERS)
-            check(swaps['layers'] >= 7 and swaps['tiles'] <= 50 and swaps['whole'] <= 14 and swaps['MB'] < 42, f"4 swaps with a blur: {swaps['layers']} layers, {swaps['tiles']} tiles painted, {swaps['whole']} of them whole, {swaps['MB']:.1f} MB {swaps['refusals']} {swaps['demotions']}")
-            check(swaps['reads'] == 0 and swaps['after'] <= 3, f"  {swaps['reads']} pixel reads for them, and the glass is as before ({swaps['after']})")
-            seen = page.evaluate(HELD, None)
-            plain = visit(browser, '?promote=off')
-            apart = plain.evaluate(HELD, seen)
-            plain.close()
-            check(all(s['layers'] for s in seen) and max(apart) <= 10, f'  held part-way, a page without layers has the same in its glass: {apart} levels apart')
-            got = page.evaluate(PICTURE)
-            check(got['decoded'] == 0 and got['max'] <= 12 and got['empty'] > 40, f"a picture of 20 megapixels: drawn {got['decoded']} times on the page, {got['max']} levels from a small copy ({got['empty']} without)")
-            page.close()
+            if 'still' in args.only:
+                page = visit(browser)
+                first = page.evaluate('window.__calls.gradients')
+                check(first < 2000, f'the dot grid took {first} gradients to paint')
+                hero = page.evaluate(WORK, ['hero', 0, 1500, False])
+                check(hero['layers'] >= 3 and hero['tiles'] < 2, f"breathing bars: {hero['layers']} layers, {hero['tiles']:.1f} tiles a second {hero['refusals']} {hero['demotions']}")
+                check(40 < hero['presented'] < 150, f"a bar under the glass is drawn {hero['presented']:.0f} times a second")
+                quotes = page.evaluate(WORK, ['quotes', 0, 1500, False])
+                check(quotes['tiles'] < 2 and quotes['presented'] > 40, f"quotes in a mask: {quotes['tiles']:.1f} tiles and {quotes['presented']:.0f} draws a second {quotes['refusals']}")
+                logos = page.evaluate(WORK, ['logos', 0, 1500, True])
+                check(logos['painted'] > 5 and logos['reads'] == 0, f"logos with blur(0px): {logos['reads']} pixel reads for {logos['painted']} tiles, {logos['perTile']:.2f} ms each")
+                page.close()
+            if 'swap' in args.only:
+                page = visit(browser)
+                swap = page.evaluate(SWAP)
+                check(swap['parts'] > 20 and swap['MB'] < swap['tiles'] * swap['whole'] / 4, f"a cell swapping: {swap['parts']:.0f} of {swap['tiles']:.0f} tiles a second painted in part, {swap['MB']:.1f} MB/s, {swap['ms']:.0f} ms/s")
+                # (Chrome's blur rounds a little differently in a canvas of another size.)
+                check(all(d['max'] <= 6 for d in swap['apart']), f"  held part-way it matches a full repaint: at most {[d['max'] for d in swap['apart']]} levels apart")
+                check(swap['after']['max'] <= 3 and swap['rest'] == 0, f"  after it the glass is as before ({swap['after']['max']}) and {swap['rest']} tiles are painted at rest")
+                late = page.evaluate(NEWCOMER)
+                check(max(late) <= 6, f'what a script adds and fades in beside it is in the glass within a few frames: {late} levels apart')
+                page.close()
+            if 'scroll' in args.only:
+                page = visit(browser)
+                if page.evaluate("CSS.supports('animation-timeline', 'view()')"):
+                    for place, dy in (('reveal', 200), ('reveal', 640), ('leave', 150), ('leave', 300)):
+                        got = page.evaluate(REACH, [place, dy])
+                        check(got['max'] <= 3, f"scrolled to {place} + {dy}: {got['max']} levels from a full repaint, {got['tiles']} tiles on the way")
+                    got = page.evaluate(REACH, ['quotes', 500])
+                    check(got['tiles'] < 40, f"a reading bar repaints nothing: {got['tiles']} tiles over 1500 px")
+                page.close()
+            if 'glow' in args.only:
+                page = visit(browser)
+                glow = page.evaluate(GLOW)
+                check(glow['tiles'] > 20 and glow['reads'] <= 2, f"a glow and a phone with shadows: {glow['reads']} pixel reads for {glow['tiles']:.0f} tiles a second, {glow['ms']:.0f} ms/s")
+                check(all(max_ <= 6 for _, max_ in glow['apart']) and min(glow['changed']) > 20, f"  what changes in it is in the glass: {glow['apart']} levels from a full repaint, {glow['changed']} from before")
+                page.close()
+            if 'layers' in args.only:
+                page = visit(browser)
+                swaps = page.evaluate(LAYERS)
+                check(swaps['layers'] >= 7 and swaps['tiles'] <= 50 and swaps['whole'] <= 14 and swaps['MB'] < 42, f"4 swaps with a blur: {swaps['layers']} layers, {swaps['tiles']} tiles painted, {swaps['whole']} of them whole, {swaps['MB']:.1f} MB {swaps['refusals']} {swaps['demotions']}")
+                check(swaps['reads'] == 0 and swaps['after'] <= 3, f"  {swaps['reads']} pixel reads for them, and the glass is as before ({swaps['after']})")
+                seen = page.evaluate(HELD, None)
+                plain = visit(browser, '?promote=off')
+                apart = plain.evaluate(HELD, seen)
+                masked = page.evaluate(MASKED, None)
+                same = plain.evaluate(MASKED, masked)
+                check(masked['layers'] and same['max'] <= 6 and masked['without'] > 60, f"  so it has for a row inside two masks: {same['max']} levels apart ({masked['without']} without its own)")
+                plain.close()
+                check(all(s['layers'] for s in seen) and max(apart) <= 10, f'  held part-way, a page without layers has the same in its glass: {apart} levels apart')
+                got = page.evaluate(PICTURE)
+                check(got['decoded'] == 0 and got['max'] <= 12 and got['empty'] > 40, f"a picture of 20 megapixels: drawn {got['decoded']} times on the page, {got['max']} levels from a small copy ({got['empty']} without)")
+                page.close()
         finally:
             browser.close()
         assert not failures, f'{name}:\n  ' + '\n  '.join(failures)

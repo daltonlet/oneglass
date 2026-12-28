@@ -238,9 +238,9 @@ export function Components() {
       </p>
 
       <Subhead title="Canvas and video">
-        Their pixels change without the DOM noticing, so register them with <code>useGlassSource</code>. A video is
-        then followed frame by frame on its own; a canvas tells the glass when you&apos;ve drawn. Same-origin (or
-        CORS-enabled) sources only, as for any canvas read.
+        Glass finds them by itself. A video is followed frame by frame; a canvas is checked now and then, and followed
+        at up to 30 frames a second while it changes. With <code>useGlassSource</code> a canvas says when it&apos;s
+        drawn, and the glass shows it at once. Same-origin (or CORS-enabled) sources only, as for any canvas read.
       </Subhead>
       <div className="sources">
         <VideoDemo />
@@ -585,8 +585,7 @@ function Bars() {
 
 function VideoDemo() {
   const video = useRef<HTMLVideoElement>(null);
-  // A video is followed frame by frame once registered: nothing else to call.
-  useGlassSource(video);
+  // (The glass finds the video by itself and follows it frame by frame.)
   const [playing, setPlaying] = useState(false);
   useEffect(() => {
     const v = video.current!;
@@ -629,18 +628,12 @@ function VideoDemo() {
         </Glass>
       </div>
       <figcaption>
-        <b>Video</b> Register it once; every frame reaches the glass. Drag the magnifier.
+        <b>Video</b> Nothing to set up; every frame reaches the glass. Drag the magnifier.
       </figcaption>
-      <Code>{`const video = useRef<HTMLVideoElement>(null);
-useGlassSource(video); // follows every frame
-
-<div className="player">
-  <video ref={video} src="/clip.mp4" autoPlay muted loop playsInline />
+      <Code>{`<div className="player">
+  <video src="/clip.mp4" autoPlay muted loop playsInline />
   <Glass preset="liquid" className="controls">…</Glass>
-</div>
-
-// Without React:
-scene.registerSource(videoElement);`}</Code>
+</div>`}</Code>
     </figure>
   );
 }
@@ -683,7 +676,7 @@ function CanvasDemo() {
         <Glass className="live-lens" preset="magnifier" material={{ bevel: 44, refraction: -22 }} drag />
       </div>
       <figcaption>
-        <b>Canvas</b> Call the returned function after each draw. Drag the lens.
+        <b>Canvas</b> Say when it&apos;s drawn, for every frame of it. Drag the lens.
       </figcaption>
       <Code>{`const canvas = useRef<HTMLCanvasElement>(null);
 const redraw = useGlassSource(canvas);

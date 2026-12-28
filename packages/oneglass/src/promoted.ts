@@ -1,5 +1,6 @@
-import { ABOVE_MAX, activeFilter, geometry, ownTransform, readScene, type DisplayList, type Extent } from './scene-reader';
-import { intersects, type Rect, type SceneRoot, type SourceElement } from './types';
+import { ABOVE_MAX, activeFilter, geometry, masked, maskOf, ownTransform, readScene, type DisplayList, type Extent, type MaskPainter } from './scene-reader';
+import type { Sources } from './found';
+import { EVERYWHERE, intersects, type Rect, type SceneRoot } from './types';
 
 /**
  * Promoted layers: content that moves by itself under fixed glass, drawn apart from the page.
@@ -26,8 +27,8 @@ import { intersects, type Rect, type SceneRoot, type SourceElement } from './typ
  *
  * Only what can be drawn over the tiles without changing the picture is promoted: no transformed
  * or filtered (an identity transform or a `blur(0px)`, left by a finished entrance animation,
- * doesn't count) or blended ancestor (a mask is no reason: the reader draws none, so tiles and
- * layers show the same), no rounded clip, no live source or fixed content inside,
+ * doesn't count) or blended ancestor (a mask is no reason: the worker fades the layer with it),
+ * no rounded clip, no live source or fixed content inside,
  * no running animation inside, and nothing the page paints after it overlapping where it is
  * (checked against each read of the page, and on every frame as it moves). A change inside
  * the element, a new animation inside it, or the end of its animations demotes it.
@@ -49,6 +50,8 @@ export interface PromotedLayer {
   /** The ancestors' overflow clip, in scene coordinates, and their combined opacity. */
   clip: Rect;
   alpha: number;
+  /** The masks of the elements around it, all of whose content shows through them, and where, in scene coordinates. */
+  mask?: { rect: Rect; paint: MaskPainter[] };
   /**
    * The latest transforms from scene coordinates when read to scene coordinates now, newest last,
    * with their animation timeline times (the clock `performance.now()` uses), and the element's
@@ -113,7 +116,6 @@ const DRIVEN_MS = 100;
 // every time, and each promotion and demotion repaints every fixed tile.
 const REFUSE_MS = 4000;
 const CORNERS = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
-const EVERYWHERE: Rect = { x: -1e7, y: -1e7, width: 2e7, height: 2e7 };
 
 const timelineTime = () => {
   const t = document.timeline?.currentTime;
@@ -200,7 +202,7 @@ const shrink = (r: Rect, d: number): Rect => ({ x: r.x + d, y: r.y + d, width: r
  */
 export function promotedLayers(
   root: SceneRoot,
-  sources: ReadonlySet<SourceElement>,
+  sources: Sources,
   counters: PromotionCounters,
   changed: (elements: Element[]) => void,
   extents?: () => ReadonlyMap<Element, Extent>,
@@ -281,9 +283,11 @@ export function promotedLayers(
     return '';
   }
   /** The ancestors' clip and opacity, or why they rule the element out. */
-  function ancestry(el: HTMLElement): { clip: Rect; alpha: number } | string {
+  function ancestry(el: HTMLElement): Pick<PromotedLayer, 'clip' | 'alpha' | 'mask'> | string {
     const world = geometry(root);
+    const masks: MaskPainter[] = [];
     let clip = EVERYWHERE,
+      within = EVERYWHERE,
       alpha = 1;
     for (let a = el.parentElement; a; a = a.parentElement) {
       const s = getComputedStyle(a);
@@ -302,9 +306,19 @@ export function promotedLayers(
         const r = a.getBoundingClientRect();
         clip = meet(clip, { x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height });
       }
+      const r = a.getBoundingClientRect(),
+        box = { x: r.left - world.x, y: r.top - world.y, width: r.width, height: r.height };
+      const mask = maskOf(s, box);
+      if (mask) {
+        masks.push(mask);
+        // (Nothing shows outside a masked box.)
+        within = meet(within, box);
+      }
       if (a === element) break;
     }
-    return { clip, alpha };
+    if (!masks.length) return { clip, alpha };
+    if (!(within.width > 0 && within.height > 0)) return 'ancestor';
+    return { clip: meet(clip, within), alpha, mask: { rect: within, paint: masks } };
   }
   /**
    * Read the element afresh: its content, box and ancestry. Returns why it can't be a layer, or the
@@ -317,6 +331,8 @@ export function promotedLayers(
       blurred = held ? held.blurs || (blurOf(s.filter) !== undefined && s.filter !== held.filter) : blurs;
     const b = blurred ? blurOf(s.filter) : 0;
     if (b === undefined) return 'filter';
+    // (CSS masks an element after its filter, the worker blurs what's masked already.)
+    if (blurred && masked(s)) return 'filter';
     if (s.display === 'contents' || s.display === 'none') return 'box';
     if (s.position === 'fixed' || s.position === 'sticky') return 'position';
     const family = ancestry(el);
@@ -349,6 +365,7 @@ export function promotedLayers(
       extent: list.extent,
       clip: family.clip,
       alpha: family.alpha,
+      mask: family.mask,
       samples: [{ t: timelineTime(), m: new DOMMatrix(), o: opacityOf(s), b }],
       above: held?.above ?? [],
       anchor,

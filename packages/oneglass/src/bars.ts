@@ -1,6 +1,7 @@
 import { raster, readScene, type DisplayList } from './scene-reader';
 import type { ComposeLayer } from './optics';
-import { intersects, type Rect, type SceneRoot, type SourceElement } from './types';
+import type { Sources } from './found';
+import { intersects, type Rect, type SceneRoot } from './types';
 
 /**
  * Bars: fixed and sticky elements stacked over the page (a header, a tab bar). They keep their place
@@ -76,7 +77,7 @@ export function paintsOver(el: Element, other: Element) {
 
 export function barLayers(
   root: SceneRoot,
-  sources: ReadonlySet<SourceElement>,
+  sources: Sources,
   counters: { readMs: number; flowingRasterMs: number; uploads: number; uploadBytes: number },
   scene: {
     version(): number;

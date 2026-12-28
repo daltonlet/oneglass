@@ -11,15 +11,15 @@ layer's pixels itself; those tiles are required everywhere.
 import argparse
 import io
 from playwright.sync_api import sync_playwright
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageFilter
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--url', default='http://127.0.0.1:4183')
 parser.add_argument('--browsers', nargs='+', default=['webkit', 'chromium'])
 args = parser.parse_args()
 
-TILES = ['shadow', 'inset', 'conic', 'repeating-conic', 'image', 'cover', 'pseudo', 'filter', 'filters', 'dots', 'idle-filter', 'blur', 'text-shadow', 'rotated-shadow', 'spacing', 'rotate', 'scale', 'skew', 'nested', 'tw-translate', 'svg-icons', 'gradient-text', 'image-filter', 'spin']
-NEEDS_CANVAS_FILTER = {'filter', 'filters', 'blur', 'image-filter'}
+TILES = ['shadow', 'inset', 'conic', 'repeating-conic', 'image', 'cover', 'pseudo', 'filter', 'filters', 'dots', 'idle-filter', 'blur', 'filter-scaled', 'filter-inside', 'text-shadow', 'rotated-shadow', 'spacing', 'rotate', 'scale', 'skew', 'nested', 'tw-translate', 'svg-icons', 'svg-paint', 'svg-mask', 'svg-use', 'svg-dash', 'wrapped', 'borders', 'filter-faint', 'mask-fade', 'mask-ring', 'gradient-text', 'image-filter', 'spin']
+NEEDS_CANVAS_FILTER = {'filter', 'filters', 'blur', 'filter-scaled', 'filter-inside', 'image-filter'}
 
 
 def compare(a: Image.Image, b: Image.Image):
@@ -29,6 +29,18 @@ def compare(a: Image.Image, b: Image.Image):
     mean = sum(values) / pixels
     off = sum(1 for v in values if v > 40) / pixels
     return mean, off
+
+
+def bumps(a: Image.Image, b: Image.Image):
+    """The most the difference between them changes over 20 pixels, noise evened out: blocks in what should be smooth."""
+    even = lambda image: image.convert('RGB').filter(ImageFilter.BoxBlur(3))
+    a, b = even(a), even(b)
+    most = 0
+    for one, other in zip(a.split(), b.split()):
+        d = ImageChops.subtract(one, other, 1, 128)
+        inner = lambda x, y: d.crop((30 + x, 30 + y, d.width - 50 + x, d.height - 50 + y))
+        most = max(most, *(ImageChops.difference(inner(0, 0), inner(x, y)).getextrema()[1] for x, y in ((20, 0), (0, 20))))
+    return most
 
 
 with sync_playwright() as playwright:
@@ -56,8 +68,9 @@ with sync_playwright() as playwright:
                 page.evaluate(f"document.querySelector('#{tile} .lens').classList.remove('hide-glass')")
                 mean, off = compare(rebuilt, native)
                 required = True
-                ok = mean < 4 and off < 0.02
-                print(f"{name:8s} {tile:16s} mean diff {mean:5.2f} · {off * 100:5.2f}% off {'ok' if ok else 'FAIL'}" + ('' if has_filter or tile not in NEEDS_CANVAS_FILTER else ' (filter applied to pixels)'))
+                uneven = bumps(rebuilt, native) if tile == 'filter-faint' else 0
+                ok = mean < 4 and off < 0.02 and uneven <= 3
+                print(f"{name:8s} {tile:16s} mean diff {mean:5.2f} · {off * 100:5.2f}% off{f' · uneven by {uneven}' if uneven else ''} {'ok' if ok else 'FAIL'}" + ('' if has_filter or tile not in NEEDS_CANVAS_FILTER else ' (filter applied to pixels)'))
                 if not ok and required:
                     failed.append(f'{name} {tile}')
             # Animated content: the glass follows a running animation, and ends on its final state.

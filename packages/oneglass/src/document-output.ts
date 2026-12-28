@@ -9,6 +9,21 @@ import {
   type Strip,
 } from './document-surface';
 
+/**
+ * Pixels just painted, waiting to be handed to the worker. Safari holds the page at a hand-over until the
+ * GPU has finished painting them: 3 ms for a tile under a wide bar, over and over while the page scrolls.
+ * A frame later they're done, and it takes under one.
+ */
+interface Waiting {
+  at: number;
+  message: Extract<DirectMessage, { kind: 'tile' | 'chunk' }>;
+  sent?: () => void;
+}
+/** Handing over is slow, in ms, once the quickest of the last few took this long. */
+const SLOW_HANDOVER_MS = 1;
+/** The GPU is given this long to finish, in ms. */
+const SETTLED_MS = 4;
+
 type Mode = 'pending' | 'worker' | 'main' | 'unavailable';
 export type TilePixels = ImageBitmap | HTMLCanvasElement | OffscreenCanvas;
 export function releasePixels(image?: TilePixels) {
@@ -23,6 +38,8 @@ export interface OutputEvents {
   unavailable(): void;
   /** Draw and refresh counts while measuring. */
   frames?(report: FrameReport): void;
+  /** The page spent this long handing pixels to the renderer. */
+  handed?(ms: number): void;
   /** The backdrop as measured under the lens, answering `tone()`. */
   tone?(reading: BackdropReading | undefined): void;
 }
@@ -44,6 +61,13 @@ export class DocumentOutput {
   private disposed = false;
   private measuring = false;
   private timer = 0;
+  private outbox: Waiting[] = [];
+  private outboxFrame = 0;
+  private handovers: number[] = [];
+  private slow = false;
+  /** What each waiting picture costs the page once its turn comes, in ms: 0 while they go at once. */
+  later = 0;
+  private slots = 1;
   private watchReply = () => {
     clearTimeout(this.timer);
     if (this.worker && !document.hidden && (this.busy || this.mode === 'pending')) {
@@ -136,6 +160,7 @@ export class DocumentOutput {
     this.worker?.terminate();
     this.worker = undefined;
     this.busy = false;
+    this.empty(() => true);
     this.inflight = 0;
     this.sent = -1;
     this.main?.dispose();
@@ -145,7 +170,11 @@ export class DocumentOutput {
     this.canvas = c;
     const open = () => {
       try {
-        this.main = documentSurface(c, (report) => this.events.frames?.(report));
+        this.main = documentSurface(
+          c,
+          (report) => this.events.frames?.(report),
+          (result) => this.events.drawn(result),
+        );
         this.main.measure(this.measuring);
         this.mode = 'main';
         c.dataset.presentation = 'main-direct';
@@ -179,28 +208,75 @@ export class DocumentOutput {
   }
   configure(strip: Strip) {
     if (!this.live) return;
+    this.empty(() => true); // Painted for the strip before, which this one replaces.
+    this.slots = strip.slots;
     if (this.worker) this.worker.postMessage({ kind: 'strip', strip } satisfies DirectMessage);
     else this.main!.configure(strip);
     this.sent = -1;
   }
-  tile(generation: number, index: number, image: TilePixels, at?: { x: number; y: number }) {
+  /** Send what's due from the outbox, all of it in one go: no view is sent between its parts. */
+  private emptyOutbox = () => {
+    this.outboxFrame = 0;
+    const now = performance.now(),
+      due = this.outbox.findIndex((w) => now - w.at < SETTLED_MS);
+    const ready = this.outbox.splice(0, due < 0 ? this.outbox.length : due);
+    if (this.outbox.length) this.outboxFrame = requestAnimationFrame(this.emptyOutbox);
+    for (const { message, sent } of ready) {
+      if (this.disposed || !this.worker) releasePixels(message.image);
+      else if (this.post(message)) sent?.();
+    }
+    const ms = performance.now() - now;
+    if (ready.length) this.later += (ms / ready.length - this.later) * 0.2;
+    this.events.handed?.(ms);
+  };
+  /** Drop what's waiting and `matches`. */
+  private empty(matches: (message: Waiting['message']) => boolean) {
+    this.outbox = this.outbox.filter(({ message }) => {
+      if (!matches(message)) return true;
+      releasePixels(message.image);
+      if (message.kind === 'tile') this.inflight = Math.max(0, this.inflight - 1);
+      return false;
+    });
+  }
+  private post(message: Waiting['message']) {
+    try {
+      this.worker!.postMessage(message, [message.image]);
+      return true;
+    } catch {
+      releasePixels(message.image);
+      this.useMain();
+      return false;
+    }
+  }
+  /** Hand `message` to the worker: at once if the glass is waiting for it, or if that's quick here. */
+  private hand(message: Waiting['message'], urgent: boolean, sent?: () => void) {
+    const now = performance.now();
+    if (this.slow && !urgent) {
+      this.outbox.push({ at: now, message, sent });
+      this.outboxFrame ||= requestAnimationFrame(this.emptyOutbox);
+      return;
+    }
+    if (this.post(message)) sent?.();
+    const ms = performance.now() - now;
+    this.events.handed?.(ms);
+    this.handovers.push(ms);
+    if (this.handovers.length > 3) this.handovers.shift();
+    this.slow ||= this.handovers.length > 2 && Math.min(...this.handovers) > SLOW_HANDOVER_MS;
+  }
+  /** `urgent`: the glass can't draw without it. `sent` is called once the renderer has been given it. */
+  tile(generation: number, index: number, image: TilePixels, at?: { x: number; y: number }, urgent = true, sent?: () => void) {
     if (!this.live) {
       releasePixels(image);
       return;
     }
     if (this.worker) {
-      try {
-        this.inflight++;
-        this.worker.postMessage(
-          { kind: 'tile', generation, index, image: image as ImageBitmap, at } satisfies DirectMessage,
-          [image as ImageBitmap],
-        );
-      } catch {
-        releasePixels(image);
-        this.useMain();
-      }
+      // Whatever waits for the same place in the ring is out of date (but for other parts of this tile).
+      this.empty((m) => m.kind === 'tile' && (m.index - index) % this.slots === 0 && (m.index !== index || !at));
+      this.inflight++;
+      this.hand({ kind: 'tile', generation, index, image: image as ImageBitmap, at }, urgent, sent);
       return;
     }
+    sent?.();
     try {
       const { stored, redraw } = this.main!.tile(generation, index, image, at);
       this.events.stored(generation, index, stored);
@@ -212,29 +288,21 @@ export class DocumentOutput {
     }
   }
   /** A promoted layer's chunk (see `promotedLayers`). Never on the per-frame path. */
-  chunk(layer: number, key: string, image: TilePixels) {
+  chunk(layer: number, key: string, image: TilePixels, urgent = true, sent?: () => void) {
     if (!this.live) {
       releasePixels(image);
-      return false;
+      return;
     }
     if (this.worker) {
-      try {
-        this.worker.postMessage({ kind: 'chunk', layer, key, image: image as ImageBitmap } satisfies DirectMessage, [
-          image as ImageBitmap,
-        ]);
-        return true;
-      } catch {
-        releasePixels(image);
-        this.useMain();
-        return false;
-      }
+      this.hand({ kind: 'chunk', layer, key, image: image as ImageBitmap }, urgent, sent);
+      return;
     }
+    sent?.();
     try {
       const redraw = this.main!.chunk(layer, key, image);
       if (redraw?.drawn) this.events.drawn(redraw);
-      return true;
     } catch {
-      return false;
+      /* A lost context holds nothing. */
     } finally {
       releasePixels(image);
     }
@@ -242,6 +310,7 @@ export class DocumentOutput {
   /** Drop a promoted layer's chunks: the listed ones, or all of them. */
   drop(layer: number, keys?: string[]) {
     if (!this.live) return;
+    this.empty((message) => message.kind === 'chunk' && message.layer === layer && (!keys || keys.includes(message.key)));
     if (this.worker) this.worker.postMessage({ kind: 'drop', layer, keys } satisfies DirectMessage);
     else this.main!.drop(layer, keys);
   }
@@ -313,6 +382,8 @@ export class DocumentOutput {
   dispose() {
     this.disposed = true;
     clearTimeout(this.timer);
+    cancelAnimationFrame(this.outboxFrame);
+    this.empty(() => true);
     document.removeEventListener('visibilitychange', this.watchReply);
     this.worker?.terminate();
     this.main?.dispose();

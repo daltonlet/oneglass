@@ -5,7 +5,11 @@ const reply = (data: DirectReply) => self.postMessage(data);
 self.onmessage = ({ data }: MessageEvent<DirectMessage>) => {
   try {
     if (data.kind === 'open') {
-      target = documentSurface(data.canvas, (report) => reply({ kind: 'frames', report }));
+      target = documentSurface(
+        data.canvas,
+        (report) => reply({ kind: 'frames', report }),
+        (result) => reply({ kind: 'drawn', result, ack: false }),
+      );
       data.canvas.addEventListener('webglcontextlost', () => reply({ kind: 'failed' }));
       reply({ kind: 'ready', maxTextureSize: target.maxTextureSize });
     } else if (!target) reply({ kind: 'failed' });

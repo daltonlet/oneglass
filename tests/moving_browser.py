@@ -2,8 +2,10 @@
 
 Three flowing lenses of different sizes beside a scrolling panel must show, while it scrolls, the
 same pixels as when it has come to rest and the worker draws them; and glass inside a nested
-scroller must be followed when only that scroller moves. Run it after any change to `drawFlowing`,
-`Optics.draw` or when page lenses are measured (`placed`).
+scroller must be followed when only that scroller moves. And glass on something that an animation
+floats up and down is drawn without painting what's under it again (`float` in `index.ts`), and looks as
+it does when all of that is painted afresh. Run it after any change to `drawFlowing`, `Optics.draw`, that,
+or when page lenses are measured (`placed`).
 """
 import argparse
 from playwright.sync_api import sync_playwright
@@ -29,6 +31,33 @@ SETUP = """async () => {
   const beside = engine.createScene({ root: document.getElementById('panel') });
   for (const id of ['a', 'b', 'c']) beside.attachLens(document.getElementById(id), material);
   engine.createScene({ root: document.body }).attachLens(document.getElementById('in'), material);
+}"""
+FLOAT = """async () => {
+  const { createGlassEngine } = await import('/packages/oneglass/src/index.ts');
+  const stripes = (a, b) => `repeating-linear-gradient(90deg, ${a} 0 14px, ${b} 14px 28px)`;
+  document.body.innerHTML = `<style>
+    body { margin: 0; background: #fff } #stage { position: relative; height: 640px; overflow: hidden; background: ${stripes('#dfe9ff', '#8fb0ff')} }
+    #float { position: absolute; left: 200px; top: 120px; width: 260px; height: 360px; will-change: transform }
+    #frame { position: absolute; inset: 0; border-radius: 30px; background: ${stripes('#7a1f2b', '#f2b705')}; filter: drop-shadow(0 12px 30px rgb(0 0 0 / .5)) }
+    #inner { position: absolute; left: 20px; top: 60px; width: 120px; height: 60px; background: #0a7d32 }
+    #behind { position: absolute; left: 150px; top: 200px; width: 30px; height: 60px; background: #333 }
+    .card { position: absolute; width: 170px; height: 70px; border-radius: 20px } #over { position: absolute; left: 380px; top: 330px; width: 60px; height: 40px; background: #000; display: none }
+  </style><div id="stage"><div id="behind"></div><div id="float"><div id="frame"><div id="inner"></div></div>
+    <div class="card" id="one" style="left:-70px;top:50px"></div><div class="card" id="two" style="left:150px;top:200px"></div></div><div id="over"></div></div>`;
+  window.engine = createGlassEngine();
+  const scene = engine.createScene({ root: document.body });
+  window.cards = ['one', 'two'].map((id) => scene.attachLens(document.getElementById(id), { preset: 'regular', scheme: 'light', blur: 2, tint: 0.1 }));
+  window.floating = document.getElementById('float').animate({ transform: ['translateY(0px)', 'translateY(-24px)'] }, { duration: 1500, iterations: Infinity, direction: 'alternate', easing: 'ease-in-out' });
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Held at a moment of the animation while it still counts as running, then painted afresh at rest.
+  window.compare = async (at) => {
+    floating.playbackRate = 1e-6; floating.currentTime = at; await wait(250);
+    const live = ['one', 'two'].map(pixels);
+    floating.pause(); await wait(200); cards.forEach((card) => card.invalidate()); await wait(250);
+    const fresh = ['one', 'two'].map(pixels);
+    floating.playbackRate = 1; floating.play(); await wait(200);
+    return live.map((p, i) => apart(p, fresh[i]));
+  };
 }"""
 PIXELS = """window.pixels = (id) => {
   const from = document.querySelector('#' + id + ' [data-glass-canvas]'), c = document.createElement('canvas');
@@ -93,6 +122,24 @@ with sync_playwright() as p:
           return { fits, restored: document.getElementById('p').style.position };
         }""")
         assert inside == {"fits": [True, True], "restored": ""}, (name, inside)
+        page.evaluate(FLOAT)
+        page.wait_for_function("document.querySelectorAll('.card[data-glass=live]').length === 2")
+        page.wait_for_timeout(700)
+        floats = page.evaluate("""async () => {
+          const s0 = engine.stats(), n0 = performance.now(); let frames = 0;
+          while (performance.now() - n0 < 2000) { await frame(); frames++; }
+          const s = engine.stats(), out = { frames, painted: s.rasterizations - s0.rasterizations, drawn: s.flowingPresented - s0.flowingPresented };
+          out.still = [await compare(300), await compare(1100)];
+          document.getElementById('inner').style.background = '#ff00c8'; await frame(); await frame(); out.inner = await compare(700);
+          document.getElementById('behind').style.background = '#00d0ff'; await frame(); await frame(); out.behind = await compare(500);
+          document.getElementById('over').style.display = 'block'; await frame(); await frame(); out.over = await compare(900);
+          return out;
+        }""")
+        # (On every frame it was two a frame.)
+        assert floats["drawn"] > 20 and floats["painted"] <= 12, (name, floats)
+        apart = [*floats["still"][0], *floats["still"][1], *floats["inner"], *floats["behind"], *floats["over"]]
+        assert max(apart) <= 12, (name, floats)
+        print(f"{name}: floating glass painted {floats['painted']} times in {floats['frames']} frames, at most {max(apart)} levels from a full repaint")
         print(f"{name}: ok, {moving['onTime']} of {moving['moved']} moving frames on time, "
               f"within {max(rest['worst'])} levels of rest, nested glass followed")
         browser.close()
