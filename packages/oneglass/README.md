@@ -22,7 +22,7 @@ OneGlass reads the page beneath a glass element straight from the DOM, rebuilds 
 npm install oneglass
 ```
 
-> **Status:** pre-release (0.6). The API may still change before 1.0. Upgrading from 0.3? The default glass looks different: see the [changelog](https://github.com/daltonlet/oneglass/blob/main/packages/oneglass/CHANGELOG.md).
+> **Status:** pre-release (0.7). The API may still change before 1.0. Upgrading from 0.3? The default glass looks different: see the [changelog](https://github.com/daltonlet/oneglass/blob/main/packages/oneglass/CHANGELOG.md).
 
 ## Contents
 
@@ -249,7 +249,7 @@ Glass follows the scroller's rubber band too. Safari reports it; Chrome on macOS
 
 ### Canvas and video
 
-Glass finds the `<video>` and `<canvas>` elements under it by itself. A video is followed frame by frame. A canvas doesn't say when it's drawn, so the part of it under glass is checked now and then (after a quarter second, then less often, every two seconds at most, while it stays the same), and followed at up to 30 frames a second while it changes. They have to come from the same origin, or be served with CORS, as for any canvas read.
+Glass finds the `<video>` and `<canvas>` elements under it by itself. A video is followed frame by frame. A canvas doesn't say when it's drawn, so the part of it under glass is checked now and then (after a quarter second, then less often, every two seconds at most, while it stays the same), and followed at up to 30 frames a second while it changes. They have to come from the same origin, or be served with CORS, as for any canvas read. To leave one out, a large video that costs the page frames, say, put `data-glass-exclude` on it in your markup.
 
 Register a canvas yourself when the glass should show a drawing at once, or at more than 30 frames a second, and call the returned function after each one. A WebGL canvas that draws only once and keeps nothing afterwards (`preserveDrawingBuffer: false`) needs that too: by the time glass looks, it's blank.
 
